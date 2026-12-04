@@ -13,14 +13,23 @@ use std::collections::HashSet;
 /// `widgetlab::decl` calls.
 pub trait IntoView: 'static {
     type View: View + 'static;
+    type State: 'static;
     fn into_view(self) -> Self::View;
+    /// Recover the controller after a modal dialog closes. `None` means a
+    /// callback still holds a clone of the state.
+    fn take_state(view: Self::View) -> Option<Self::State>;
 }
 
 impl<S: 'static> IntoView for crate::decl::Declarative<S> {
     type View = Self;
+    type State = S;
 
     fn into_view(self) -> Self::View {
         self
+    }
+
+    fn take_state(view: Self) -> Option<Self::State> {
+        view.into_state()
     }
 }
 

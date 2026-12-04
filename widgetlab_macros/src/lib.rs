@@ -73,6 +73,7 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
 
         impl #impl_generics widgetlab::runner::IntoView for #name #ty_generics #where_clause {
             type View = widgetlab::decl::Declarative<#name #ty_generics>;
+            type State = #name #ty_generics;
 
             fn into_view(self) -> Self::View {
                 widgetlab::decl::Declarative::new(self, |ui| {
@@ -80,6 +81,10 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
                 })
                 #(#field_regs)*
                 #on_init
+            }
+
+            fn take_state(view: Self::View) -> Option<Self::State> {
+                view.into_state()
             }
         }
     })

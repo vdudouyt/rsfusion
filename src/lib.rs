@@ -20,7 +20,7 @@ pub mod mpsc;
 pub mod canvas;
 pub mod panic_guard;
 
-pub use dialog::{dialog, dialog_accept, dialog_cancel, current_window_handle};
+pub use dialog::{dialog, run_dialog, dialog_accept, dialog_cancel, current_window_handle};
 pub use types::{WindowConfig, WindowHandle};
 pub use ports::MsgBoxKind;
 pub use menu::{Menu, MenuItem, MenuBarEntry, show_context_menu};

@@ -1,0 +1,6 @@
+<MainWindow title="Dialog Demo">
+    <VStack spacing="10">
+        <Text>{{ greeting }}</Text>
+        <Button onclick="#open">Open dialog</Button>
+    </VStack>
+</MainWindow>

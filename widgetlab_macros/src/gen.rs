@@ -409,6 +409,7 @@ fn callback(expr: TokenStream, attr: &str, value: &str) -> Result<TokenStream, S
 fn ctor(tag: &str) -> Result<TokenStream, String> {
     Ok(match tag {
         "MainWindow" => quote!(ui.window()),
+        "Dialog" => quote!(ui.dialog()),
         "VStack" => quote!(ui.vstack()),
         "HStack" => quote!(ui.hstack()),
         "Grid" => quote!(ui.grid()),

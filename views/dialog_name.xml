@@ -1,0 +1,9 @@
+<Dialog title="Enter name" width="320">
+    <VStack spacing="8">
+        <TextField model="name" placeholder="Name"/>
+        <HStack spacing="4">
+            <Button onclick="#accept">OK</Button>
+            <Button onclick="#cancel">Cancel</Button>
+        </HStack>
+    </VStack>
+</Dialog>

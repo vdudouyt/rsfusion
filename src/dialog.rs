@@ -1,6 +1,7 @@
 use crate::ports::{current_window_handle as backend_window_handle, with_services};
 use crate::types::{PropKind, PropValue, WindowHandle};
 use crate::core::View;
+use crate::runner::IntoView;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DialogOutcome {
@@ -116,6 +117,22 @@ pub fn dialog<V: View + 'static>(mut view: V) -> Option<V> {
         DialogOutcome::Accept => Some(view),
         _ => None,
     }
+}
+
+/// Show a separate dialog view and return its controller state when accepted.
+///
+/// A dialog is its own `#[view(path = "…")]` type, usually rooted at `<Dialog>`;
+/// call this from the Rust code that needs it:
+///
+/// ```ignore
+/// if let Some(dialog) = widgetlab::run_dialog(NameDialog::default()) {
+///     self.name.set(dialog.name.get().clone());
+/// }
+/// ```
+pub fn run_dialog<V: IntoView + 'static>(view: V) -> Option<V::State> {
+    let view = view.into_view();
+    let accepted = dialog(view)?;
+    V::take_state(accepted)
 }
 
 pub fn current_window_handle() -> WindowHandle {

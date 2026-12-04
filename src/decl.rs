@@ -477,6 +477,36 @@ impl<S: 'static> Declarative<S> {
         self.state.borrow()
     }
 
+    /// Give the controller state back after a modal dialog closes.
+    ///
+    /// Callbacks and bindings hold `Rc` clones to the state, so all registries are
+    /// dropped first; the dialog's widget tree must already be gone for this to
+    /// succeed.
+    pub fn into_state(self) -> Option<S> {
+        let Self {
+            state,
+            build,
+            fields,
+            bindings,
+            conditions,
+            repeats,
+            mpscs,
+            externals,
+            config,
+            on_init,
+        } = self;
+        drop(build);
+        drop(fields);
+        drop(bindings);
+        drop(conditions);
+        drop(repeats);
+        drop(mpscs);
+        drop(externals);
+        drop(config);
+        drop(on_init);
+        Rc::try_unwrap(state).ok().map(RefCell::into_inner)
+    }
+
     /// Mutate the controller from program code. This is the `view.name.set(…)`
     /// half of a model binding: the field's dirty bit makes the next update pass
     /// push it to every widget that named it.
@@ -755,6 +785,12 @@ impl<'a, S: 'static> Ui<'a, S> {
             item_prop: None,
             item_binding: None,
         }
+    }
+
+    /// The root of a modal dialog view. The backend turns a Window created while
+    /// another window is already registered into a `QDialog`.
+    pub fn dialog(&mut self) -> Element<'_, 'a, S> {
+        self.window()
     }
 
     pub fn vstack(&mut self) -> Element<'_, 'a, S> {

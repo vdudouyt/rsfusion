@@ -1530,6 +1530,47 @@ impl Services for Qt5Backend {
             }
         }
     }
+
+    fn install_shortcuts(&mut self, root: EltId, shortcuts: &[crate::shortcut::Shortcut]) {
+        for sc in shortcuts {
+            let action = sc.action.clone().unwrap_or_default();
+            let key_str = sc.key_sequence_string();
+            let self_ptr: *mut Qt5Backend = self;
+            unsafe {
+                let seq = self.alloc_child::<QKeySequence>();
+                let seq_str = QString::from_str(&key_str);
+                QKeySequence_initFromString(seq, &seq_str, 1); // PortableText
+                // The active window: the main window for the main view, the
+                // innermost dialog while a modal dialog is running.
+                let parent = match self.window_stack.last() {
+                    Some(entry) if entry.widget as *mut c_void != self.central => {
+                        entry.widget as *mut c_void
+                    }
+                    _ => self.main_window,
+                };
+                let qs = self.alloc_child::<QShortcut>();
+                // WindowShortcut: fires while the window is active. The default
+                // (WidgetShortcut, 0) requires the parent widget itself to hold
+                // focus, which a QMainWindow never does — its children do.
+                QShortcut_init(
+                    qs,
+                    seq,
+                    parent as *mut QWidget,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    QT_SHORTCUT_CONTEXT_WINDOW,
+                );
+                // The shortcut took a copy, so this one has said all it has to say.
+                // Nothing parents it — it was never a widget — so it is freed here
+                // or never: one per declared shortcut, for the life of the process.
+                QKeySequence_destroy(seq);
+                cpp_operator_delete(seq as *mut u8);
+                connect_shortcut_activated(qs, move || {
+                    (&mut *self_ptr).fire_event(root, Event::Shortcut(action.clone()));
+                });
+            }
+        }
+    }
 }
 
 /// The widget's own Qt size hint, or `None` when Qt has nothing useful to say.
@@ -1604,6 +1645,8 @@ unsafe fn native_hint(
         }
         crate::types::QueryKind::MinSizeHint => valid(min_hint()).map(|m| (m.w, m.h)),
     }
+
+
 }
 
 unsafe fn read_file_string(f: impl FnOnce(*mut QString)) -> Option<PathBuf> {
@@ -1616,6 +1659,7 @@ unsafe fn read_file_string(f: impl FnOnce(*mut QString)) -> Option<PathBuf> {
     } else {
         Some(PathBuf::from(s))
     }
+
 }
 
 impl Backend for Qt5Backend {
@@ -1627,43 +1671,6 @@ impl Backend for Qt5Backend {
     }
 
     fn unmask_event(&mut self, _id: EltId, _kind: EventKind) {}
-
-    fn install_shortcuts(&mut self, shortcuts: &[crate::shortcut::Shortcut]) {
-        for sc in shortcuts {
-            let action = sc.action.clone().unwrap_or_default();
-            let key_str = sc.key_sequence_string();
-            let self_ptr: *mut Qt5Backend = self;
-            let root_id = self.root_id;
-            unsafe {
-                let seq = self.alloc_child::<QKeySequence>();
-                let seq_str = QString::from_str(&key_str);
-                QKeySequence_initFromString(seq, &seq_str, 1); // PortableText
-                let parent = if self.main_window.is_null() { std::ptr::null_mut() } else { self.main_window };
-                let qs = self.alloc_child::<QShortcut>();
-                // WindowShortcut: fires while the window is active. The default
-                // (WidgetShortcut, 0) requires the parent widget itself to hold
-                // focus, which a QMainWindow never does — its children do.
-                QShortcut_init(
-                    qs,
-                    seq,
-                    parent as *mut QWidget,
-                    std::ptr::null(),
-                    std::ptr::null(),
-                    QT_SHORTCUT_CONTEXT_WINDOW,
-                );
-                // The shortcut took a copy, so this one has said all it has to say.
-                // Nothing parents it — it was never a widget — so it is freed here
-                // or never: one per declared shortcut, for the life of the process.
-                QKeySequence_destroy(seq);
-                cpp_operator_delete(seq as *mut u8);
-                connect_shortcut_activated(qs, move || {
-                    if let Some(rid) = root_id {
-                        (&mut *self_ptr).fire_event(rid, Event::Shortcut(action.clone()));
-                    }
-                });
-            }
-        }
-    }
 
     fn show_window(&mut self) {
         unsafe {

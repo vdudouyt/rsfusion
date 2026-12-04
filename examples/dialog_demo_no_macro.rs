@@ -18,11 +18,13 @@ struct App {
 
 impl App {
     fn open(&mut self) {
-        let dialog = Declarative::new(NameDialog::default(), build_dialog).field(
-            NAME,
-            |dialog: &NameDialog| &dialog.name,
-            |dialog: &mut NameDialog| &mut dialog.name,
-        );
+        let dialog = Declarative::new(NameDialog::default(), build_dialog)
+            .field(
+                NAME,
+                |dialog: &NameDialog| &dialog.name,
+                |dialog: &mut NameDialog| &mut dialog.name,
+            )
+            .shortcut("Escape", "", "#cancel", NameDialog::cancel);
 
         if let Some(dialog) = widgetlab::run_dialog(dialog) {
             self.greeting

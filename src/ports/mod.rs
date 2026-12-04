@@ -50,6 +50,9 @@ pub trait Services {
     fn exec_modal(&mut self, id: EltId) -> bool;
     /// Dismiss the modal dialog currently running in `exec_modal`.
     fn end_modal(&mut self, accept: bool);
+    /// Install shortcuts for `root`, parented to the window currently on top
+    /// (the main window or the innermost dialog).
+    fn install_shortcuts(&mut self, root: EltId, shortcuts: &[Shortcut]);
 }
 
 pub trait Backend: Services {
@@ -62,7 +65,6 @@ pub trait Backend: Services {
     /// already visible, before any event is dispatched.
     fn show_window(&mut self);
     fn run_event_loop(&mut self);
-    fn install_shortcuts(&mut self, shortcuts: &[Shortcut]);
 }
 
 thread_local! {

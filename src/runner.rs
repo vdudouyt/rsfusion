@@ -171,7 +171,9 @@ pub fn run<V: IntoView + 'static, B: Backend + 'static>(view: V, mut backend: B)
     // Install keyboard shortcuts
     let shortcuts = view.shortcuts();
     if !shortcuts.is_empty() {
-        backend.install_shortcuts(&shortcuts);
+        if let Some(root) = tree.root() {
+            backend.install_shortcuts(root, &shortcuts);
+        }
     }
 
     // Put the window on screen, then lay out against the size it actually got,

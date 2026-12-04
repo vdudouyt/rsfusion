@@ -173,6 +173,8 @@ impl Services for DummyBackend {
     fn waker(&self) -> crate::mpsc::Waker {
         crate::mpsc::Waker::noop()
     }
+
+    fn install_shortcuts(&mut self, _root: EltId, _shortcuts: &[crate::shortcut::Shortcut]) {}
 }
 
 impl Backend for DummyBackend {
@@ -184,8 +186,6 @@ impl Backend for DummyBackend {
     }
 
     fn unmask_event(&mut self, _id: EltId, _kind: EventKind) {}
-
-    fn install_shortcuts(&mut self, _shortcuts: &[crate::shortcut::Shortcut]) {}
 
     fn show_window(&mut self) {}
 

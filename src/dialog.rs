@@ -83,6 +83,15 @@ pub fn dialog<V: View + 'static>(mut view: V) -> Option<V> {
         with_services(|s| s.push_updates(tree.pull_updates()));
     }
 
+    // Shortcuts belong to the dialog while it is the active window; Qt parents
+    // them to the QDialog and deletes them with it.
+    let shortcuts = view.shortcuts();
+    if !shortcuts.is_empty() {
+        if let Some(root) = root {
+            with_services(|s| s.install_shortcuts(root, &shortcuts));
+        }
+    }
+
     // Push dialog outcome
     DIALOG_OUTCOME_STACK.with(|s| s.borrow_mut().push(DialogOutcome::Pending));
 

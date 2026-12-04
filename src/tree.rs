@@ -607,6 +607,43 @@ impl WidgetTree {
         std::mem::take(&mut self.updates)
     }
 
+    /// Whether `id` still names a live node. A repeat uses this to drop entries
+    /// whose containers were removed by an enclosing repeat.
+    pub fn contains(&self, id: EltId) -> bool {
+        self.arena.get(id.0).is_some()
+    }
+
+    /// Remove `id` and its whole subtree, telling the backend to destroy each
+    /// node. Used by relations that rebuild their children, such as a repeat.
+    pub fn remove_subtree(&mut self, id: EltId) {
+        if self.arena.get(id.0).is_none() {
+            return;
+        }
+        let mut ids = Vec::with_capacity(1);
+        ids.push(id);
+        ids.extend(self.descendants(id));
+        for removed in ids {
+            self.updates.push(InboundUpdate::Destroy { id: removed });
+        }
+        if self.root == Some(id) {
+            self.root = None;
+        }
+        if self.last_created == Some(id) {
+            self.last_created = None;
+        }
+        id.0.remove_subtree(&mut self.arena);
+    }
+
+    /// Remove every child of `id`, leaving the node itself in place. The
+    /// children are destroyed shallow-to-deep as [`remove_subtree`] does.
+    ///
+    /// [`remove_subtree`]: WidgetTree::remove_subtree
+    pub fn remove_children(&mut self, id: EltId) {
+        for child in self.children(id) {
+            self.remove_subtree(child);
+        }
+    }
+
     pub fn all_nodes(&self) -> Vec<EltId> {
         let Some(root) = self.root else {
             return Vec::new();

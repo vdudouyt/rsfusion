@@ -1,4 +1,4 @@
-use crate::types::PropValue;
+use crate::types::{Color, PropValue, SelRange};
 
 /// A view field holding one value, tracked by a dirty flag: replacing it marks the
 /// field dirty, and the runner re-evaluates whatever bindings depend on it.
@@ -74,6 +74,45 @@ impl FromPropValue for i64 {
 impl FromPropValue for i32 {
     fn from_prop_value(value: &PropValue) -> Option<Self> {
         i64::from_prop_value(value).map(|v| v as i32)
+    }
+}
+
+impl FromPropValue for u32 {
+    fn from_prop_value(value: &PropValue) -> Option<Self> {
+        i64::from_prop_value(value).and_then(|v| u32::try_from(v).ok())
+    }
+}
+
+impl FromPropValue for usize {
+    fn from_prop_value(value: &PropValue) -> Option<Self> {
+        i64::from_prop_value(value).and_then(|v| usize::try_from(v).ok())
+    }
+}
+
+impl FromPropValue for Color {
+    fn from_prop_value(value: &PropValue) -> Option<Self> {
+        match value {
+            PropValue::Color(c) => Some(*c),
+            _ => None,
+        }
+    }
+}
+
+impl FromPropValue for SelRange {
+    fn from_prop_value(value: &PropValue) -> Option<Self> {
+        match value {
+            PropValue::SelRange(r) => Some(*r),
+            _ => None,
+        }
+    }
+}
+
+impl FromPropValue for Vec<Vec<String>> {
+    fn from_prop_value(value: &PropValue) -> Option<Self> {
+        match value {
+            PropValue::Rows(rows) => Some(rows.clone()),
+            _ => None,
+        }
     }
 }
 

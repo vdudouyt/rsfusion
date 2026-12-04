@@ -3,6 +3,7 @@
 #![deny(unsafe_code)]
 
 pub mod core;
+pub mod decl;
 pub mod types;
 pub mod tree;
 pub mod ui;

@@ -128,7 +128,7 @@ macro_rules! to_prop_int {
         }
     )*};
 }
-to_prop_int!(i32, i64);
+to_prop_int!(i32, i64, u32, usize);
 
 impl ToPropValue for Color {
     fn to_prop_value(&self) -> PropValue {

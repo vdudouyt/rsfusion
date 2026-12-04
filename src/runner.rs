@@ -3,48 +3,17 @@ use crate::ports::{Backend, Services, set_active_services, set_active_window, wi
 use crate::tree::{EltId, Event, OutboundUpdate, WidgetTree};
 use crate::types::{Bound, PropKind, PropValue};
 use crate::core::view::View as ViewTrait;
+use crate::ports::active::with_active;
 use std::collections::HashSet;
-use std::cell::Cell;
-
-thread_local! {
-    static ACTIVE_TREE: Cell<Option<*mut WidgetTree>> = const { Cell::new(None) };
-    static ACTIVE_VIEW: Cell<Option<*mut dyn ViewTrait>> = const { Cell::new(None) };
-}
-
-fn active_view() -> *mut dyn ViewTrait {
-    ACTIVE_VIEW.with(|c| c.get()).expect("no active view")
-}
-
-fn active_tree() -> *mut WidgetTree {
-    ACTIVE_TREE.with(|c| c.get()).expect("no active tree")
-}
-
-// Public API for dialog support
-pub fn active_tree_opt() -> Option<*mut WidgetTree> {
-    ACTIVE_TREE.with(|c| c.get())
-}
-
-pub fn active_view_opt() -> Option<*mut dyn ViewTrait> {
-    ACTIVE_VIEW.with(|c| c.get())
-}
-
-pub fn set_active(tree: *mut WidgetTree, view: *mut dyn ViewTrait) {
-    ACTIVE_TREE.with(|c| c.set(Some(tree)));
-    ACTIVE_VIEW.with(|c| c.set(Some(view)));
-}
-
-pub fn restore_active(tree: Option<*mut WidgetTree>, view: Option<*mut dyn ViewTrait>) {
-    ACTIVE_TREE.with(|c| c.set(tree));
-    ACTIVE_VIEW.with(|c| c.set(view));
-}
 
 pub fn run_update_pass_public(view: &mut dyn ViewTrait, tree: &mut WidgetTree) {
     run_update_pass(view, tree);
 }
 
-// Both parameters are `'static` because both are handed to the thread-locals below
-// as raw trait-object pointers, and `*mut dyn Services` / `*mut dyn ViewTrait` mean
-// `+ 'static`. Older rustc let `B` through without the bound; it was never sound.
+// Both parameters are `'static` because they are handed to thread-local raw
+// pointers — `*mut dyn Services` in `ports`, and `*mut dyn ViewTrait` in
+// `ports::active` — and those trait objects mean `+ 'static`. Older rustc let
+// `B` through without the bound; it was never sound.
 pub fn run<V: View + 'static, B: Backend + 'static>(mut view: V, mut backend: B) {
     set_active_services(Some(&mut backend as *mut B as *mut dyn Services));
     set_active_window(backend.window_handle());
@@ -81,77 +50,72 @@ pub fn run<V: View + 'static, B: Backend + 'static>(mut view: V, mut backend: B)
     });
 
     // Set active view/tree for the event handler
-    let view_ptr: *mut V = &mut view;
-    let tree_ptr: *mut WidgetTree = &mut tree;
-    ACTIVE_VIEW.with(|c| c.set(Some(view_ptr as *mut dyn ViewTrait)));
-    ACTIVE_TREE.with(|c| c.set(Some(tree_ptr)));
+    crate::ports::active::set_active(&mut view, &mut tree);
 
     // Set event handler BEFORE run_event_loop so dialog events work
     backend.set_event_handler(move |backend, id, event| {
-        if matches!(event, Event::Tick) {
-            let view = unsafe { &mut *active_view() };
-            let tree = unsafe { &mut *active_tree() };
-            if view.drain_messages() {
-                // Through `flush_view`, not a bare update pass: a message may have
-                // changed a bound `width=`, and a layout attribute only takes
-                // effect once the layout runs again.
-                flush_view(view, tree, backend);
+        with_active(|view, tree| {
+            if matches!(event, Event::Tick) {
+                if view.drain_messages() {
+                    // Through `flush_view`, not a bare update pass: a message may have
+                    // changed a bound `width=`, and a layout attribute only takes
+                    // effect once the layout runs again.
+                    flush_view(view, tree, backend);
+                }
+                return;
             }
-            return;
-        }
 
-        let is_right_click = matches!(event, Event::RowRightClicked(_));
-        let view = unsafe { &mut *active_view() };
-        let tree = unsafe { &mut *active_tree() };
+            let is_right_click = matches!(event, Event::RowRightClicked(_));
 
-        let result = crate::panic_guard::catch_handler(|| {
-            handle_event(view, tree, id, event);
-        });
+            let result = crate::panic_guard::catch_handler(|| {
+                handle_event(view, tree, id, event);
+            });
 
-        if let Err(e) = result {
-            backend.msgbox(
-                crate::ports::MsgBoxKind::Error,
-                "Unhandled error",
-                &e,
-            );
-        }
+            if let Err(e) = result {
+                backend.msgbox(
+                    crate::ports::MsgBoxKind::Error,
+                    "Unhandled error",
+                    &e,
+                );
+            }
 
-        // Drained before `flush_view`, not after: a write-back from here marks a
-        // model field dirty, and the pass that pushes it is the one below.
-        for update in backend.pull_updates() {
-            apply_outbound(view, tree, update);
-        }
+            // Drained before `flush_view`, not after: a write-back from here marks a
+            // model field dirty, and the pass that pushes it is the one below.
+            for update in backend.pull_updates() {
+                apply_outbound(view, tree, update);
+            }
 
-        flush_view(view, tree, backend);
+            flush_view(view, tree, backend);
 
-        // Check for rowmenu (context menu on right-click)
-        if is_right_click {
-            if let Some(rm) = tree.node(id).rowmenu.as_deref() {
+            // Check for rowmenu (context menu on right-click)
+            if is_right_click {
+                if let Some(rm) = tree.node(id).rowmenu.as_deref() {
+                    let menus = view.menus();
+                    for (i, menu) in menus.iter().enumerate() {
+                        if menu.id == rm {
+                            crate::menu::request_context_menu(i);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // Check for pending context menu
+            let pending_menu = crate::menu::take_pending_context_menu();
+            if let Some(menu_idx) = pending_menu {
                 let menus = view.menus();
-                for (i, menu) in menus.iter().enumerate() {
-                    if menu.id == rm {
-                        crate::menu::request_context_menu(i);
-                        break;
+                if let Some(menu) = menus.get(menu_idx) {
+                    let selected = backend.show_context_menu(&menu.items);
+                    if let Some(idx) = selected {
+                        if let Some(action) = &menu.items[idx].action {
+                            view.handle_menu_action(action);
+                        }
+                        run_update_pass(view, tree);
+                        backend.push_updates(tree.pull_updates());
                     }
                 }
             }
-        }
-
-        // Check for pending context menu
-        let pending_menu = crate::menu::take_pending_context_menu();
-        if let Some(menu_idx) = pending_menu {
-            let menus = view.menus();
-            if let Some(menu) = menus.get(menu_idx) {
-                let selected = backend.show_context_menu(&menu.items);
-                if let Some(idx) = selected {
-                    if let Some(action) = &menu.items[idx].action {
-                        view.handle_menu_action(action);
-                    }
-                    run_update_pass(view, tree);
-                    backend.push_updates(tree.pull_updates());
-                }
-            }
-        }
+        });
     });
 
     // Wake the event loop so the first Tick drains pending mpsc messages
@@ -178,8 +142,7 @@ pub fn run<V: View + 'static, B: Backend + 'static>(mut view: V, mut backend: B)
     backend.run_event_loop();
 
     view.unregister_mpsc_wake();
-    ACTIVE_VIEW.with(|c| c.set(None));
-    ACTIVE_TREE.with(|c| c.set(None));
+    crate::ports::active::clear_active();
     set_active_services(None);
 }
 

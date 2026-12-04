@@ -1362,7 +1362,7 @@ impl Services for Qt5Backend {
     }
 
     fn window_handle(&self) -> WindowHandle {
-        WindowHandle(self.main_window)
+        WindowHandle(self.main_window as usize)
     }
 
     fn content_size(&self) -> Option<(i32, i32)> {

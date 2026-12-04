@@ -8,3 +8,9 @@ indextree = "4.8.1"
 widgetlab_macros = { path = "widgetlab_macros" }
 
 [dev-dependencies]
+
+# Unsafe is confined to the native backend boundary in src/ports/, where the Qt5
+# FFI and the thread-local active view/tree live. Every other target in the
+# package (lib, tests, examples, build script) is checked by this lint.
+[lints.rust]
+unsafe_code = "deny"

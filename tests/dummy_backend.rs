@@ -35,15 +35,17 @@ fn dummy_backend_fire_event() {
     let clicked2 = clicked.clone();
     tree.set_callback(btn, Box::new(move || clicked2.set(true)));
 
-    let tree_ptr: *mut WidgetTree = &mut tree;
+    backend.push_updates(tree.pull_updates());
+
+    let tree = std::rc::Rc::new(std::cell::RefCell::new(tree));
+    let tree_in_handler = std::rc::Rc::clone(&tree);
     backend.set_event_handler(move |_backend, id, event| {
-        let tree = unsafe { &*tree_ptr };
+        let tree = tree_in_handler.borrow();
         if let (Event::Clicked, Some(h)) = (event, tree.node(id).callback.as_deref()) {
             h();
         }
     });
 
-    backend.push_updates(tree.pull_updates());
     backend.fire_event(btn, Event::Clicked);
     assert!(clicked.get());
 }

@@ -1,7 +1,6 @@
 use crate::ports::{current_window_handle as backend_window_handle, with_services};
 use crate::types::{PropKind, PropValue, WindowHandle};
 use crate::core::View;
-use crate::tree::WidgetTree;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DialogOutcome {
@@ -48,13 +47,11 @@ pub fn dialog<V: View + 'static>(mut view: V) -> Option<V> {
     let mut tree = view.view();
 
     // Save current active tree/view
-    let saved_tree = crate::runner::active_tree_opt();
-    let saved_view = crate::runner::active_view_opt();
+    let saved_tree = crate::ports::active::active_tree_opt();
+    let saved_view = crate::ports::active::active_view_opt();
 
     // Set dialog's tree/view as active
-    let tree_ptr: *mut WidgetTree = &mut tree;
-    let view_ptr: *mut V = &mut view;
-    crate::runner::set_active(tree_ptr, view_ptr as *mut dyn View);
+    crate::ports::active::set_active(&mut view, &mut tree);
 
     // Title the window from the view's config, as `runner::run` does for the
     // main window.
@@ -113,7 +110,7 @@ pub fn dialog<V: View + 'static>(mut view: V) -> Option<V> {
     with_services(|s| s.push_updates(destroy_updates));
 
     // Restore active tree/view
-    crate::runner::restore_active(saved_tree, saved_view);
+    crate::ports::active::restore_active(saved_tree, saved_view);
 
     match outcome {
         DialogOutcome::Accept => Some(view),

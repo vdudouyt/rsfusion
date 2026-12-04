@@ -1,3 +1,7 @@
+// `unsafe` is allowed only in `ports/`, the native backend boundary; the same
+// rule is enforced package-wide (tests, examples, build script) from Cargo.toml.
+#![deny(unsafe_code)]
+
 // `#[derive(Widget)]` emits fully-qualified `widgetlab::…` paths so a widget can be
 // declared in any crate. The built-in widgets in `src/widgets/` use that same
 // derive from inside this crate, where `widgetlab` would otherwise not resolve —

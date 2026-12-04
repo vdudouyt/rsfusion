@@ -139,14 +139,14 @@ pub struct WindowConfig {
     pub icon: Option<String>,
 }
 
+/// A native window handle, stored as an address rather than a raw pointer so the
+/// type is `Send`/`Sync` without an `unsafe impl`. The backend is the only place
+/// that turns it back into a pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct WindowHandle(pub *mut std::ffi::c_void);
-
-unsafe impl Send for WindowHandle {}
-unsafe impl Sync for WindowHandle {}
+pub struct WindowHandle(pub usize);
 
 impl WindowHandle {
-    pub const NULL: WindowHandle = WindowHandle(std::ptr::null_mut());
+    pub const NULL: WindowHandle = WindowHandle(0);
 }
 
 impl Default for WindowHandle {
@@ -157,7 +157,7 @@ impl Default for WindowHandle {
 
 impl fmt::Display for WindowHandle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:p}", self.0)
+        write!(f, "{:#x}", self.0)
     }
 }
 

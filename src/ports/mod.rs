@@ -1,3 +1,7 @@
+// The Qt5 FFI bindings and the thread-local active view/tree are the crate's
+// unsafe boundary. Everywhere else is checked with `unsafe_code = "deny"`.
+#![allow(unsafe_code)]
+
 use crate::tree::{EltId, Event, EventKind, InboundUpdate, OutboundUpdate};
 use crate::types::{WindowHandle, QueryKind};
 use crate::menu::MenuItem;
@@ -5,6 +9,7 @@ use crate::shortcut::Shortcut;
 use std::path::PathBuf;
 use std::cell::Cell;
 
+pub mod active;
 pub mod dummy;
 #[cfg(target_os = "linux")]
 pub mod qt5;

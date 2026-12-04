@@ -1,0 +1,14 @@
+<Dialog title="Shortcut dialog" width="360">
+    <Shortcuts>
+        <Shortcut key="D" mods="Ctrl" action="#dialog_hit"/>
+        <Shortcut key="Return" mods="Ctrl" action="#accept"/>
+        <Shortcut key="Escape" action="#cancel"/>
+    </Shortcuts>
+    <VStack spacing="8">
+        <Text>{{ dialog_message }}</Text>
+        <HStack spacing="4">
+            <Button onclick="#accept">OK</Button>
+            <Button onclick="#cancel">Cancel</Button>
+        </HStack>
+    </VStack>
+</Dialog>

@@ -1,7 +1,4 @@
 <Dialog title="Enter name" width="320">
-    <Shortcuts>
-        <Shortcut key="Escape" action="#cancel"/>
-    </Shortcuts>
     <VStack spacing="8">
         <TextField model="name" placeholder="Name"/>
         <HStack spacing="4">

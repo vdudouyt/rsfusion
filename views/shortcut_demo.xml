@@ -1,4 +1,4 @@
-<MainWindow title="Shortcuts" width="360" height="160">
+<MainWindow title="Shortcuts" width="400" height="200">
     <Shortcuts>
         <Shortcut key="Q" mods="Ctrl" action="#quit"/>
         <Shortcut key="Z" mods="Ctrl" action="#toggle_search"/>
@@ -7,5 +7,6 @@
     </Shortcuts>
     <VStack spacing="10">
         <Text>{{ message }}</Text>
+        <Button onclick="#open_dialog">Open shortcut dialog</Button>
     </VStack>
 </MainWindow>

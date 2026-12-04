@@ -1,9 +1,12 @@
 //! The shortcut demo written directly against `widgetlab::decl`.
+//! The dialog has its own shortcut set, installed while it runs.
 
 use widgetlab::core::Scalar;
 use widgetlab::decl::{Declarative, Ui};
+use widgetlab::dialog::{dialog_accept, dialog_cancel};
 
 const MESSAGE: usize = 0;
+const DIALOG_MESSAGE: usize = 0;
 
 #[derive(Default)]
 struct App {
@@ -26,19 +29,73 @@ impl App {
     fn cancel_search(&mut self) {
         self.message.set("cancel_search".into());
     }
+
+    fn open_dialog(&mut self) {
+        let dialog = Declarative::new(ShortcutDialog::default(), build_dialog)
+            .field(
+                DIALOG_MESSAGE,
+                |dialog: &ShortcutDialog| &dialog.dialog_message,
+                |dialog: &mut ShortcutDialog| &mut dialog.dialog_message,
+            )
+            .shortcut("D", "Ctrl", "#dialog_hit", ShortcutDialog::dialog_hit)
+            .shortcut("Return", "Ctrl", "#accept", ShortcutDialog::accept)
+            .shortcut("Escape", "", "#cancel", ShortcutDialog::cancel);
+
+        if let Some(dialog) = widgetlab::run_dialog(dialog) {
+            self.message
+                .set(format!("Dialog accepted: {}", dialog.dialog_message.get()));
+        }
+    }
 }
 
 fn build(ui: &mut Ui<App>) {
     ui.window()
         .title("Shortcuts")
-        .width(360)
-        .height(160)
+        .width(400)
+        .height(200)
         .with(|ui| {
             ui.vstack().spacing(10).with(|ui| {
                 ui.text()
                     .expr(&[MESSAGE], |app| format!("{}", app.message.get()));
+                ui.button().text("Open shortcut dialog").on_click(App::open_dialog);
             });
         });
+}
+
+#[derive(Default)]
+struct ShortcutDialog {
+    dialog_message: Scalar<String>,
+}
+
+impl ShortcutDialog {
+    fn dialog_hit(&mut self) {
+        self.dialog_message.set("Ctrl+D pressed in dialog".into());
+    }
+
+    fn accept(&mut self) {
+        dialog_accept();
+    }
+
+    fn cancel(&mut self) {
+        dialog_cancel();
+    }
+}
+
+fn build_dialog(ui: &mut Ui<ShortcutDialog>) {
+    ui.dialog().title("Shortcut dialog").width(360).with(|ui| {
+        ui.vstack().spacing(8).with(|ui| {
+            ui.text()
+                .expr(&[DIALOG_MESSAGE], |dialog| {
+                    format!("{}", dialog.dialog_message.get())
+                });
+            ui.hstack().spacing(4).with(|ui| {
+                ui.button().text("OK").on_click(ShortcutDialog::accept);
+                ui.button()
+                    .text("Cancel")
+                    .on_click(ShortcutDialog::cancel);
+            });
+        });
+    });
 }
 
 fn main() {

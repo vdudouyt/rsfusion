@@ -265,8 +265,23 @@ impl Ctx {
                 Ok(quote!(#expr.when(#deps, |v: &Self| *v.#field.get())))
             }
             "model" => {
+                if tag == "ProgressBar" {
+                    return Err(
+                        "ProgressBar is one-way; use progress=\"{{ field }}\"".to_string()
+                    );
+                }
                 let index = self.ident(&bare_expr(value))?;
                 Ok(quote!(#expr.model(#index)))
+            }
+            "progress" => {
+                if exact_expr(value).is_some() {
+                    let field = self.field_ident(&exact_expr(value).unwrap())?;
+                    let deps = self.deps(value)?;
+                    Ok(quote!(#expr.progress_expr(#deps, |v: &Self| *v.#field.get())))
+                } else {
+                    let value = int_i64(value)?;
+                    Ok(quote!(#expr.progress(#value)))
+                }
             }
             "selection" => {
                 let index = self.ident(&bare_expr(value))?;

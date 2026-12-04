@@ -191,7 +191,7 @@ pub struct SpinBox {
 #[derive(Default, Widget)]
 #[widget(kind = ProgressBar)]
 pub struct ProgressBar {
-    #[model(message = Progress)] pub value: Scalar<i64>,
+    #[prop(message = Progress)] pub progress: Scalar<i64>,
 }
 
 #[derive(Default, Widget)]

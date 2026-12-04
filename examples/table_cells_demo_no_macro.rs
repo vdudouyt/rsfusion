@@ -56,9 +56,15 @@ fn build(ui: &mut Ui<App>) {
                     .column("Load", Some(2))
                     .column("Action", Some(2))
                     .with(|ui| {
-                        ui.progress_bar().model(LOAD0).cell(0, 2);
-                        ui.progress_bar().model(LOAD1).cell(1, 2);
-                        ui.progress_bar().model(LOAD2).cell(2, 2);
+                        ui.progress_bar()
+                            .progress_expr(&[LOAD0], |app| *app.load0.get())
+                            .cell(0, 2);
+                        ui.progress_bar()
+                            .progress_expr(&[LOAD1], |app| *app.load1.get())
+                            .cell(1, 2);
+                        ui.progress_bar()
+                            .progress_expr(&[LOAD2], |app| *app.load2.get())
+                            .cell(2, 2);
                         ui.button().text("Open").on_click(App::action0).cell(0, 3);
                         ui.button().text("Open").on_click(App::action1).cell(1, 3);
                         ui.button().text("Open").on_click(App::action2).cell(2, 3);

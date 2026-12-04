@@ -6,9 +6,9 @@
             <Column name="Size" weight="1"/>
             <Column name="Load" weight="2"/>
             <Column name="Action" weight="2"/>
-            <Cell row="0" column="2"><ProgressBar model="load0"/></Cell>
-            <Cell row="1" column="2"><ProgressBar model="load1"/></Cell>
-            <Cell row="2" column="2"><ProgressBar model="load2"/></Cell>
+            <Cell row="0" column="2"><ProgressBar progress="{{ load0 }}"/></Cell>
+            <Cell row="1" column="2"><ProgressBar progress="{{ load1 }}"/></Cell>
+            <Cell row="2" column="2"><ProgressBar progress="{{ load2 }}"/></Cell>
             <Cell row="0" column="3"><Button onclick="#action0">Open</Button></Cell>
             <Cell row="1" column="3"><Button onclick="#action1">Open</Button></Cell>
             <Cell row="2" column="3"><Button onclick="#action2">Open</Button></Cell>

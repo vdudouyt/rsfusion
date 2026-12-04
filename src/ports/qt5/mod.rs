@@ -825,9 +825,10 @@ impl Qt5Backend {
             }
             (PropKind::Progress, PropValue::Int(v)) => {
                 if widget_kind == WidgetKind::ProgressBar {
+                    let (lo, hi) = self.ranges.get(&id).copied().unwrap_or((0, 100));
                     QProgressBar_setValue(
                         widget as *mut QProgressBar,
-                        v.clamp(0, 100) as c_int,
+                        v.clamp(lo as i64, hi as i64) as c_int,
                     );
                 }
             }
@@ -925,13 +926,13 @@ impl Qt5Backend {
                 }
             }
             (PropKind::Min, PropValue::Int(v)) => {
-                let entry = self.ranges.entry(id).or_insert((0, 99));
+                let entry = self.ranges.entry(id).or_insert((0, 100));
                 entry.0 = v as c_int;
                 let (lo, hi) = *entry;
                 apply_range(widget, widget_kind, lo, hi);
             }
             (PropKind::Max, PropValue::Int(v)) => {
-                let entry = self.ranges.entry(id).or_insert((0, 99));
+                let entry = self.ranges.entry(id).or_insert((0, 100));
                 entry.1 = v as c_int;
                 let (lo, hi) = *entry;
                 apply_range(widget, widget_kind, lo, hi);

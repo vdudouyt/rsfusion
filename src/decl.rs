@@ -1166,6 +1166,22 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
         self.attr(PropKind::Max, value)
     }
 
+    /// One-way `progress=` binding for a `ProgressBar`.
+    pub fn progress(self, value: impl Into<PropSource<S>>) -> Self {
+        self.attr(PropKind::Progress, value)
+    }
+
+    /// The bound form of [`progress`](Self::progress).
+    pub fn progress_expr(
+        self,
+        deps: &[usize],
+        f: impl Fn(&S) -> i64 + 'static,
+    ) -> Self {
+        self.attr_expr(PropKind::Progress, deps, move |state| {
+            PropValue::Int(f(state))
+        })
+    }
+
     pub fn fgcolor(self, value: Color) -> Self {
         self.attr(PropKind::FgColor, value)
     }
@@ -1618,12 +1634,15 @@ fn model_prop(kind: WidgetKind) -> Option<PropKind> {
         | WidgetKind::Image
         | WidgetKind::DatePicker => Some(PropKind::Text),
         WidgetKind::CheckBox | WidgetKind::RadioButton => Some(PropKind::Checked),
-        WidgetKind::ProgressBar => Some(PropKind::Progress),
         WidgetKind::ListBox => Some(PropKind::Options),
         WidgetKind::Table => Some(PropKind::Rows),
         // No backend message names a "current value" for these; the model is
-        // still written back, but nothing pushes it again.
-        WidgetKind::Slider | WidgetKind::SpinBox | WidgetKind::TabBar => None,
+        // still written back, but nothing pushes it again. ProgressBar is
+        // output-only and uses the one-way `progress=` attribute instead.
+        WidgetKind::Slider
+        | WidgetKind::SpinBox
+        | WidgetKind::TabBar
+        | WidgetKind::ProgressBar => None,
         _ => None,
     }
 }

@@ -713,6 +713,18 @@ impl Qt5Backend {
                     self.suppress_echo = false;
                 }
             }
+            (PropKind::MinimumSize, PropValue::Rect(r)) => {
+                if widget_kind == WidgetKind::Window {
+                    let target = if widget == self.central {
+                        self.main_window
+                    } else {
+                        widget
+                    };
+                    if !target.is_null() {
+                        QWidget_setMinimumSize(target as *mut QWidget, r.width, r.height);
+                    }
+                }
+            }
             (PropKind::Geometry, PropValue::Rect(r)) => {
                 if widget_kind == WidgetKind::Window {
                     if widget == self.central {

@@ -101,6 +101,9 @@ pub enum PropKind {
     Visible,
     Checked,
     Geometry,
+    /// The smallest client area a window may have. Sent as a `Rect`; the port
+    /// applies it to the native window so content cannot be clipped.
+    MinimumSize,
     FgColor,
     BgColor,
     Min,

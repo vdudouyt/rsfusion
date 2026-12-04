@@ -396,21 +396,47 @@ pub(crate) fn layout_area(
     root: EltId,
     backend: &dyn Services,
 ) -> (i32, i32) {
-    if let Some((w, h)) = backend.content_size() {
-        return (w, h);
-    }
     let margin = layout_margin(view);
     let (nat_w, nat_h) = crate::layout::natural_size(tree, root, margin, backend);
-    match view.window_config() {
-        Some(cfg) => (cfg.width.max(nat_w), cfg.height.max(nat_h)),
+    let (min_w, min_h) = match view.window_config() {
+        Some(cfg) => (
+            cfg.min_width.max(nat_w),
+            cfg.min_height.max(nat_h),
+        ),
         None => (nat_w, nat_h),
+    };
+    if let Some((w, h)) = backend.content_size() {
+        return (w.max(min_w), h.max(min_h));
+    }
+    match view.window_config() {
+        Some(cfg) => (cfg.width.max(min_w), cfg.height.max(min_h)),
+        None => (min_w, min_h),
     }
 }
 
 fn compute_and_push_layout(view: &mut dyn ViewTrait, tree: &mut WidgetTree, backend: &dyn crate::ports::Services) {
     let Some(root) = tree.root() else { return };
-    let (avail_w, avail_h) = layout_area(view, tree, root, backend);
     let margin = layout_margin(view);
+    let (nat_w, nat_h) = crate::layout::natural_size(tree, root, margin, backend);
+    let (min_w, min_h) = match view.window_config() {
+        Some(cfg) => (
+            cfg.min_width.max(nat_w),
+            cfg.min_height.max(nat_h),
+        ),
+        None => (nat_w, nat_h),
+    };
+    tree.set_prop(
+        root,
+        PropKind::MinimumSize,
+        PropValue::Rect(crate::types::Rect {
+            x: 0,
+            y: 0,
+            width: min_w,
+            height: min_h,
+        }),
+    );
+
+    let (avail_w, avail_h) = layout_area(view, tree, root, backend);
     let rects = crate::layout::compute_layout(tree, root, avail_w, avail_h, margin, backend);
     for (id, rect) in rects {
         tree.set_prop(id, PropKind::Geometry, PropValue::Rect(rect));

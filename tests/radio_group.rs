@@ -14,6 +14,8 @@
 //! node's `model_value` nor the click seam they need existed to compile against.
 
 use widgetlab::core::{Scalar, View};
+use widgetlab::decl::Declarative;
+use widgetlab::runner::IntoView;
 use widgetlab::tree::{EltId, InboundUpdate, WidgetTree};
 use widgetlab::types::{PropKind, PropValue};
 
@@ -26,7 +28,7 @@ struct Form {
 
 type Sent = Vec<(EltId, PropKind, PropValue)>;
 
-fn pass(view: &mut Form, tree: &mut WidgetTree) -> Sent {
+fn pass(view: &mut Declarative<Form>, tree: &mut WidgetTree) -> Sent {
     widgetlab::runner::run_update_pass_public(view, tree);
     tree.pull_updates()
         .into_iter()
@@ -60,16 +62,17 @@ fn is_checked(tree: &WidgetTree, id: EltId) -> Option<bool> {
     }
 }
 
-fn built() -> (Form, WidgetTree) {
-    let mut view = Form::default();
-    view.size.set("medium".into());
-    view.colour.set("red".into());
+fn built() -> (Declarative<Form>, WidgetTree) {
+    let mut state = Form::default();
+    state.size.set("medium".into());
+    state.colour.set("red".into());
+    let mut view = IntoView::into_view(state);
     let tree = view.view();
     (view, tree)
 }
 
 /// Built and settled, so a later pass carries only what the click changed.
-fn settled() -> (Form, WidgetTree) {
+fn settled() -> (Declarative<Form>, WidgetTree) {
     let (mut view, mut tree) = built();
     let _ = pass(&mut view, &mut tree);
     (view, tree)
@@ -98,7 +101,7 @@ fn a_click_writes_the_value_string_into_the_model() {
 
     // The value, not `"true"` — `FromPropValue for String` accepts a bool, so sending
     // the checked flag instead would replace the selection with the text "true".
-    assert_eq!(view.size.get(), "large");
+    assert_eq!(view.state().size.get(), "large");
 }
 
 #[test]
@@ -130,7 +133,7 @@ fn re_clicking_the_selected_button_re_asserts_it() {
     widgetlab::runner::click_public(&mut view, &mut tree, medium);
     let props = pass(&mut view, &mut tree);
 
-    assert_eq!(view.size.get(), "medium");
+    assert_eq!(view.state().size.get(), "medium");
     assert_eq!(sent(&props, medium, PropKind::Checked), Some(&PropValue::Bool(true)));
     assert_eq!(is_checked(&tree, medium), Some(true));
 }
@@ -144,7 +147,7 @@ fn one_group_does_not_disturb_the_other() {
     widgetlab::runner::click_public(&mut view, &mut tree, large);
     let props = pass(&mut view, &mut tree);
 
-    assert_eq!(view.colour.get(), "red");
+    assert_eq!(view.state().colour.get(), "red");
     assert_eq!(sent(&props, red, PropKind::Checked), None);
     assert_eq!(sent(&props, green, PropKind::Checked), None);
     assert_eq!(is_checked(&tree, red), Some(true));

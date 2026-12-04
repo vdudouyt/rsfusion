@@ -1,0 +1,536 @@
+use crate::xml::Element;
+use proc_macro2::{Ident, Span, TokenStream};
+use quote::quote;
+use std::collections::HashMap;
+use syn::LitStr;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FieldKind {
+    Scalar,
+    Collection,
+    Other,
+}
+
+pub struct FieldInfo {
+    pub ident: Ident,
+    pub index: usize,
+    pub kind: FieldKind,
+}
+
+pub struct Ctx {
+    pub fields: Vec<FieldInfo>,
+    pub index: HashMap<String, usize>,
+    /// Component fields are local variables returned by `Ui::external_field`.
+    pub external: HashMap<String, Ident>,
+}
+
+impl Ctx {
+    pub fn new(fields: Vec<FieldInfo>) -> Self {
+        let index = fields
+            .iter()
+            .map(|field| (field.ident.to_string(), field.index))
+            .collect();
+        Self {
+            fields,
+            index,
+            external: HashMap::new(),
+        }
+    }
+
+    fn ident(&self, name: &str) -> Result<TokenStream, String> {
+        if let Some(var) = self.external.get(name) {
+            return Ok(quote!(#var));
+        }
+        self.index
+            .get(name)
+            .map(|index| quote!(#index))
+            .ok_or_else(|| format!("`{name}` is not a field of this view"))
+    }
+
+    fn field_ident(&self, name: &str) -> Result<&Ident, String> {
+        self.fields
+            .iter()
+            .find(|field| field.ident == name)
+            .map(|field| &field.ident)
+            .ok_or_else(|| format!("`{name}` is not a field"))
+    }
+
+    fn deps(&self, value: &str) -> Result<TokenStream, String> {
+        let mut seen = Vec::new();
+        let mut tokens = Vec::new();
+        for part in parse_parts(value) {
+            if let Part::Expr(name) = part {
+                if !seen.contains(&name) {
+                    tokens.push(self.ident(&name)?);
+                    seen.push(name);
+                }
+            }
+        }
+        Ok(quote!(&[#(#tokens),*]))
+    }
+
+    fn text_source(&self, value: &str) -> Result<TokenStream, String> {
+        let parts = parse_parts(value);
+        let has_expr = parts.iter().any(|part| matches!(part, Part::Expr(_)));
+        if !has_expr {
+            let lit = LitStr::new(value, Span::call_site());
+            return Ok(quote!(widgetlab::decl::TextSource::literal(#lit)));
+        }
+
+        let mut fmt = String::new();
+        let mut args = Vec::new();
+        for part in &parts {
+            match part {
+                Part::Lit(text) => fmt.push_str(&escape_format(text)),
+                Part::Expr(name) => {
+                    fmt.push_str("{}");
+                    let field = self.field_ident(name)?;
+                    args.push(quote!(v.#field.get()));
+                }
+            }
+        }
+        let fmt = LitStr::new(&fmt, Span::call_site());
+        let deps = self.deps(value)?;
+        Ok(quote!(
+            widgetlab::decl::TextSource::expr(#deps, |v: &Self| {
+                ::std::format!(#fmt #(, #args)*)
+            })
+        ))
+    }
+
+    fn prop_source(&self, value: &str) -> Result<TokenStream, String> {
+        let expr = exact_expr(value)
+            .ok_or_else(|| format!("expected a `{{{{ … }}}}` expression, found `{value}`"))?;
+        let field = self.field_ident(&expr)?;
+        let deps = self.deps(value)?;
+        Ok(quote!(
+            widgetlab::decl::PropSource::expr(#deps, |v: &Self| {
+                widgetlab::core::ToPropValue::to_prop_value(&v.#field)
+            })
+        ))
+    }
+
+    pub fn element(&self, element: &Element) -> Result<TokenStream, String> {
+        if element.name == "Children" {
+            return Ok(quote!());
+        }
+
+        let custom = element.name.contains("::");
+        let mut expr = if custom {
+            self.mount_widget(element)?
+        } else {
+            ctor(&element.name)?
+        };
+
+        for (key, value) in &element.attrs {
+            if matches!(key.as_str(), "name" | "weight" | "oninit") {
+                continue;
+            }
+            if custom && !is_custom_element_attr(key) {
+                continue;
+            }
+            expr = self.attr(&element.name, key, value, expr)?;
+        }
+
+        if !element.text.is_empty() {
+            let text = self.text_source(&element.text)?;
+            expr = quote!(#expr.text(#text));
+        }
+
+        if is_item_container(&element.name) {
+            for child in &element.children {
+                expr = self.item(child, expr)?;
+            }
+        } else {
+            let mut statements = Vec::new();
+            for child in &element.children {
+                if child.name == "Children" {
+                    continue;
+                }
+                statements.push(self.element(child)?);
+            }
+            if !statements.is_empty() {
+                expr = quote!(#expr.with(|ui| { #(#statements;)* }));
+            }
+        }
+
+        Ok(expr)
+    }
+
+    fn mount_widget(&self, element: &Element) -> Result<TokenStream, String> {
+        let ty: syn::Type = syn::parse_str(&element.name)
+            .map_err(|err| format!("invalid widget path `{}`: {err}", element.name))?;
+        let attrs = element.attrs.iter().map(|(key, value)| {
+            let key = LitStr::new(key, Span::call_site());
+            let value = LitStr::new(value, Span::call_site());
+            quote!((#key, #value))
+        });
+        Ok(quote!(
+            widgetlab::decl::DeclWidget::mount(
+                <#ty as widgetlab::decl::FromAttrs>::from_attrs(&[#(#attrs),*]),
+                ui,
+            )
+        ))
+    }
+
+    fn item(&self, child: &Element, expr: TokenStream) -> Result<TokenStream, String> {
+        match child.name.as_str() {
+            "Option" => {
+                let text = self.text_source(&child.text)?;
+                Ok(quote!(#expr.option(#text)))
+            }
+            "Tab" => {
+                let text = self.text_source(&child.text)?;
+                Ok(quote!(#expr.tab(#text)))
+            }
+            "Column" => {
+                let name = child
+                    .attr("name")
+                    .ok_or_else(|| "<Column> needs a name".to_string())?;
+                let name = self.text_source(name)?;
+                let weight = match child.attr("weight") {
+                    Some(raw) => {
+                        let value: i32 = raw
+                            .trim()
+                            .parse()
+                            .map_err(|_| format!("invalid column weight `{raw}`"))?;
+                        quote!(Some(#value))
+                    }
+                    None => quote!(None),
+                };
+                Ok(quote!(#expr.column(#name, #weight)))
+            }
+            other => Err(format!("unsupported item child <{other}>")),
+        }
+    }
+
+    fn attr(
+        &self,
+        tag: &str,
+        key: &str,
+        value: &str,
+        expr: TokenStream,
+    ) -> Result<TokenStream, String> {
+        match key {
+            "id" => {
+                let value = LitStr::new(value, Span::call_site());
+                Ok(quote!(#expr.id(#value)))
+            }
+            "if" => {
+                let name = bare_expr(value);
+                let field = self.field_ident(&name)?;
+                let deps = self.deps(&format!("{{{{ {name} }}}}"))?;
+                Ok(quote!(#expr.when(#deps, |v: &Self| *v.#field.get())))
+            }
+            "model" => {
+                let index = self.ident(&bare_expr(value))?;
+                Ok(quote!(#expr.model(#index)))
+            }
+            "selection" => {
+                let index = self.ident(&bare_expr(value))?;
+                Ok(quote!(#expr.selection(#index)))
+            }
+            "value" => {
+                let value = LitStr::new(value, Span::call_site());
+                Ok(quote!(#expr.value(#value)))
+            }
+            "onclick" => callback(expr, "on_click", value),
+            "onchange" => callback(expr, "on_change", value),
+            "onrowclick" => callback(expr, "on_row_click", value),
+            "onrowdoubleclick" => callback(expr, "on_row_double_click", value),
+            "onrowrightclick" => callback(expr, "on_row_right_click", value),
+            "onheaderclick" => callback(expr, "on_header_click", value),
+            "rowmenu" => {
+                let value = LitStr::new(value, Span::call_site());
+                Ok(quote!(#expr.rowmenu(#value)))
+            }
+            // The current Hyperlink declaration accepts `href` but no backend
+            // message carries it, so it is parse-validated and otherwise inert.
+            "href" => Ok(expr),
+            "spacing" => {
+                let value = int_i32(value)?;
+                Ok(quote!(#expr.spacing(#value)))
+            }
+            "title" => {
+                let text = self.text_source(value)?;
+                Ok(quote!(#expr.title(#text)))
+            }
+            "label" => {
+                let text = self.text_source(value)?;
+                Ok(quote!(#expr.label(#text)))
+            }
+            "placeholder" => {
+                let text = self.text_source(value)?;
+                Ok(quote!(#expr.placeholder(#text)))
+            }
+            "icon" => {
+                let text = self.text_source(value)?;
+                Ok(quote!(#expr.icon(#text)))
+            }
+            "password" => {
+                if exact_expr(value).is_some() {
+                    let value = self.prop_source(value)?;
+                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::Password, #value)))
+                } else {
+                    let value = bool_value(value)?;
+                    Ok(quote!(#expr.password(#value)))
+                }
+            }
+            "default" => {
+                if exact_expr(value).is_some() {
+                    let value = self.prop_source(value)?;
+                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::Default, #value)))
+                } else {
+                    let value = bool_value(value)?;
+                    Ok(quote!(#expr.default(#value)))
+                }
+            }
+            "selrange" => {
+                if exact_expr(value).is_some() {
+                    let value = self.prop_source(value)?;
+                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::SelRange, #value)))
+                } else {
+                    let value = LitStr::new(value, Span::call_site());
+                    Ok(quote!(#expr.selrange(widgetlab::core::FromAttr::from_attr(#value))))
+                }
+            }
+            "fgcolor" => {
+                if exact_expr(value).is_some() {
+                    let value = self.prop_source(value)?;
+                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::FgColor, #value)))
+                } else {
+                    let value = LitStr::new(value, Span::call_site());
+                    Ok(quote!(#expr.fgcolor(widgetlab::core::FromAttr::from_attr(#value))))
+                }
+            }
+            "bgcolor" => {
+                if exact_expr(value).is_some() {
+                    let value = self.prop_source(value)?;
+                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::BgColor, #value)))
+                } else {
+                    let value = LitStr::new(value, Span::call_site());
+                    Ok(quote!(#expr.bgcolor(widgetlab::core::FromAttr::from_attr(#value))))
+                }
+            }
+            "min" => {
+                if exact_expr(value).is_some() {
+                    let value = self.prop_source(value)?;
+                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::Min, #value)))
+                } else {
+                    let value = int_i64(value)?;
+                    Ok(quote!(#expr.min(#value)))
+                }
+            }
+            "max" => {
+                if exact_expr(value).is_some() {
+                    let value = self.prop_source(value)?;
+                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::Max, #value)))
+                } else {
+                    let value = int_i64(value)?;
+                    Ok(quote!(#expr.max(#value)))
+                }
+            }
+            "width" => {
+                if exact_expr(value).is_some() {
+                    let field = self.field_ident(&exact_expr(value).unwrap())?;
+                    let deps = self.deps(value)?;
+                    Ok(quote!(#expr.width_expr(#deps, |v: &Self| *v.#field.get())))
+                } else {
+                    let value = int_i32(value)?;
+                    Ok(quote!(#expr.width(#value)))
+                }
+            }
+            "height" => {
+                if exact_expr(value).is_some() {
+                    let field = self.field_ident(&exact_expr(value).unwrap())?;
+                    let deps = self.deps(value)?;
+                    Ok(quote!(#expr.height_expr(#deps, |v: &Self| *v.#field.get())))
+                } else {
+                    let value = int_i32(value)?;
+                    Ok(quote!(#expr.height(#value)))
+                }
+            }
+            "row" => {
+                if exact_expr(value).is_some() {
+                    let field = self.field_ident(&exact_expr(value).unwrap())?;
+                    let deps = self.deps(value)?;
+                    Ok(quote!(#expr.row_expr(#deps, |v: &Self| *v.#field.get())))
+                } else {
+                    let value = int_usize(value)?;
+                    Ok(quote!(#expr.grid_row(#value)))
+                }
+            }
+            "column" => {
+                if exact_expr(value).is_some() {
+                    let field = self.field_ident(&exact_expr(value).unwrap())?;
+                    let deps = self.deps(value)?;
+                    Ok(quote!(#expr.column_expr(#deps, |v: &Self| *v.#field.get())))
+                } else {
+                    let value = int_usize(value)?;
+                    Ok(quote!(#expr.grid_column(#value)))
+                }
+            }
+            "colspan" => {
+                let value = int_usize(value)?;
+                Ok(quote!(#expr.colspan(#value)))
+            }
+            "hstretch" => Ok(quote!(#expr.hstretch())),
+            "vstretch" => Ok(quote!(#expr.vstretch())),
+            "minwidth" => {
+                let value = int_i32(value)?;
+                Ok(quote!(#expr.minwidth(#value)))
+            }
+            "minheight" => {
+                let value = int_i32(value)?;
+                Ok(quote!(#expr.minheight(#value)))
+            }
+            "resizable" => {
+                let value = bool_value(value)?;
+                Ok(quote!(#expr.resizable(#value)))
+            }
+            "margin" => {
+                let value = int_i32(value)?;
+                Ok(quote!(#expr.margin(#value)))
+            }
+            other => Err(format!("unsupported attribute `{other}` on <{tag}>")),
+        }
+    }
+}
+
+fn callback(expr: TokenStream, attr: &str, value: &str) -> Result<TokenStream, String> {
+    let method = value
+        .strip_prefix('#')
+        .ok_or_else(|| format!("`{value}` is not a `#method` callback"))?;
+    let method = Ident::new(method, Span::call_site());
+    let attr = Ident::new(attr, Span::call_site());
+    Ok(quote!(#expr.#attr(Self::#method)))
+}
+
+fn ctor(tag: &str) -> Result<TokenStream, String> {
+    Ok(match tag {
+        "MainWindow" => quote!(ui.window()),
+        "VStack" => quote!(ui.vstack()),
+        "HStack" => quote!(ui.hstack()),
+        "Grid" => quote!(ui.grid()),
+        "GroupBox" => quote!(ui.group_box()),
+        "Text" => quote!(ui.text()),
+        "Hyperlink" => quote!(ui.hyperlink()),
+        "Image" => quote!(ui.image()),
+        "HLine" => quote!(ui.hline()),
+        "Spacer" => quote!(ui.spacer()),
+        "Button" => quote!(ui.button()),
+        "CheckBox" => quote!(ui.check_box()),
+        "RadioButton" => quote!(ui.radio_button()),
+        "TextField" => quote!(ui.text_field()),
+        "TextArea" => quote!(ui.text_area()),
+        "Slider" => quote!(ui.slider()),
+        "SpinBox" => quote!(ui.spin_box()),
+        "ProgressBar" => quote!(ui.progress_bar()),
+        "DatePicker" => quote!(ui.date_picker()),
+        "ComboBox" => quote!(ui.combo_box()),
+        "ListBox" => quote!(ui.list_box()),
+        "TabBar" => quote!(ui.tab_bar()),
+        "Table" => quote!(ui.table()),
+        other => return Err(format!("unknown element <{other}>")),
+    })
+}
+
+fn is_item_container(tag: &str) -> bool {
+    matches!(tag, "ComboBox" | "TabBar" | "Table")
+}
+
+fn is_custom_element_attr(key: &str) -> bool {
+    is_layout_attr(key) || matches!(key, "id" | "if")
+}
+
+fn is_layout_attr(key: &str) -> bool {
+    matches!(
+        key,
+        "id"
+            | "if"
+            | "width"
+            | "height"
+            | "hstretch"
+            | "vstretch"
+            | "row"
+            | "column"
+            | "colspan"
+            | "minwidth"
+            | "minheight"
+            | "resizable"
+            | "margin"
+    )
+}
+
+#[derive(Debug)]
+enum Part {
+    Lit(String),
+    Expr(String),
+}
+
+fn parse_parts(value: &str) -> Vec<Part> {
+    let mut parts = Vec::new();
+    let mut rest = value;
+    while let Some(start) = rest.find("{{") {
+        if start > 0 {
+            parts.push(Part::Lit(rest[..start].to_string()));
+        }
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("}}") else {
+            parts.push(Part::Lit(rest.to_string()));
+            return parts;
+        };
+        parts.push(Part::Expr(after[..end].trim().to_string()));
+        rest = &after[end + 2..];
+    }
+    if !rest.is_empty() {
+        parts.push(Part::Lit(rest.to_string()));
+    }
+    parts
+}
+
+fn exact_expr(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    let inner = trimmed.strip_prefix("{{")?.strip_suffix("}}")?.trim();
+    if inner.contains("{{") || inner.contains("}}") {
+        return None;
+    }
+    Some(inner.to_string())
+}
+
+fn bare_expr(value: &str) -> String {
+    exact_expr(value).unwrap_or_else(|| value.trim().to_string())
+}
+
+fn escape_format(text: &str) -> String {
+    text.replace('{', "{{").replace('}', "}}")
+}
+
+fn int_i32(value: &str) -> Result<i32, String> {
+    value
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid integer `{value}`"))
+}
+
+fn int_i64(value: &str) -> Result<i64, String> {
+    value
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid integer `{value}`"))
+}
+
+fn int_usize(value: &str) -> Result<usize, String> {
+    value
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid integer `{value}`"))
+}
+
+fn bool_value(value: &str) -> Result<bool, String> {
+    match value.trim() {
+        "" | "true" | "1" => Ok(true),
+        "false" | "0" => Ok(false),
+        other => Err(format!("invalid boolean `{other}`")),
+    }
+}

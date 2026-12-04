@@ -13,6 +13,8 @@
 //! selection and undo stack with it.)
 
 use widgetlab::core::{Collection, Scalar, View};
+use widgetlab::decl::Declarative;
+use widgetlab::runner::IntoView;
 use widgetlab::tree::{EltId, InboundUpdate, WidgetKind, WidgetTree};
 use widgetlab::types::{PropKind, PropValue};
 
@@ -30,7 +32,7 @@ struct Form {
 /// here carry the same message, so a bare `(PropKind, PropValue)` would be ambiguous.
 type Sent = Vec<(EltId, PropKind, PropValue)>;
 
-fn pass(view: &mut Form, tree: &mut WidgetTree) -> Sent {
+fn pass(view: &mut Declarative<Form>, tree: &mut WidgetTree) -> Sent {
     widgetlab::runner::run_update_pass_public(view, tree);
     tree.pull_updates()
         .into_iter()
@@ -64,10 +66,11 @@ fn one(tree: &WidgetTree, kind: WidgetKind) -> EltId {
 
 /// Built and settled: the collections are seeded before mount and one pass has run,
 /// so what a later pass carries is only what the program changed afterwards.
-fn settled() -> (Form, WidgetTree) {
-    let mut view = Form::default();
-    view.list.set(vec!["a".into(), "b".into()]);
-    view.rows.set(vec![vec!["r1".into()]]);
+fn settled() -> (Declarative<Form>, WidgetTree) {
+    let mut state = Form::default();
+    state.list.set(vec!["a".into(), "b".into()]);
+    state.rows.set(vec![vec!["r1".into()]]);
+    let mut view = IntoView::into_view(state);
     let mut tree = view.view();
     let _ = pass(&mut view, &mut tree);
     (view, tree)
@@ -80,9 +83,9 @@ fn a_scalar_model_reaches_its_widget_when_the_program_changes_it() {
     let combo = one(&tree, WidgetKind::ComboBox);
     let check = one(&tree, WidgetKind::CheckBox);
 
-    view.name.set("Bob".into());
-    view.choice.set("two".into());
-    view.flag.set(true);
+    view.state_mut().name.set("Bob".into());
+    view.state_mut().choice.set("two".into());
+    view.state_mut().flag.set(true);
     let props = pass(&mut view, &mut tree);
 
     // Each under the message its own widget declared for `model=`.
@@ -97,7 +100,7 @@ fn every_widget_on_a_shared_scalar_model_is_updated() {
     let field = one(&tree, WidgetKind::TextField);
     let area = one(&tree, WidgetKind::TextArea);
 
-    view.name.set("Bob".into());
+    view.state_mut().name.set("Bob".into());
     let props = pass(&mut view, &mut tree);
 
     assert_eq!(sent(&props, field, PropKind::Text), Some(&PropValue::Text("Bob".into())));
@@ -109,7 +112,7 @@ fn a_collection_model_travels_under_its_widgets_own_message() {
     let (mut view, mut tree) = settled();
     let list = one(&tree, WidgetKind::ListBox);
 
-    view.list.push("c".into());
+    view.state_mut().list.push("c".into());
     let props = pass(&mut view, &mut tree);
 
     assert_eq!(
@@ -128,7 +131,7 @@ fn every_widget_on_a_shared_collection_model_is_updated() {
     let tables = nodes_of(&tree, WidgetKind::Table);
     assert_eq!(tables.len(), 2);
 
-    view.rows.push(vec!["r2".into()]);
+    view.state_mut().rows.push(vec!["r2".into()]);
     let props = pass(&mut view, &mut tree);
 
     let expected = PropValue::Rows(vec![vec!["r1".into()], vec!["r2".into()]]);
@@ -146,7 +149,7 @@ fn a_model_nobody_touched_pushes_nothing() {
     let (mut view, mut tree) = settled();
     assert!(pass(&mut view, &mut tree).is_empty());
 
-    view.name.set("Bob".into());
+    view.state_mut().name.set("Bob".into());
     assert!(!pass(&mut view, &mut tree).is_empty());
 
     // And it settles again: a model field is pushed when it changes, not every pass.
@@ -166,7 +169,7 @@ fn a_user_edit_is_not_pushed_back_at_the_widget_that_made_it() {
         PropKind::Text,
         PropValue::Text("typed".into()),
     );
-    assert_eq!(view.name.get(), "typed");
+    assert_eq!(view.state().name.get(), "typed");
 
     let props = pass(&mut view, &mut tree);
 
@@ -199,7 +202,7 @@ fn resetting_a_field_to_its_mounted_value_still_reaches_the_widget() {
     let _ = pass(&mut view, &mut tree);
 
     // The program resets it to "" — which is exactly what the backend last received.
-    view.name.set(String::new());
+    view.state_mut().name.set(String::new());
     let props = pass(&mut view, &mut tree);
 
     let texts: Vec<&PropValue> = props

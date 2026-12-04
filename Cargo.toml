@@ -5,45 +5,9 @@ edition = "2021"
 
 [dependencies]
 indextree = "4.8.1"
+widgetlab_macros = { path = "widgetlab_macros" }
 
 [dev-dependencies]
-
-[features]
-default = []
-# The six pre-rewrite examples use the XML/derive frontend and need the
-# widgetlab_macros crate. Keep them out of a normal `cargo build --examples`
-# until that crate returns; the `*_no_macro` examples build without it.
-legacy-macros = []
-
-[[example]]
-name = "conditional"
-path = "examples/conditional.rs"
-required-features = ["legacy-macros"]
-
-[[example]]
-name = "counter"
-path = "examples/counter.rs"
-required-features = ["legacy-macros"]
-
-[[example]]
-name = "greeter"
-path = "examples/greeter.rs"
-required-features = ["legacy-macros"]
-
-[[example]]
-name = "radio_groups"
-path = "examples/radio_groups.rs"
-required-features = ["legacy-macros"]
-
-[[example]]
-name = "self_drawn_demo"
-path = "examples/self_drawn_demo.rs"
-required-features = ["legacy-macros"]
-
-[[example]]
-name = "widget_demo"
-path = "examples/widget_demo.rs"
-required-features = ["legacy-macros"]
 
 # Unsafe is confined to the native backend boundary in src/ports/, where the Qt5
 # FFI and the thread-local active view/tree live. Every other target in the

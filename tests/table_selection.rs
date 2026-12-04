@@ -10,6 +10,8 @@
 //! reaching the field, and what the program puts in the field reaching the widget.
 
 use widgetlab::core::{Collection, Scalar, View};
+use widgetlab::decl::Declarative;
+use widgetlab::runner::IntoView;
 use widgetlab::tree::{EltId, InboundUpdate, WidgetKind, WidgetTree};
 use widgetlab::types::{PropKind, PropValue};
 
@@ -31,17 +33,18 @@ fn one(tree: &WidgetTree, kind: WidgetKind) -> EltId {
     ids[0]
 }
 
-fn built() -> (Form, WidgetTree) {
-    let mut view = Form::default();
-    view.rows.set(vec![vec!["r1".into()], vec!["r2".into()], vec!["r3".into()]]);
-    view.list.set(vec!["a".into(), "b".into()]);
+fn built() -> (Declarative<Form>, WidgetTree) {
+    let mut state = Form::default();
+    state.rows.set(vec![vec!["r1".into()], vec!["r2".into()], vec!["r3".into()]]);
+    state.list.set(vec!["a".into(), "b".into()]);
+    let mut view = IntoView::into_view(state);
     let tree = view.view();
     (view, tree)
 }
 
 /// One update pass, and what it sent — in order, which is the point of two of the
 /// tests below.
-fn pass(view: &mut Form, tree: &mut WidgetTree) -> Vec<(EltId, PropKind)> {
+fn pass(view: &mut Declarative<Form>, tree: &mut WidgetTree) -> Vec<(EltId, PropKind)> {
     widgetlab::runner::run_update_pass_public(view, tree);
     tree.pull_updates()
         .into_iter()
@@ -52,7 +55,7 @@ fn pass(view: &mut Form, tree: &mut WidgetTree) -> Vec<(EltId, PropKind)> {
         .collect()
 }
 
-fn select(view: &mut Form, tree: &mut WidgetTree, id: EltId, rows: Vec<usize>) {
+fn select(view: &mut Declarative<Form>, tree: &mut WidgetTree, id: EltId, rows: Vec<usize>) {
     widgetlab::runner::write_back_public(
         view,
         tree,
@@ -69,7 +72,7 @@ fn a_table_selection_lands_in_the_field_selection_names() {
 
     select(&mut view, &mut tree, table, vec![2]);
 
-    assert_eq!(view.picked.get(), &vec![2]);
+    assert_eq!(view.state().picked.get(), &vec![2]);
 }
 
 #[test]
@@ -83,7 +86,7 @@ fn a_table_selection_leaves_the_row_model_alone() {
     // selection was dropped for having the wrong shape and vanished. Pin both halves
     // — the rows survive, and (above) the selection arrived somewhere.
     assert_eq!(
-        view.rows.get(),
+        view.state().rows.get(),
         &[vec!["r1".to_string()], vec!["r2".into()], vec!["r3".into()]],
     );
 }
@@ -98,8 +101,8 @@ fn an_element_naming_no_selection_field_still_reports_into_its_model() {
     // options stand — what matters is that the write reached `list` and not `picked`.
     select(&mut view, &mut tree, list, vec![1]);
 
-    assert_eq!(view.picked.get(), &Vec::<usize>::new());
-    assert_eq!(view.list.get(), &["a".to_string(), "b".into()]);
+    assert_eq!(view.state().picked.get(), &Vec::<usize>::new());
+    assert_eq!(view.state().list.get(), &["a".to_string(), "b".into()]);
 }
 
 #[test]
@@ -108,7 +111,7 @@ fn a_selection_the_program_sets_reaches_the_table() {
     let table = one(&tree, WidgetKind::Table);
     let _ = pass(&mut view, &mut tree);
 
-    view.picked.set(vec![2]);
+    view.state_mut().picked.set(vec![2]);
 
     assert!(pass(&mut view, &mut tree).contains(&(table, PropKind::Selection)));
 }
@@ -120,8 +123,8 @@ fn rows_are_sent_before_the_selection_that_names_them() {
 
     // Both dirty in one pass, which is how a program repopulates and reselects —
     // and the only order that works, since filling a table drops what was selected.
-    view.rows.set(vec![vec!["x".into()], vec!["y".into()]]);
-    view.picked.set(vec![1]);
+    view.state_mut().rows.set(vec![vec!["x".into()], vec!["y".into()]]);
+    view.state_mut().picked.set(vec![1]);
 
     let sent = pass(&mut view, &mut tree);
     let at = |k| sent.iter().position(|e| *e == (table, k));

@@ -1,0 +1,13 @@
+[package]
+name = "widgetlab_macros"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+syn = { version = "2", features = ["full", "parsing", "visit-mut"] }
+quote = "1"
+proc-macro2 = "1"
+quick-xml = { version = "0.37", features = ["serialize"] }

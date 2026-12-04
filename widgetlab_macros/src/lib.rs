@@ -1,0 +1,346 @@
+mod gen;
+mod xml;
+
+use gen::{Ctx, FieldInfo, FieldKind};
+use proc_macro::TokenStream;
+use proc_macro2::{Ident, Span};
+use quote::{format_ident, quote};
+use std::path::PathBuf;
+use syn::{parse_macro_input, Attribute, Data, DeriveInput, Fields, LitStr, Meta, Type};
+
+#[proc_macro_derive(View, attributes(view))]
+pub fn derive_view(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    match expand_view(input) {
+        Ok(tokens) => tokens.into(),
+        Err(err) => compile_error(err),
+    }
+}
+
+#[proc_macro_derive(
+    Widget,
+    attributes(widget, prop, model, callback, children, items, rowmenu, model_value)
+)]
+pub fn derive_widget(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    match expand_widget(input) {
+        Ok(tokens) => tokens.into(),
+        Err(err) => compile_error(err),
+    }
+}
+
+fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
+    let name = input.ident.clone();
+    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+
+    let view_attr = input
+        .attrs
+        .iter()
+        .find(|attr| attr.path().is_ident("view"))
+        .ok_or_else(|| "missing #[view(path = \"…\")]".to_string())?;
+    let path = attr_string(view_attr, "path")?
+        .ok_or_else(|| "#[view(…)] needs path = \"…\"".to_string())?;
+    let (file, contents) = read_view(&path)?;
+    let document = xml::parse(&contents)?;
+
+    let fields = view_fields(&input)?;
+    let ctx = Ctx::new(fields);
+    let root = ctx.element(&document)?;
+
+    let field_regs = ctx
+        .fields
+        .iter()
+        .filter(|field| field.kind != FieldKind::Other)
+        .map(|field| {
+            let index = field.index;
+            let ident = &field.ident;
+            quote!(.field(#index, |v| &v.#ident, |v| &mut v.#ident))
+        });
+
+    let on_init = match document.attr("oninit") {
+        Some(action) => {
+            let method = method_ident(action)?;
+            quote!(.on_init(Self::#method))
+        }
+        None => quote!(),
+    };
+
+    let file = file.to_string_lossy().to_string();
+    let file = LitStr::new(&file, Span::call_site());
+
+    Ok(quote! {
+        const _: &str = include_str!(#file);
+
+        impl #impl_generics widgetlab::runner::IntoView for #name #ty_generics #where_clause {
+            type View = widgetlab::decl::Declarative<#name #ty_generics>;
+
+            fn into_view(self) -> Self::View {
+                widgetlab::decl::Declarative::new(self, |ui| {
+                    #root;
+                })
+                #(#field_regs)*
+                #on_init
+            }
+        }
+    })
+}
+
+fn expand_widget(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
+    let name = input.ident.clone();
+    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+
+    let widget_attr = input
+        .attrs
+        .iter()
+        .find(|attr| attr.path().is_ident("widget"))
+        .ok_or_else(|| "missing #[widget(draw)] or #[widget(path = \"…\")]".to_string())?;
+
+    let mut draw = false;
+    let mut path = None;
+    widget_attr
+        .parse_nested_meta(|meta| {
+            if meta.path.is_ident("draw") {
+                draw = true;
+            } else if meta.path.is_ident("path") {
+                path = Some(meta.value()?.parse::<LitStr>()?.value());
+            } else {
+                // kind = …, structural, etc. are accepted for the built-in
+                // vocabulary but do not change the macro output here.
+                let _ = meta.value().and_then(|value| value.parse::<syn::Expr>());
+            }
+            Ok(())
+        })
+        .map_err(|err| err.to_string())?;
+
+    let fields = widget_fields(&input)?;
+    let from_attrs = widget_from_attrs(&name, &impl_generics, &ty_generics, where_clause, &fields);
+
+    if draw {
+        let decl = quote! {
+            impl #impl_generics widgetlab::decl::DeclWidget for #name #ty_generics #where_clause {
+                fn mount<'u, 'a, S: 'static>(
+                    self,
+                    ui: &'u mut widgetlab::decl::Ui<'a, S>,
+                ) -> widgetlab::decl::Element<'u, 'a, S> {
+                    ui.self_drawn(self)
+                }
+            }
+        };
+        return Ok(quote!(#from_attrs #decl));
+    }
+
+    let Some(path) = path else {
+        return Ok(from_attrs);
+    };
+
+    let (file, contents) = read_view(&path)?;
+    let document = xml::parse(&contents)?;
+
+    let mut fields_for_ctx = Vec::new();
+    let mut external = Vec::new();
+    for field in &fields {
+        fields_for_ctx.push(FieldInfo {
+            ident: field.ident.clone(),
+            index: field.index,
+            kind: field.kind,
+        });
+        if field.kind != FieldKind::Other && (field.is_prop || field.is_model) {
+            let var = format_ident!("__field_{}", field.ident);
+            let ident = &field.ident;
+            external.push(quote!(
+                let #var = ui.external_field(|v| &v.#ident, |v| &mut v.#ident);
+            ));
+        }
+    }
+
+    let mut ctx = Ctx::new(fields_for_ctx);
+    for field in &fields {
+        if field.kind != FieldKind::Other && (field.is_prop || field.is_model) {
+            ctx.external.insert(
+                field.ident.to_string(),
+                format_ident!("__field_{}", field.ident),
+            );
+        }
+    }
+    let root = ctx.element(&document)?;
+
+    let file = file.to_string_lossy().to_string();
+    let file = LitStr::new(&file, Span::call_site());
+
+    Ok(quote! {
+        const _: &str = include_str!(#file);
+
+        #from_attrs
+
+        impl #impl_generics widgetlab::decl::Component for #name #ty_generics #where_clause {
+            fn build(&self, ui: &mut widgetlab::decl::Ui<'_, Self>) {
+                #(#external)*
+                #root;
+            }
+        }
+
+        impl #impl_generics widgetlab::decl::DeclWidget for #name #ty_generics #where_clause {
+            fn mount<'u, 'a, S: 'static>(
+                self,
+                ui: &'u mut widgetlab::decl::Ui<'a, S>,
+            ) -> widgetlab::decl::Element<'u, 'a, S> {
+                ui.component(self)
+            }
+        }
+    })
+}
+
+struct WidgetField {
+    ident: Ident,
+    index: usize,
+    kind: FieldKind,
+    is_prop: bool,
+    is_model: bool,
+    is_text_prop: bool,
+}
+
+fn view_fields(input: &DeriveInput) -> Result<Vec<FieldInfo>, String> {
+    let Data::Struct(data) = &input.data else {
+        return Err("View can only be derived on a struct".to_string());
+    };
+    let Fields::Named(named) = &data.fields else {
+        return Err("View requires named fields".to_string());
+    };
+    Ok(named
+        .named
+        .iter()
+        .enumerate()
+        .map(|(index, field)| FieldInfo {
+            ident: field.ident.clone().unwrap(),
+            index,
+            kind: field_kind(&field.ty),
+        })
+        .collect())
+}
+
+fn widget_fields(input: &DeriveInput) -> Result<Vec<WidgetField>, String> {
+    let Data::Struct(data) = &input.data else {
+        return Err("Widget can only be derived on a struct".to_string());
+    };
+    let Fields::Named(named) = &data.fields else {
+        return Err("Widget requires named fields".to_string());
+    };
+    let mut fields = Vec::new();
+    for (index, field) in named.named.iter().enumerate() {
+        let mut is_prop = false;
+        let mut is_model = false;
+        let mut is_text_prop = false;
+        let mut is_callback = false;
+        let mut is_children = false;
+        for attr in &field.attrs {
+            if attr.path().is_ident("prop") {
+                is_prop = true;
+                if let Meta::List(list) = &attr.meta {
+                    if list.tokens.to_string().split(',').any(|part| part.trim() == "text") {
+                        is_text_prop = true;
+                    }
+                }
+            } else if attr.path().is_ident("model") {
+                is_model = true;
+            } else if attr.path().is_ident("callback") {
+                is_callback = true;
+            } else if attr.path().is_ident("children") {
+                is_children = true;
+            }
+        }
+        if is_callback || is_children {
+            continue;
+        }
+        fields.push(WidgetField {
+            ident: field.ident.clone().unwrap(),
+            index,
+            kind: field_kind(&field.ty),
+            is_prop,
+            is_model,
+            is_text_prop,
+        });
+    }
+    Ok(fields)
+}
+
+fn widget_from_attrs(
+    name: &Ident,
+    impl_generics: &syn::ImplGenerics<'_>,
+    ty_generics: &syn::TypeGenerics<'_>,
+    where_clause: Option<&syn::WhereClause>,
+    fields: &[WidgetField],
+) -> proc_macro2::TokenStream {
+    let arms = fields
+        .iter()
+        .filter(|field| field.is_prop && !field.is_text_prop)
+        .map(|field| {
+            let ident = &field.ident;
+            let key = LitStr::new(&ident.to_string(), Span::call_site());
+            quote!(#key => value.#ident = widgetlab::core::FromAttr::from_attr(raw),)
+        });
+    quote! {
+        impl #impl_generics widgetlab::decl::FromAttrs for #name #ty_generics #where_clause {
+            fn from_attrs(attrs: &[(&str, &str)]) -> Self {
+                let mut value = <Self as Default>::default();
+                for (name, raw) in attrs {
+                    match *name {
+                        #(#arms)*
+                        _ => {}
+                    }
+                }
+                value
+            }
+        }
+    }
+}
+
+fn field_kind(ty: &Type) -> FieldKind {
+    let Type::Path(path) = ty else {
+        return FieldKind::Other;
+    };
+    match path
+        .path
+        .segments
+        .last()
+        .map(|segment| segment.ident.to_string())
+        .as_deref()
+    {
+        Some("Scalar") => FieldKind::Scalar,
+        Some("Collection") => FieldKind::Collection,
+        _ => FieldKind::Other,
+    }
+}
+
+fn attr_string(attr: &Attribute, wanted: &str) -> Result<Option<String>, String> {
+    let mut found = None;
+    attr.parse_nested_meta(|meta| {
+        if meta.path.is_ident(wanted) {
+            found = Some(meta.value()?.parse::<LitStr>()?.value());
+        }
+        Ok(())
+    })
+    .map_err(|err| err.to_string())?;
+    Ok(found)
+}
+
+fn method_ident(action: &str) -> Result<Ident, String> {
+    let name = action
+        .strip_prefix('#')
+        .ok_or_else(|| format!("`{action}` is not a `#method` callback"))?;
+    Ok(Ident::new(name, Span::call_site()))
+}
+
+fn read_view(path: &str) -> Result<(PathBuf, String), String> {
+    let manifest = std::env::var("CARGO_MANIFEST_DIR")
+        .map_err(|_| "CARGO_MANIFEST_DIR is not set".to_string())?;
+    let file = PathBuf::from(manifest).join("views").join(path);
+    let contents = std::fs::read_to_string(&file)
+        .map_err(|err| format!("cannot read view `{}`: {err}", file.display()))?;
+    Ok((file, contents))
+}
+
+fn compile_error(message: String) -> TokenStream {
+    syn::Error::new(Span::call_site(), message)
+        .to_compile_error()
+        .into()
+}

@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 use widgetlab::core::{Collection, Scalar, View};
+use widgetlab::runner::IntoView;
 use widgetlab::tree::{InboundUpdate, WidgetKind};
 use widgetlab::types::{PropKind, PropValue, SelRange};
 
@@ -30,7 +31,7 @@ impl Smoke {
 }
 
 fn build() -> (Vec<WidgetKind>, Vec<(WidgetKind, PropKind, PropValue)>) {
-    let mut view = Smoke::default();
+    let mut view = IntoView::into_view(Smoke::default());
     let mut tree = view.view();
 
     let mut kinds: std::collections::HashMap<usize, WidgetKind> = Default::default();

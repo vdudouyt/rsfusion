@@ -10,6 +10,8 @@
 //! tested here; see the note in `widgetlab_macros/src/lib.rs`.
 
 use widgetlab::core::{Collection, Scalar, View};
+use widgetlab::decl::Declarative;
+use widgetlab::runner::IntoView;
 use widgetlab::tree::{EltId, InboundUpdate, WidgetKind, WidgetTree};
 use widgetlab::types::{Color, PropKind, PropValue, SelRange};
 
@@ -58,7 +60,7 @@ impl Editor {
 /// here carry a `Placeholder`, so a bare `(PropKind, PropValue)` would be ambiguous.
 type Sent = Vec<(WidgetKind, PropKind, PropValue)>;
 
-fn pass(view: &mut Editor, tree: &mut WidgetTree) -> Sent {
+fn pass(view: &mut Declarative<Editor>, tree: &mut WidgetTree) -> Sent {
     widgetlab::runner::run_update_pass_public(view, tree);
     let updates = tree.pull_updates();
     updates
@@ -91,9 +93,10 @@ fn find(tree: &WidgetTree, kind: WidgetKind) -> EltId {
         .expect("no such widget in the template")
 }
 
-fn built() -> (Editor, WidgetTree) {
-    let mut view = Editor::default();
-    view.fill(1);
+fn built() -> (Declarative<Editor>, WidgetTree) {
+    let mut state = Editor::default();
+    state.fill(1);
+    let mut view = IntoView::into_view(state);
     let tree = view.view();
     (view, tree)
 }
@@ -133,7 +136,7 @@ fn a_bound_attribute_carries_its_first_value_before_the_first_paint() {
 fn an_exact_binding_re_evaluates_when_its_field_changes() {
     let (mut view, mut tree) = built();
     pass(&mut view, &mut tree);
-    view.fill(2);
+    view.state_mut().fill(2);
     let props = pass(&mut view, &mut tree);
 
     assert_eq!(text(&props, WidgetKind::TextField, PropKind::Placeholder), Some("hint2"));
@@ -171,7 +174,7 @@ fn an_exact_binding_re_evaluates_when_its_field_changes() {
 fn a_rope_re_evaluates_and_keeps_its_literal_text() {
     let (mut view, mut tree) = built();
     pass(&mut view, &mut tree);
-    view.fill(2);
+    view.state_mut().fill(2);
     let props = pass(&mut view, &mut tree);
 
     assert_eq!(text(&props, WidgetKind::Window, PropKind::Title), Some("Editing doc2"));
@@ -187,7 +190,7 @@ fn a_rope_re_evaluates_and_keeps_its_literal_text() {
 fn element_text_still_re_evaluates() {
     let (mut view, mut tree) = built();
     pass(&mut view, &mut tree);
-    view.fill(2);
+    view.state_mut().fill(2);
     let props = pass(&mut view, &mut tree);
 
     assert_eq!(text(&props, WidgetKind::Button, PropKind::Text), Some("Save doc2"));
@@ -197,7 +200,7 @@ fn element_text_still_re_evaluates() {
 fn two_bindings_on_one_node_both_fire() {
     let (mut view, mut tree) = built();
     pass(&mut view, &mut tree);
-    view.hint.set("only the hint".into());
+    view.state_mut().hint.set("only the hint".into());
     let props = pass(&mut view, &mut tree);
 
     // `password=` shares the node with `placeholder=` but not the field, so it
@@ -218,8 +221,8 @@ fn an_interpolated_item_rebuilds_the_whole_list() {
         Some(&PropValue::Options(vec!["first1".into(), "two".into()])),
     );
 
-    view.first.set("changed".into());
-    view.col.set("Name".into());
+    view.state_mut().first.set("changed".into());
+    view.state_mut().col.set("Name".into());
     let props = pass(&mut view, &mut tree);
 
     // The uninterpolated siblings come along, since the field is one message.
@@ -252,8 +255,8 @@ fn a_bound_layout_attribute_lands_on_the_node_not_the_backend() {
     // Layout targets are node fields; no backend ever hears about them.
     assert!(!props.iter().any(|(_, _, v)| *v == PropValue::Int(10)));
 
-    view.field_width.set(120);
-    view.field_row.set(3);
+    view.state_mut().field_width.set(120);
+    view.state_mut().field_row.set(3);
     pass(&mut view, &mut tree);
 
     assert_eq!(tree.node(field).fixed_width, Some(120));
@@ -275,7 +278,7 @@ fn an_unchanged_selection_is_not_re_sent() {
 
     // Dirtied by hand, and to the value it already holds: the binding is
     // re-evaluated, and what it produces has to be recognised as the same.
-    view.sel.set(SelRange::All);
+    view.state_mut().sel.set(SelRange::All);
     let props = pass(&mut view, &mut tree);
     assert!(sent(&props, WidgetKind::TextField, PropKind::SelRange).is_none());
 }

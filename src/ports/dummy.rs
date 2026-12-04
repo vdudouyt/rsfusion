@@ -169,6 +169,10 @@ impl Services for DummyBackend {
     }
 
     fn wake(&self) {}
+
+    fn waker(&self) -> crate::mpsc::Waker {
+        crate::mpsc::Waker::noop()
+    }
 }
 
 impl Backend for DummyBackend {

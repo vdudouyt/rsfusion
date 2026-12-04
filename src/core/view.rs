@@ -1,3 +1,4 @@
+use crate::mpsc::Waker;
 use crate::tree::WidgetTree;
 use crate::types::{Bound, Prop, WindowConfig};
 use crate::menu::{Menu, MenuBarEntry};
@@ -23,7 +24,7 @@ pub trait View {
     fn menu_bar(&self) -> Vec<MenuBarEntry> { Vec::new() }
     fn shortcuts(&self) -> Vec<Shortcut> { Vec::new() }
     fn drain_messages(&mut self) -> bool { false }
-    fn register_mpsc_wake(&self, _wake: fn()) {}
+    fn register_mpsc_wake(&self, _wake: Waker) {}
     fn unregister_mpsc_wake(&self) {}
 }
 

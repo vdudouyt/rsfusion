@@ -27,6 +27,6 @@ pub use menu::{Menu, MenuItem, MenuBarEntry, show_context_menu};
 pub use shortcut::{Key, Modifiers, Shortcut};
 pub use dialog::DialogOutcome;
 pub use canvas::{Canvas, SelfDrawn};
-pub use mpsc::{channel, Sender, Receiver};
+pub use mpsc::{channel, Receiver, Sender, Waker};
 pub use ui::{ImageBuffer, ImageData};
 pub use core::{Callback, Children, RowCallback, Scalar, Widget, WidgetInstance};

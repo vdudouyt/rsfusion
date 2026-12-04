@@ -34,6 +34,7 @@ use crate::core::attr::ToPropValue;
 use crate::core::collection::Collection;
 use crate::core::scalar::{sync_selection, ApplyPropChange, FromPropValue, Scalar, SyncModel};
 use crate::core::view::View;
+use crate::mpsc::{Receiver, Waker};
 use crate::tree::{ConditionInfo, EltId, WidgetKind, WidgetTree};
 use crate::types::{
     BindingInfo, Bound, Color, Policy, Prop, PropKind, PropValue, SelRange, WindowConfig,
@@ -116,12 +117,54 @@ struct FieldEntry<S: 'static> {
 
 // ── Bindings and conditions ───────────────────────────────────────────────
 
-struct BindingEntry<S: 'static> {
-    eval: Box<dyn Fn(&S) -> Bound>,
+struct BindingEntry {
+    eval: Box<dyn Fn() -> Bound>,
 }
 
-struct ConditionEntry<S: 'static> {
-    eval: Box<dyn Fn(&S) -> bool>,
+struct ConditionEntry {
+    eval: Box<dyn Fn() -> bool>,
+}
+
+/// Fields belonging to a nested component. They live behind the component's
+/// `Rc<RefCell<_>>`, not the top-level view state, so the registry stores
+/// closures rather than `&S`-taking functions.
+#[derive(Default)]
+struct ExternalFields {
+    next: usize,
+    dirty: Vec<(usize, Box<dyn Fn() -> bool>)>,
+    clear: Vec<Box<dyn Fn()>>,
+    apply: Vec<(usize, Box<dyn Fn(&PropValue)>)>,
+}
+
+/// A widget whose attributes can be turned into a value by the view macro.
+///
+/// `#[derive(Widget)]` implements this for both self-drawn widgets and compound
+/// widgets, so the macro can construct `<crate::BarWidget color="red"/>` without
+/// resolving the struct's fields itself.
+pub trait FromAttrs: Sized {
+    fn from_attrs(attrs: &[(&str, &str)]) -> Self;
+}
+
+/// A widget that can be mounted from the macro-generated relation tree.
+///
+/// Self-drawn widgets mount directly; compound widgets mount as a nested
+/// component with their own state.
+pub trait DeclWidget: Sized + 'static {
+    fn mount<'u, 'a, S: 'static>(
+        self,
+        ui: &'u mut Ui<'a, S>,
+    ) -> Element<'u, 'a, S>;
+}
+
+/// A compound widget's template, rendered into a child `Ui<Self>`.
+pub trait Component: Sized + 'static {
+    fn build(&self, ui: &mut Ui<'_, Self>);
+}
+
+struct MpscEntry<S: 'static> {
+    register: Box<dyn Fn(&S, &Waker)>,
+    unregister: Box<dyn Fn(&S)>,
+    drain: Box<dyn Fn(&mut S) -> bool>,
 }
 
 /// A value written into an attribute. `Literal` is an ordinary XML attribute;
@@ -334,9 +377,11 @@ pub struct Declarative<S: 'static> {
     state: Rc<RefCell<S>>,
     build: Box<dyn for<'a> Fn(&mut Ui<'a, S>)>,
     fields: Vec<FieldEntry<S>>,
-    bindings: Vec<BindingEntry<S>>,
-    conditions: Vec<ConditionEntry<S>>,
+    bindings: Vec<BindingEntry>,
+    conditions: Vec<ConditionEntry>,
     repeats: Vec<RepeatEntry<S>>,
+    mpscs: Vec<MpscEntry<S>>,
+    externals: ExternalFields,
     config: Option<WindowConfig>,
     on_init: Option<Box<dyn Fn(&mut S)>>,
 }
@@ -350,6 +395,8 @@ impl<S: 'static> Declarative<S> {
             bindings: Vec::new(),
             conditions: Vec::new(),
             repeats: Vec::new(),
+            mpscs: Vec::new(),
+            externals: ExternalFields::default(),
             config: None,
             on_init: None,
         }
@@ -373,11 +420,56 @@ impl<S: 'static> Declarative<S> {
             sync_model: Box::new(move |s, tree, id| get_mut(s).sync_model(tree, id)),
             sync_selection: Box::new(move |s, tree, id| get_mut(s).sync_selection(tree, id)),
         });
+        self.externals.next = self.externals.next.max(index + 1);
         self
     }
 
     pub fn on_init(mut self, f: impl Fn(&mut S) + 'static) -> Self {
         self.on_init = Some(Box::new(f));
+        self
+    }
+
+    /// `<mpsc name="my_mpsc" onmessage="#handle_message"/>`.
+    ///
+    /// `get` names the controller field holding the [`Receiver`], and `handler`
+    /// is the method that receives each value on the UI thread. The runner
+    /// installs the port's native wake handle when the view is mounted; a send
+    /// from another thread posts that wake, the event loop emits `Tick`, and
+    /// `drain_messages` runs the handler for everything queued.
+    pub fn mpsc<T, G, H>(mut self, get: G, handler: H) -> Self
+    where
+        T: Send + 'static,
+        G: Fn(&S) -> &Receiver<T> + 'static,
+        H: Fn(&mut S, T) + 'static,
+    {
+        let get = Rc::new(get);
+        let register_get = Rc::clone(&get);
+        let unregister_get = Rc::clone(&get);
+        let drain_get = Rc::clone(&get);
+
+        self.mpscs.push(MpscEntry {
+            register: Box::new(move |state, waker| {
+                register_get(state).set_waker(waker.clone());
+            }),
+            unregister: Box::new(move |state| unregister_get(state).clear_waker()),
+            drain: Box::new(move |state| {
+                let mut changed = false;
+                loop {
+                    let next = {
+                        let receiver = drain_get(state);
+                        receiver.try_recv()
+                    };
+                    match next {
+                        Ok(message) => {
+                            handler(state, message);
+                            changed = true;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                changed
+            }),
+        });
         self
     }
 
@@ -442,6 +534,7 @@ impl<S: 'static> Declarative<S> {
                 state: Rc::clone(&self.state),
                 parent: Some(entry.container),
                 config: &mut self.config,
+                externals: &mut self.externals,
             };
             let state = self.state.borrow();
             entry.rebuild.rebuild(&state, &mut ui);
@@ -464,6 +557,15 @@ impl<S: 'static> View for Declarative<S> {
         self.conditions.clear();
         self.repeats.clear();
         self.config = None;
+        self.externals.dirty.clear();
+        self.externals.clear.clear();
+        self.externals.apply.clear();
+        self.externals.next = self
+            .fields
+            .iter()
+            .map(|field| field.index + 1)
+            .max()
+            .unwrap_or(0);
 
         {
             let mut ui = Ui {
@@ -474,33 +576,50 @@ impl<S: 'static> View for Declarative<S> {
                 state: Rc::clone(&self.state),
                 parent: None,
                 config: &mut self.config,
+                externals: &mut self.externals,
             };
             (self.build)(&mut ui);
         }
+        // `model=` sends its first value at mount, exactly like a literal prop;
+        // the update pass then only sends later changes.
+        self.sync_models(&mut tree);
         tree
     }
 
     fn eval_binding(&self, id: usize) -> Bound {
-        (self.bindings[id].eval)(&self.state.borrow())
+        (self.bindings[id].eval)()
     }
 
     fn eval_condition(&self, id: usize) -> bool {
-        (self.conditions[id].eval)(&self.state.borrow())
+        (self.conditions[id].eval)()
     }
 
     fn dirty_fields(&self) -> Vec<usize> {
         let state = self.state.borrow();
-        self.fields
+        let mut dirty: Vec<usize> = self
+            .fields
             .iter()
             .filter(|field| (field.is_dirty)(&state))
             .map(|field| field.index)
-            .collect()
+            .collect();
+        drop(state);
+        for (index, field) in &self.externals.dirty {
+            if field() {
+                dirty.push(*index);
+            }
+        }
+        dirty
     }
 
     fn clear_dirty(&mut self) {
-        let mut state = self.state.borrow_mut();
-        for field in &self.fields {
-            (field.clear)(&mut state);
+        {
+            let mut state = self.state.borrow_mut();
+            for field in &self.fields {
+                (field.clear)(&mut state);
+            }
+        }
+        for clear in &self.externals.clear {
+            clear();
         }
     }
 
@@ -509,6 +628,10 @@ impl<S: 'static> View for Declarative<S> {
         if let Some(entry) = self.fields.iter().find(|entry| entry.index == field) {
             let mut state = self.state.borrow_mut();
             (entry.apply)(&mut state, &value);
+            return;
+        }
+        if let Some((_, apply)) = self.externals.apply.iter().find(|(index, _)| *index == field) {
+            apply(&value);
         }
     }
 
@@ -519,6 +642,32 @@ impl<S: 'static> View for Declarative<S> {
         self.sync_models(tree);
         self.rebuild_repeats(tree);
         self.sync_models(tree);
+    }
+
+    fn drain_messages(&mut self) -> bool {
+        if self.mpscs.is_empty() {
+            return false;
+        }
+        let mut state = self.state.borrow_mut();
+        let mut changed = false;
+        for entry in &self.mpscs {
+            changed |= (entry.drain)(&mut state);
+        }
+        changed
+    }
+
+    fn register_mpsc_wake(&self, waker: Waker) {
+        let state = self.state.borrow();
+        for entry in &self.mpscs {
+            (entry.register)(&state, &waker);
+        }
+    }
+
+    fn unregister_mpsc_wake(&self) {
+        let state = self.state.borrow();
+        for entry in &self.mpscs {
+            (entry.unregister)(&state);
+        }
     }
 
     fn on_init(&mut self) {
@@ -537,12 +686,13 @@ impl<S: 'static> View for Declarative<S> {
 /// The element factory passed to a [`Declarative`] build function.
 pub struct Ui<'a, S: 'static> {
     tree: &'a mut WidgetTree,
-    bindings: &'a mut Vec<BindingEntry<S>>,
-    conditions: &'a mut Vec<ConditionEntry<S>>,
+    bindings: &'a mut Vec<BindingEntry>,
+    conditions: &'a mut Vec<ConditionEntry>,
     repeats: &'a mut Vec<RepeatEntry<S>>,
     state: Rc<RefCell<S>>,
     parent: Option<EltId>,
     config: &'a mut Option<WindowConfig>,
+    externals: &'a mut ExternalFields,
 }
 
 impl<'a, S: 'static> Ui<'a, S> {
@@ -562,6 +712,37 @@ impl<'a, S: 'static> Ui<'a, S> {
         self.state.borrow()
     }
 
+    /// Register a field of a nested component and return its global field index.
+    /// The index is unique across the top-level view and every component, so a
+    /// component binding's `deps` still works through the normal dirty pass.
+    pub fn external_field<F>(&mut self, get: fn(&S) -> &F, get_mut: fn(&mut S) -> &mut F) -> usize
+    where
+        F: FieldValue + 'static,
+    {
+        let index = self.externals.next;
+        self.externals.next += 1;
+
+        let state = Rc::clone(&self.state);
+        let dirty_state = Rc::clone(&state);
+        self.externals.dirty.push((
+            index,
+            Box::new(move || get(&dirty_state.borrow()).is_dirty()),
+        ));
+
+        let clear_state = Rc::clone(&state);
+        self.externals
+            .clear
+            .push(Box::new(move || get_mut(&mut clear_state.borrow_mut()).clear_dirty()));
+
+        let apply_state = Rc::clone(&state);
+        self.externals.apply.push((
+            index,
+            Box::new(move |value| get_mut(&mut apply_state.borrow_mut()).apply(value)),
+        ));
+
+        index
+    }
+
     // ── Windows and containers ───────────────────────────────────────────
 
     pub fn window(&mut self) -> Element<'_, 'a, S> {
@@ -577,25 +758,23 @@ impl<'a, S: 'static> Ui<'a, S> {
     }
 
     pub fn vstack(&mut self) -> Element<'_, 'a, S> {
-        let mut element = self.element(WidgetKind::Container);
-        element = element.tag("VStack");
-        element
+        let element = self.element(WidgetKind::Container);
+        element.container_tag("VStack")
     }
 
     pub fn hstack(&mut self) -> Element<'_, 'a, S> {
-        let mut element = self.element(WidgetKind::Container);
-        element = element.tag("HStack");
-        element
+        let element = self.element(WidgetKind::Container);
+        element.container_tag("HStack")
     }
 
     pub fn grid(&mut self) -> Element<'_, 'a, S> {
-        let mut element = self.element(WidgetKind::Container);
-        element = element.tag("Grid");
-        element
+        let element = self.element(WidgetKind::Container);
+        element.container_tag("Grid")
     }
 
     pub fn group_box(&mut self) -> Element<'_, 'a, S> {
-        self.element(WidgetKind::GroupBox)
+        let element = self.element(WidgetKind::GroupBox);
+        element.container_tag("GroupBox")
     }
 
     // ── Leaves ────────────────────────────────────────────────────────────
@@ -688,6 +867,42 @@ impl<'a, S: 'static> Ui<'a, S> {
         }
     }
 
+    /// Mount a compound widget. Its own `Ui<C>` shares this tree and the binding,
+    /// condition and external-field registries, so its callbacks run with the
+    /// component's state while the runner still drives one top-level view.
+    pub fn component<C: Component>(&mut self, component: C) -> Element<'_, 'a, S> {
+        let id = self.tree.add_node(WidgetKind::Container, self.parent);
+        self.tree.set_tag(id, "VStack".to_string());
+
+        let state = Rc::new(RefCell::new(component));
+        {
+            // Component templates do not use collection repeats yet; keeping a
+            // local registry means the borrowed `Ui<C>` type stays independent
+            // of the parent's state type.
+            let mut component_repeats: Vec<RepeatEntry<C>> = Vec::new();
+            let mut child: Ui<'_, C> = Ui {
+                tree: &mut *self.tree,
+                bindings: &mut *self.bindings,
+                conditions: &mut *self.conditions,
+                repeats: &mut component_repeats,
+                state: Rc::clone(&state),
+                parent: Some(id),
+                config: &mut *self.config,
+                externals: &mut *self.externals,
+            };
+            state.borrow().build(&mut child);
+        }
+
+        Element {
+            ui: self,
+            id,
+            kind: WidgetKind::Container,
+            items: Vec::new(),
+            item_prop: None,
+            item_binding: None,
+        }
+    }
+
     /// `ng-repeat`: a container whose children are rebuilt from `field` whenever
     /// that collection changes.
     ///
@@ -773,8 +988,9 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
 
         let id = self.ui.conditions.len();
         let eval = Rc::clone(&predicate);
+        let state = Rc::clone(&self.ui.state);
         self.ui.conditions.push(ConditionEntry {
-            eval: Box::new(move |state| eval(state)),
+            eval: Box::new(move || eval(&state.borrow())),
         });
         self.ui.tree.set_condition(
             self.id,
@@ -907,13 +1123,11 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
 
     pub fn option(mut self, text: impl Into<TextSource<S>>) -> Self {
         self.items.push(vec![text.into()]);
-        self.sync_items();
         self
     }
 
     pub fn tab(mut self, text: impl Into<TextSource<S>>) -> Self {
         self.items.push(vec![text.into()]);
-        self.sync_items();
         self
     }
 
@@ -922,7 +1136,6 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
             name.into(),
             TextSource::literal(weight.unwrap_or(1).to_string()),
         ]);
-        self.sync_items();
         self
     }
 
@@ -1022,9 +1235,24 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
         self
     }
 
+    /// The tag a container uses to choose its layout. Unlike `id`, this is also
+    /// recorded as a backend message: the port uses it to identify the layout
+    /// shape.
+    fn container_tag(mut self, tag: &str) -> Self {
+        self.ui.tree.set_tag(self.id, tag.to_string());
+        self
+    }
+
+    /// `rowmenu="…"`: a menu shown when a table row is right-clicked.
+    pub fn rowmenu(mut self, menu: impl Into<String>) -> Self {
+        self.ui.tree.set_rowmenu(self.id, menu.into());
+        self
+    }
+
     /// `id="…"`: a name for the node, used by layout/debugging and templates.
     pub fn id(self, tag: impl Into<String>) -> Self {
-        self.tag(tag)
+        self.ui.tree.node_mut(self.id).tag = Some(tag.into());
+        self
     }
 
     pub fn tag(self, tag: impl Into<String>) -> Self {
@@ -1130,8 +1358,9 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
 
         let id = self.ui.bindings.len();
         let entry = Rc::clone(&eval);
+        let state = Rc::clone(&self.ui.state);
         self.ui.bindings.push(BindingEntry {
-            eval: Box::new(move |state| Bound::Prop(kind, entry(state))),
+            eval: Box::new(move || Bound::Prop(kind, entry(&state.borrow()))),
         });
         self.ui.tree.add_binding(self.id, BindingInfo { id, deps });
     }
@@ -1148,8 +1377,9 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
 
         let id = self.ui.bindings.len();
         let entry = Rc::clone(&f);
+        let state = Rc::clone(&self.ui.state);
         self.ui.bindings.push(BindingEntry {
-            eval: Box::new(move |state| make(entry(state))),
+            eval: Box::new(move || make(entry(&state.borrow()))),
         });
         self.ui.tree.add_binding(
             self.id,
@@ -1173,8 +1403,9 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
 
         let id = self.ui.bindings.len();
         let entry = Rc::clone(&f);
+        let state = Rc::clone(&self.ui.state);
         self.ui.bindings.push(BindingEntry {
-            eval: Box::new(move |state| make(entry(state))),
+            eval: Box::new(move || make(entry(&state.borrow()))),
         });
         self.ui.tree.add_binding(
             self.id,
@@ -1206,22 +1437,25 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
         }
 
         let rows = self.items.clone();
-        let eval = Rc::new(move |state: &S| item_value(kind, &rows, state));
+        let widget_kind = self.kind;
+        let eval = Rc::new(move |state: &S| item_value(widget_kind, kind, &rows, state));
         let initial = eval(&self.ui.state.borrow());
         self.ui.tree.set_prop(self.id, kind, initial);
 
         match self.item_binding {
             Some(id) => {
                 let entry = Rc::clone(&eval);
+                let state = Rc::clone(&self.ui.state);
                 self.ui.bindings[id] = BindingEntry {
-                    eval: Box::new(move |state| Bound::Prop(kind, entry(state))),
+                    eval: Box::new(move || Bound::Prop(kind, entry(&state.borrow()))),
                 };
             }
             None => {
                 let id = self.ui.bindings.len();
                 let entry = Rc::clone(&eval);
+                let state = Rc::clone(&self.ui.state);
                 self.ui.bindings.push(BindingEntry {
-                    eval: Box::new(move |state| Bound::Prop(kind, entry(state))),
+                    eval: Box::new(move || Bound::Prop(kind, entry(&state.borrow()))),
                 });
                 self.ui.tree.add_binding(self.id, BindingInfo { id, deps });
                 self.item_binding = Some(id);
@@ -1237,13 +1471,29 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
     }
 }
 
-fn item_value<S: 'static>(prop: PropKind, rows: &[Vec<TextSource<S>>], state: &S) -> PropValue {
+impl<'u, 'a, S: 'static> Drop for Element<'u, 'a, S> {
+    fn drop(&mut self) {
+        // Item children (Option/Tab/Column) are accumulated on the element and
+        // published once, when the whole chain is done. Syncing each one would
+        // emit intermediate lists that the backend and the tests see as real.
+        if !self.items.is_empty() {
+            self.sync_items();
+        }
+    }
+}
+
+fn item_value<S: 'static>(
+    widget: WidgetKind,
+    _prop: PropKind,
+    rows: &[Vec<TextSource<S>>],
+    state: &S,
+) -> PropValue {
     let evaluated: Vec<Vec<String>> = rows
         .iter()
         .map(|row| row.iter().map(|cell| cell.eval(state)).collect())
         .collect();
 
-    if prop == PropKind::Tabs {
+    if widget == WidgetKind::Table {
         PropValue::Rows(evaluated)
     } else {
         PropValue::Options(
@@ -1257,8 +1507,8 @@ fn item_value<S: 'static>(prop: PropKind, rows: &[Vec<TextSource<S>>], state: &S
 
 fn default_item_prop(kind: WidgetKind) -> Option<PropKind> {
     match kind {
-        WidgetKind::ComboBox | WidgetKind::TabBar => Some(PropKind::Options),
-        WidgetKind::Table => Some(PropKind::Tabs),
+        WidgetKind::ComboBox => Some(PropKind::Options),
+        WidgetKind::TabBar | WidgetKind::Table => Some(PropKind::Tabs),
         _ => None,
     }
 }
@@ -1284,6 +1534,7 @@ fn model_prop(kind: WidgetKind) -> Option<PropKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mpsc::{channel, Waker};
     use crate::runner::{click_public, run_update_pass_public};
 
     fn text_value(tree: &WidgetTree, id: EltId) -> String {
@@ -1480,5 +1731,50 @@ mod tests {
         view.state_mut().items.push("b".into());
         run_update_pass_public(&mut view, &mut tree);
         assert_eq!(text_count(&tree), 2);
+    }
+
+    // ── mpsc ──────────────────────────────────────────────────────────────
+
+    const PUSH: usize = 0;
+
+    struct Pushed {
+        my_mpsc: Receiver<u32>,
+        last: Scalar<u32>,
+    }
+
+    fn build_pushed(ui: &mut Ui<Pushed>) {
+        ui.window().with(|ui| {
+            ui.text()
+                .expr(&[PUSH], |app| format!("Last: {}", app.last.get()));
+        });
+    }
+
+    #[test]
+    fn mpsc_messages_drain_into_view_state() {
+        let (tx, rx) = channel::<u32>();
+        let state = Pushed {
+            my_mpsc: rx,
+            last: Scalar::new(0),
+        };
+        let mut view = Declarative::new(state, build_pushed)
+            .mpsc(
+                |app: &Pushed| &app.my_mpsc,
+                |app: &mut Pushed, value| app.last.set(value),
+            )
+            .field(PUSH, |app| &app.last, |app| &mut app.last);
+
+        view.register_mpsc_wake(Waker::noop());
+        let mut tree = view.view();
+        run_update_pass_public(&mut view, &mut tree);
+        assert!(!View::drain_messages(&mut view));
+
+        tx.send(42).unwrap();
+        assert!(View::drain_messages(&mut view));
+        assert_eq!(*view.state().last.get(), 42);
+        assert!(!View::drain_messages(&mut view));
+
+        run_update_pass_public(&mut view, &mut tree);
+        let label = one(&tree, WidgetKind::Text);
+        assert_eq!(text_value(&tree, label), "Last: 42");
     }
 }

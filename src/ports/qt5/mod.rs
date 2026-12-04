@@ -20,6 +20,8 @@ use std::ffi::c_void;
 use std::mem::MaybeUninit;
 use std::os::raw::{c_char, c_int};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 const OK_BUTTON: c_int = 0x00000400;
 const YES_BUTTON: c_int = 0x00004000;
@@ -27,6 +29,38 @@ const NO_BUTTON: c_int = 0x00010000;
 const NO_DEFAULT: c_int = 0;
 
 const QEVENT_USER: c_int = 1000;
+
+/// The cross-thread half of `wake()`.
+///
+/// `window` is an `Option<usize>` rather than a raw pointer so the waker can be
+/// `Send + Sync`. The mutex is held across `postEvent`; `Drop` takes the same
+/// lock before destroying the window, so a worker can never post to a window
+/// that has already been freed.
+struct WakeState {
+    window: Mutex<Option<usize>>,
+    pending: AtomicBool,
+}
+
+impl WakeState {
+    fn new() -> Self {
+        Self {
+            window: Mutex::new(None),
+            pending: AtomicBool::new(false),
+        }
+    }
+}
+
+/// Post the private wake-up event `wake()` uses. Safe to call from any thread:
+/// `QCoreApplication::postEvent` is one of Qt's thread-safe entry points.
+unsafe fn post_user_event(window: *mut c_void) {
+    if window.is_null() {
+        return;
+    }
+    let event = cpp_operator_new(std::mem::size_of::<QEvent>()) as *mut QEvent;
+    std::ptr::write_bytes(event as *mut u8, 0, std::mem::size_of::<QEvent>());
+    QEvent_init(event, QEVENT_USER);
+    QCoreApplication_postEvent(window as *mut QWidget, event, 0);
+}
 
 fn layout_for<T>() -> Layout {
     Layout::from_size_align(std::mem::size_of::<T>(), std::mem::align_of::<T>()).unwrap()
@@ -97,7 +131,7 @@ pub struct Qt5Backend {
     /// One shared event filter watching every window for resizes. Owned, not just
     /// pointed at: nothing else can free what it carries.
     resize_filter: Option<EventFilter>,
-    wake_pending: std::sync::atomic::AtomicBool,
+    wake_state: Arc<WakeState>,
     root_id: Option<EltId>,
     main_window_registered: bool,
 }
@@ -130,11 +164,18 @@ impl Qt5Backend {
             texts: HashMap::new(),
             window_stack: Vec::new(),
             resize_filter: None,
-            wake_pending: std::sync::atomic::AtomicBool::new(false),
+            wake_state: Arc::new(WakeState::new()),
             root_id: None,
             main_window_registered: false,
         };
         unsafe { backend.init_qt() };
+        if !backend.main_window.is_null() {
+            *backend
+                .wake_state
+                .window
+                .lock()
+                .expect("qt wake mutex poisoned") = Some(backend.main_window as usize);
+        }
         backend
     }
 
@@ -1116,6 +1157,13 @@ impl Default for Qt5Backend {
 
 impl Drop for Qt5Backend {
     fn drop(&mut self) {
+        // Workers may still hold a Waker. Clearing the window under the same
+        // lock the waker takes means no post can race the destruction below.
+        *self
+            .wake_state
+            .window
+            .lock()
+            .expect("qt wake mutex poisoned") = None;
         unsafe {
             // Before the windows go, not after: `~QObject` takes the filter out of
             // the lists of everything it watches, and those lists are the windows'.
@@ -1194,7 +1242,7 @@ impl Services for Qt5Backend {
             if !self.app.is_null() {
                 QCoreApplication_processEvents(0x04); // WaitForMoreEvents — blocks until event arrives
             }
-            if self.wake_pending.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            if self.wake_state.pending.swap(false, Ordering::SeqCst) {
                 if let Some(rid) = self.root_id {
                     self.fire_event(rid, Event::Tick);
                 }
@@ -1376,16 +1424,32 @@ impl Services for Qt5Backend {
     }
 
     fn wake(&self) {
-        self.wake_pending.store(true, std::sync::atomic::Ordering::SeqCst);
-        unsafe {
-            if self.main_window.is_null() {
+        if self.wake_state.pending.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let window = self
+            .wake_state
+            .window
+            .lock()
+            .expect("qt wake mutex poisoned");
+        if let Some(window) = *window {
+            unsafe { post_user_event(window as *mut c_void) };
+        }
+    }
+
+    fn waker(&self) -> crate::mpsc::Waker {
+        let state = Arc::clone(&self.wake_state);
+        crate::mpsc::Waker::new(move || {
+            // Coalesce a burst of sends into one native wake event: the single
+            // Tick that follows drains the whole channel.
+            if state.pending.swap(true, Ordering::SeqCst) {
                 return;
             }
-            let ev = cpp_operator_new(std::mem::size_of::<QEvent>()) as *mut QEvent;
-            std::ptr::write_bytes(ev as *mut u8, 0, std::mem::size_of::<QEvent>());
-            QEvent_init(ev, QEVENT_USER);
-            QCoreApplication_postEvent(self.main_window as *mut QWidget, ev, 0);
-        }
+            let window = state.window.lock().expect("qt wake mutex poisoned");
+            if let Some(window) = *window {
+                unsafe { post_user_event(window as *mut c_void) };
+            }
+        })
     }
 
     fn query(&self, id: EltId, what: crate::types::QueryKind) -> (i32, i32) {
@@ -1614,7 +1678,7 @@ impl Backend for Qt5Backend {
             }
             loop {
                 QCoreApplication_processEvents(0x04);
-                if self.wake_pending.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                if self.wake_state.pending.swap(false, Ordering::SeqCst) {
                     if let Some(rid) = self.root_id {
                         self.fire_event(rid, Event::Tick);
                     }

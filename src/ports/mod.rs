@@ -39,6 +39,10 @@ pub trait Services {
     /// screen and has a real size, in which case the declared size is used.
     fn content_size(&self) -> Option<(i32, i32)>;
     fn wake(&self);
+    /// A `Send + Sync` wake handle for a worker thread. Unlike [`wake`](Self::wake),
+    /// which runs on the UI thread and may inspect the backend, this handle only
+    /// has to post the port's native wake-up event.
+    fn waker(&self) -> crate::mpsc::Waker;
     /// Show the dialog window `id` modally and run it to completion. Returns
     /// true when the user accepted. The backend owns the nested event loop, so
     /// widget events (including the ones that call `end_modal`) are dispatched

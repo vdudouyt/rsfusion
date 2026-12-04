@@ -115,6 +115,13 @@ impl Ctx {
             return Ok(quote!());
         }
 
+        if !element.text.is_empty() && !allows_text(&element.name) {
+            return Err(format!(
+                "unexpected text content inside <{}>: `{}`",
+                element.name, element.text
+            ));
+        }
+
         let custom = element.name.contains("::");
         let mut expr = if custom {
             self.mount_widget(element)?
@@ -438,6 +445,16 @@ fn ctor(tag: &str) -> Result<TokenStream, String> {
 
 fn is_item_container(tag: &str) -> bool {
     matches!(tag, "ComboBox" | "TabBar" | "Table")
+}
+
+/// Elements whose element text becomes their `text` property. Everything else
+/// takes content from attributes or children, so stray text is a template bug
+/// rather than an invisible no-op.
+fn allows_text(tag: &str) -> bool {
+    matches!(
+        tag,
+        "Text" | "Button" | "CheckBox" | "RadioButton" | "Hyperlink"
+    )
 }
 
 fn is_custom_element_attr(key: &str) -> bool {

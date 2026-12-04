@@ -2,12 +2,6 @@
 // rule is enforced package-wide (tests, examples, build script) from Cargo.toml.
 #![deny(unsafe_code)]
 
-// `#[derive(Widget)]` emits fully-qualified `widgetlab::…` paths so a widget can be
-// declared in any crate. The built-in widgets in `src/widgets/` use that same
-// derive from inside this crate, where `widgetlab` would otherwise not resolve —
-// this alias makes it resolve to ourselves.
-extern crate self as widgetlab;
-
 pub mod core;
 pub mod types;
 pub mod tree;
@@ -15,7 +9,6 @@ pub mod ui;
 pub mod layout;
 pub mod ports;
 pub mod runner;
-pub mod widgets;
 pub mod msgbox;
 pub mod dialog;
 pub mod filedialog;

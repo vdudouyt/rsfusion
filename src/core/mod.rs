@@ -18,4 +18,3 @@ pub use scalar::{
 };
 pub use view::View;
 pub use widget::{has_prop, Widget, WidgetInstance, LAYOUT_ATTRS};
-pub use widgetlab_macros::{View, Widget};

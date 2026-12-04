@@ -11,7 +11,7 @@ use std::cell::Cell;
 
 pub mod active;
 pub mod dummy;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", widgetlab_qt5))]
 pub mod qt5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

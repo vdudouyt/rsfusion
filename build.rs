@@ -2,91 +2,85 @@ use std::env;
 use std::path::PathBuf;
 use std::process::Command;
 
+/// Sizes for a build that has no Qt headers to probe. The values are only used
+/// when compiling the Rust side; an executable that actually opens a Qt window
+/// still has to be linked against a real Qt5 installation.
+const DUMMY_QT5_SIZES: &str = r#"// Qt5 sizes not detected; this build cannot link a runnable Qt backend.
+const SIZEOF_QAPPLICATION: usize = 16;
+const SIZEOF_QWIDGET: usize = 48;
+const SIZEOF_QMAINWINDOW: usize = 64;
+const SIZEOF_QDIALOG: usize = 48;
+const SIZEOF_QPUSHBUTTON: usize = 48;
+const SIZEOF_QLABEL: usize = 48;
+const SIZEOF_QLINEEDIT: usize = 48;
+const SIZEOF_QPLAINTEXTEDIT: usize = 48;
+const SIZEOF_QVBOXLAYOUT: usize = 32;
+const SIZEOF_QHBOXLAYOUT: usize = 32;
+const SIZEOF_QTABLEWIDGET: usize = 64;
+const SIZEOF_QTABLEWIDGETITEM: usize = 64;
+const SIZEOF_QCOMBOBOX: usize = 48;
+const SIZEOF_QLISTWIDGET: usize = 48;
+const SIZEOF_QCHECKBOX: usize = 48;
+const SIZEOF_QFRAME: usize = 48;
+const SIZEOF_QPROGRESSBAR: usize = 48;
+const SIZEOF_QSLIDER: usize = 48;
+const SIZEOF_QSPINBOX: usize = 48;
+const SIZEOF_QDATEEDIT: usize = 48;
+const SIZEOF_QTABBAR: usize = 48;
+const SIZEOF_QIMAGE: usize = 8;
+const SIZEOF_QPIXMAP: usize = 8;
+const SIZEOF_QICON: usize = 8;
+const SIZEOF_QMENU: usize = 48;
+const SIZEOF_QMENUBAR: usize = 48;
+const SIZEOF_QSHORTCUT: usize = 16;
+const SIZEOF_QKEYSEQUENCE: usize = 8;
+const SIZEOF_QEVENT: usize = 24;
+const SIZEOF_QSTRING: usize = 8;
+const SIZEOF_QFONT: usize = 16;
+const SIZEOF_QFONTMETRICS: usize = 8;
+const SIZEOF_QCOLOR: usize = 16;
+const SIZEOF_QBRUSH: usize = 8;
+const SIZEOF_QPALETTE: usize = 16;
+const SIZEOF_QPAINTER: usize = 8;
+const SIZEOF_QPEN: usize = 8;
+const SIZEOF_QOBJECT: usize = 16;
+pub const QT_EVENT_MOUSEBUTTONPRESS: u16 = 2;
+pub const QT_EVENT_MOUSEBUTTONRELEASE: u16 = 3;
+pub const QT_EVENT_MOUSEMOVE: u16 = 5;
+pub const QT_EVENT_ENTER: u16 = 10;
+pub const QT_EVENT_RESIZE: u16 = 14;
+pub const QT_EVENT_LEAVE: u16 = 11;
+pub const QT_WA_MOUSETRACKING: i32 = 2;
+pub const QT_SHORTCUT_CONTEXT_WINDOW: i32 = 1;
+pub const QT_IMAGE_FORMAT_RGBA8888: i32 = 17;
+pub const QT_MOUSEBUTTON_LEFT: u32 = 1;
+pub const OFFSET_QEVENT_T: usize = 16;
+pub const OFFSET_QMOUSEEVENT_LOCALPOS: usize = 32;
+pub const OFFSET_QMOUSEEVENT_BUTTON: usize = 80;
+"#;
+
 fn main() {
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    println!("cargo:rustc-check-cfg=cfg(widgetlab_qt5)");
 
     if target_os == "linux" {
-        build_qt5_sizes();
-
-        // Link Qt5 libraries
-        println!("cargo:rustc-link-lib=dylib=Qt5Core");
-        println!("cargo:rustc-link-lib=dylib=Qt5Widgets");
-        println!("cargo:rustc-link-lib=dylib=Qt5Gui");
-        println!("cargo:rustc-link-lib=dylib=stdc++");
-
-        // Get Qt5 library path from pkg-config
-        if let Ok(output) = Command::new("pkg-config")
-            .args(["--libs-only-L", "Qt5Widgets"])
-            .output()
-        {
-            let paths = String::from_utf8_lossy(&output.stdout);
-            for path in paths.split_whitespace() {
-                if let Some(dir) = path.strip_prefix("-L") {
-                    println!("cargo:rustc-link-search=native={}", dir);
-                }
-            }
+        if qt5_available() {
+            build_qt5_sizes();
+            link_qt5();
+            println!("cargo:rustc-cfg=widgetlab_qt5");
+        } else {
+            println!(
+                "cargo:warning=Qt5Widgets not found; compiling with fallback sizes and no Qt5 link flags. \
+                 An executable that opens a window still needs Qt5."
+            );
+            write_dummy_qt5_sizes();
         }
+        println!("cargo:rerun-if-changed=build.rs");
     } else if target_os == "windows" {
-        // Write dummy qt5_sizes.rs for Windows builds
-        let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
-        std::fs::write(
-            out_dir.join("qt5_sizes.rs"),
-            "// Qt5 sizes not needed on Windows\n\
-             const SIZEOF_QAPPLICATION: usize = 16;\n\
-             const SIZEOF_QWIDGET: usize = 48;\n\
-             const SIZEOF_QMAINWINDOW: usize = 64;\n\
-             const SIZEOF_QDIALOG: usize = 48;\n\
-             const SIZEOF_QPUSHBUTTON: usize = 48;\n\
-             const SIZEOF_QLABEL: usize = 48;\n\
-             const SIZEOF_QLINEEDIT: usize = 48;\n\
-             const SIZEOF_QPLAINTEXTEDIT: usize = 48;\n\
-             const SIZEOF_QVBOXLAYOUT: usize = 32;\n\
-             const SIZEOF_QHBOXLAYOUT: usize = 32;\n\
-             const SIZEOF_QTABLEWIDGET: usize = 64;\n\
-             const SIZEOF_QTABLEWIDGETITEM: usize = 64;\n\
-             const SIZEOF_QCOMBOBOX: usize = 48;\n\
-             const SIZEOF_QLISTWIDGET: usize = 48;\n\
-             const SIZEOF_QCHECKBOX: usize = 48;\n\
-             const SIZEOF_QFRAME: usize = 48;\n\
-             const SIZEOF_QPROGRESSBAR: usize = 48;\n\
-             const SIZEOF_QSLIDER: usize = 48;\n\
-             const SIZEOF_QSPINBOX: usize = 48;\n\
-             const SIZEOF_QDATEEDIT: usize = 48;\n\
-             const SIZEOF_QTABBAR: usize = 48;\n\
-             const SIZEOF_QIMAGE: usize = 8;\n\
-             const SIZEOF_QPIXMAP: usize = 8;\n\
-             const SIZEOF_QICON: usize = 8;\n\
-             const SIZEOF_QMENU: usize = 48;\n\
-             const SIZEOF_QMENUBAR: usize = 48;\n\
-             const SIZEOF_QSHORTCUT: usize = 16;\n\
-             const SIZEOF_QKEYSEQUENCE: usize = 8;\n\
-             const SIZEOF_QEVENT: usize = 24;\n\
-             const SIZEOF_QSTRING: usize = 8;\n\
-             const SIZEOF_QFONT: usize = 16;\n\
-             const SIZEOF_QFONTMETRICS: usize = 8;\n\
-             const SIZEOF_QCOLOR: usize = 16;\n\
-             const SIZEOF_QBRUSH: usize = 8;\n\
-             const SIZEOF_QPALETTE: usize = 16;\n\
-             const SIZEOF_QPAINTER: usize = 8;\n\
-             const SIZEOF_QPEN: usize = 8;\n\
-             const SIZEOF_QOBJECT: usize = 16;\n\
-             pub const QT_EVENT_MOUSEBUTTONPRESS: u16 = 2;\n\
-             pub const QT_EVENT_MOUSEBUTTONRELEASE: u16 = 3;\n\
-             pub const QT_EVENT_MOUSEMOVE: u16 = 5;\n\
-             pub const QT_EVENT_ENTER: u16 = 10;\n\
-             pub const QT_EVENT_RESIZE: u16 = 14;\n\
-             pub const QT_EVENT_LEAVE: u16 = 11;\n\
-             pub const QT_WA_MOUSETRACKING: i32 = 2;\n\
-             pub const QT_SHORTCUT_CONTEXT_WINDOW: i32 = 1;\n\
-             pub const QT_IMAGE_FORMAT_RGBA8888: i32 = 17;\n\
-             pub const QT_MOUSEBUTTON_LEFT: u32 = 1;\n\
-             pub const OFFSET_QEVENT_T: usize = 16;\n\
-             pub const OFFSET_QMOUSEEVENT_LOCALPOS: usize = 32;\n\
-             pub const OFFSET_QMOUSEEVENT_BUTTON: usize = 80;\n",
-        )
-        .expect("Failed to write qt5_sizes.rs");
+        write_dummy_qt5_sizes();
 
         // Compile the manifest resource
+        let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
         let rc_obj = out_dir.join("rustfx_manifest.o");
         let status = Command::new("x86_64-w64-mingw32-windres")
             .arg("rustfx.rc")
@@ -108,6 +102,39 @@ fn main() {
         println!("cargo:rerun-if-changed=rustfx.rc");
         println!("cargo:rerun-if-changed=rustfx.manifest");
     }
+}
+
+fn qt5_available() -> bool {
+    Command::new("pkg-config")
+        .args(["--exists", "Qt5Widgets"])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+fn link_qt5() {
+    println!("cargo:rustc-link-lib=dylib=Qt5Core");
+    println!("cargo:rustc-link-lib=dylib=Qt5Widgets");
+    println!("cargo:rustc-link-lib=dylib=Qt5Gui");
+    println!("cargo:rustc-link-lib=dylib=stdc++");
+
+    if let Ok(output) = Command::new("pkg-config")
+        .args(["--libs-only-L", "Qt5Widgets"])
+        .output()
+    {
+        let paths = String::from_utf8_lossy(&output.stdout);
+        for path in paths.split_whitespace() {
+            if let Some(dir) = path.strip_prefix("-L") {
+                println!("cargo:rustc-link-search=native={}", dir);
+            }
+        }
+    }
+}
+
+fn write_dummy_qt5_sizes() {
+    let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+    std::fs::write(out_dir.join("qt5_sizes.rs"), DUMMY_QT5_SIZES)
+        .expect("Failed to write qt5_sizes.rs");
 }
 
 fn build_qt5_sizes() {
@@ -265,9 +292,7 @@ int main() {
         cmd.arg(flag);
     }
 
-    let compile_result = cmd
-        .output()
-        .expect("Failed to compile Qt5 size probe");
+    let compile_result = cmd.output().expect("Failed to compile Qt5 size probe");
 
     if !compile_result.status.success() {
         panic!(

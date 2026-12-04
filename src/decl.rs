@@ -869,10 +869,11 @@ impl<'a, S: 'static> Ui<'a, S> {
         element.container_tag("TabBox")
     }
 
-    /// One page inside a `tab_box()`.
+    /// One page inside a `tab_box()`. The page takes the vertical surplus so
+    /// the tab strip beside it stays at its natural height.
     pub fn tab_panel(&mut self) -> Element<'_, 'a, S> {
         let element = self.element(WidgetKind::Container);
-        element.container_tag("TabPanel")
+        element.container_tag("TabPanel").vstretch()
     }
 
     // ── Leaves ────────────────────────────────────────────────────────────

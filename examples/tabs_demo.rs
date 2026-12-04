@@ -8,16 +8,6 @@ struct App {
     debug: Scalar<bool>,
 }
 
-impl App {
-    fn general(&mut self) {
-        self.active.set(0);
-    }
-
-    fn advanced(&mut self) {
-        self.active.set(1);
-    }
-}
-
 fn main() {
     widgetlab::runner::run_default(App::default());
 }

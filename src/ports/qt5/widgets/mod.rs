@@ -36,6 +36,14 @@ pub(super) unsafe fn create_window(backend: &mut Qt5Backend, id: EltId) {
     window::create(backend, id);
 }
 
+pub(super) fn forget_self_drawn(widget: *mut c_void) {
+    self_drawn::forget(widget);
+}
+
+pub(super) fn clear_self_drawn() {
+    self_drawn::clear();
+}
+
 pub(super) unsafe fn create(
     backend: &mut Qt5Backend,
     self_ptr: *mut Qt5Backend,
@@ -65,6 +73,6 @@ pub(super) unsafe fn create(
         WidgetKind::HLine => h_line::create(backend, native_parent),
         WidgetKind::Spacer => spacer::create(backend, native_parent),
         WidgetKind::GroupBox => group_box::create(backend, native_parent),
-        WidgetKind::SelfDrawn => self_drawn::create(backend, native_parent),
+        WidgetKind::SelfDrawn => self_drawn::create(backend, id, native_parent),
     }
 }

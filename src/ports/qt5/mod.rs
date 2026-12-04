@@ -118,6 +118,9 @@ pub struct Qt5Backend {
     table_viewports: Vec<(*mut c_void, EltId)>,
     /// Native widgets placed into table cells, keyed by the child node.
     table_cells: HashMap<EltId, (EltId, usize, usize)>,
+    /// Latest canvas commands for each self-drawn node. Kept until the next
+    /// paint event, because a QWidget can only be painted from inside it.
+    canvases: HashMap<EltId, (i32, i32, Vec<crate::canvas::DrawCommand>)>,
     event_handler: Option<Box<dyn FnMut(&mut Qt5Backend, EltId, Event)>>,
     pending_outbound: Vec<OutboundUpdate>,
     suppress_echo: bool,
@@ -157,6 +160,7 @@ impl Qt5Backend {
             column_weights: HashMap::new(),
             table_viewports: Vec::new(),
             table_cells: HashMap::new(),
+            canvases: HashMap::new(),
             event_handler: None,
             pending_outbound: Vec::new(),
             suppress_echo: false,
@@ -734,7 +738,8 @@ impl Qt5Backend {
             }
             (PropKind::Canvas, PropValue::Canvas(w, h, commands)) => {
                 if widget_kind == WidgetKind::SelfDrawn {
-                    self.render_canvas(widget as *mut QLabel, w, h, &commands);
+                    self.canvases.insert(id, (w, h, commands));
+                    QWidget_update(widget as *mut QWidget);
                 }
             }
             _ => {}
@@ -743,130 +748,128 @@ impl Qt5Backend {
 }
 
 impl Qt5Backend {
-    unsafe fn render_canvas(
-        &self,
-        label: *mut QLabel,
-        w: i32,
-        h: i32,
-        commands: &[crate::canvas::DrawCommand],
-    ) {
-        use crate::canvas::DrawCommand;
-        use crate::types::Color;
-        use std::mem::MaybeUninit;
-
-        // Create QImage
-        let img_layout = layout_for::<QImage>();
-        let img = std::alloc::alloc_zeroed(img_layout) as *mut QImage;
-        QImage_initSized(img, w as c_int, h as c_int, QT_IMAGE_FORMAT_RGBA8888);
-
-        // Fill white
-        let mut white = MaybeUninit::<QColor>::uninit();
-        QColor_initRgba(white.as_mut_ptr(), 0xFFFFFFFF);
-        let white = white.assume_init();
-        QImage_fill(img, &white);
-
-        // Create QPainter on QImage
+    unsafe fn paint_self_drawn(&self, id: EltId, widget: *mut c_void) {
+        let Some((w, h, commands)) = self.canvases.get(&id) else {
+            return;
+        };
         let painter_layout = layout_for::<QPainter>();
         let painter = std::alloc::alloc_zeroed(painter_layout) as *mut QPainter;
         QPainter_init(painter);
-        QPainter_begin(painter, img as *mut c_void);
-
-        let mut fill_color = white;
-        let mut stroke_color = MaybeUninit::<QColor>::uninit();
-        QColor_initRgba(stroke_color.as_mut_ptr(), 0xFF000000);
-        let mut stroke_color = stroke_color.assume_init();
-
-        for cmd in commands {
-            match cmd {
-                DrawCommand::Clear(c) => {
-                    let qc = color_to_qcolor(*c);
-                    let r = QRect {
-                        x1: 0,
-                        y1: 0,
-                        x2: w - 1,
-                        y2: h - 1,
-                    };
-                    QPainter_fillRect(painter, &r, &qc);
-                }
-                DrawCommand::SetColor(c) => {
-                    stroke_color = color_to_qcolor(*c);
-                    QPainter_setPenColor(painter, &stroke_color);
-                }
-                DrawCommand::SetFill(c) => {
-                    fill_color = color_to_qcolor(*c);
-                    let mut brush = MaybeUninit::<QBrush>::uninit();
-                    QBrush_initColor(brush.as_mut_ptr(), &fill_color, 1);
-                    let mut brush = brush.assume_init();
-                    QPainter_setBrush(painter, &brush);
-                    QBrush_destroy(&mut brush as *mut QBrush);
-                }
-                DrawCommand::SetStrokeWidth(_) => {}
-                DrawCommand::Line { x1, y1, x2, y2 } => {
-                    let line = QLine {
-                        x1: *x1 as c_int,
-                        y1: *y1 as c_int,
-                        x2: *x2 as c_int,
-                        y2: *y2 as c_int,
-                    };
-                    QPainter_drawLines(painter, &line, 1);
-                }
-                DrawCommand::Rect {
-                    x,
-                    y,
-                    w: rw,
-                    h: rh,
-                    fill,
-                } => {
-                    let r = QRect {
-                        x1: *x as c_int,
-                        y1: *y as c_int,
-                        x2: (*x + *rw - 1) as c_int,
-                        y2: (*y + *rh - 1) as c_int,
-                    };
-                    if *fill {
-                        QPainter_fillRect(painter, &r, &fill_color);
-                    } else {
-                        QPainter_drawRects(painter, &r, 1);
-                    }
-                }
-                DrawCommand::Ellipse {
-                    x,
-                    y,
-                    w: ew,
-                    h: eh,
-                    fill: _,
-                } => {
-                    let r = QRect {
-                        x1: *x as c_int,
-                        y1: *y as c_int,
-                        x2: (*x + *ew - 1) as c_int,
-                        y2: (*y + *eh - 1) as c_int,
-                    };
-                    QPainter_drawEllipse(painter, &r);
-                }
-                DrawCommand::Text { x, y, text } => {
-                    let qs = QString::from_str(text);
-                    let pos = QPointF {
-                        x: *x as f64,
-                        y: *y as f64,
-                    };
-                    QPainter_drawText(painter, &pos, &qs);
-                }
-            }
+        // QPaintDevice is a secondary base of QWidget; QPainter::begin takes the
+        // QPaintDevice subobject, not the QWidget pointer.
+        let paint_device = (widget as *mut u8).add(OFFSET_QWIDGET_QPAINTDEVICE) as *mut c_void;
+        if !QPainter_begin(painter, paint_device) {
+            QPainter_destroy(painter);
+            std::alloc::dealloc(painter as *mut u8, painter_layout);
+            return;
         }
-
+        draw_canvas(painter, *w, *h, commands);
         QPainter_end(painter);
         QPainter_destroy(painter);
         std::alloc::dealloc(painter as *mut u8, painter_layout);
+    }
+}
 
-        // Convert to QPixmap and set on QLabel
-        let mut pix = MaybeUninit::<QPixmap>::uninit();
-        QPixmap_fromImage(pix.as_mut_ptr(), img, 0);
-        let pix = pix.assume_init();
-        QLabel_setPixmap(label, &pix);
+unsafe fn draw_canvas(
+    painter: *mut QPainter,
+    w: i32,
+    h: i32,
+    commands: &[crate::canvas::DrawCommand],
+) {
+    use crate::canvas::DrawCommand;
+    use std::mem::MaybeUninit;
 
-        QImage_destroy(img);
-        std::alloc::dealloc(img as *mut u8, img_layout);
+    let mut white = MaybeUninit::<QColor>::uninit();
+    QColor_initRgba(white.as_mut_ptr(), 0xFFFFFFFF);
+    let white = white.assume_init();
+
+    let full = QRect {
+        x1: 0,
+        y1: 0,
+        x2: w - 1,
+        y2: h - 1,
+    };
+    QPainter_fillRect(painter, &full, &white);
+
+    let mut fill_color = white;
+
+    for cmd in commands {
+        match cmd {
+            DrawCommand::Clear(c) => {
+                let qc = color_to_qcolor(*c);
+                let r = QRect {
+                    x1: 0,
+                    y1: 0,
+                    x2: w - 1,
+                    y2: h - 1,
+                };
+                QPainter_fillRect(painter, &r, &qc);
+            }
+            DrawCommand::SetColor(c) => {
+                let stroke_color = color_to_qcolor(*c);
+                QPainter_setPenColor(painter, &stroke_color);
+            }
+            DrawCommand::SetFill(c) => {
+                fill_color = color_to_qcolor(*c);
+                let mut brush = MaybeUninit::<QBrush>::uninit();
+                QBrush_initColor(brush.as_mut_ptr(), &fill_color, 1);
+                let mut brush = brush.assume_init();
+                QPainter_setBrush(painter, &brush);
+                QBrush_destroy(&mut brush as *mut QBrush);
+            }
+            DrawCommand::SetStrokeWidth(_) => {}
+            DrawCommand::Line { x1, y1, x2, y2 } => {
+                let line = QLine {
+                    x1: *x1 as c_int,
+                    y1: *y1 as c_int,
+                    x2: *x2 as c_int,
+                    y2: *y2 as c_int,
+                };
+                QPainter_drawLines(painter, &line, 1);
+            }
+            DrawCommand::Rect {
+                x,
+                y,
+                w: rw,
+                h: rh,
+                fill,
+            } => {
+                let r = QRect {
+                    x1: *x as c_int,
+                    y1: *y as c_int,
+                    x2: (*x + *rw - 1) as c_int,
+                    y2: (*y + *rh - 1) as c_int,
+                };
+                if *fill {
+                    QPainter_fillRect(painter, &r, &fill_color);
+                } else {
+                    QPainter_drawRects(painter, &r, 1);
+                }
+            }
+            DrawCommand::Ellipse {
+                x,
+                y,
+                w: ew,
+                h: eh,
+                fill: _,
+            } => {
+                let r = QRect {
+                    x1: *x as c_int,
+                    y1: *y as c_int,
+                    x2: (*x + *ew - 1) as c_int,
+                    y2: (*y + *eh - 1) as c_int,
+                };
+                QPainter_drawEllipse(painter, &r);
+            }
+            DrawCommand::Text { x, y, text } => {
+                let qs = QString::from_str(text);
+                let pos = QPointF {
+                    x: *x as f64,
+                    y: *y as f64,
+                };
+                QPainter_drawText(painter, &pos, &qs);
+            }
+        }
     }
 }
 
@@ -911,8 +914,8 @@ fn color_to_qcolor(c: crate::types::Color) -> QColor {
     use crate::types::Color;
     use std::mem::MaybeUninit;
     let rgba = match c {
-        // A canvas paints into a QImage, which has no palette to inherit from,
-        // so the only thing `Inherit` can mean here is the previous default.
+        // A canvas paints onto a bare paint device, which has no palette role to
+        // inherit from, so the only thing `Inherit` can mean here is the default.
         Color::Inherit | Color::Black => 0xFF000000u32,
         Color::White => 0xFFFFFFFF,
         Color::Red => 0xFFFF0000,
@@ -1041,6 +1044,7 @@ impl Drop for Qt5Backend {
             if let Some(filter) = self.resize_filter.take() {
                 filter.destroy();
             }
+            widgets::clear_self_drawn();
             self.widgets.clear();
             self.central = std::ptr::null_mut();
             if !self.main_window.is_null() {
@@ -1105,6 +1109,7 @@ impl Services for Qt5Backend {
                         }
                     }
                     if let Some(widget) = self.widgets.remove(&id) {
+                        widgets::forget_self_drawn(widget);
                         if !widget.is_null() {
                             unsafe {
                                 QObject_deleteLater(widget as *mut QWidget);
@@ -1120,6 +1125,7 @@ impl Services for Qt5Backend {
                     self.sel_ranges.remove(&id);
                     self.column_weights.remove(&id);
                     self.table_viewports.retain(|&(_, e)| e != id);
+                    self.canvases.remove(&id);
                 }
                 InboundUpdate::SetProp {
                     id,
@@ -1485,9 +1491,8 @@ unsafe fn native_hint(
     let w = widget as *const c_void;
     let size_hint = || match kind {
         WidgetKind::Button => Some(QPushButton_sizeHint(w)),
-        WidgetKind::Text | WidgetKind::Image | WidgetKind::Hyperlink | WidgetKind::SelfDrawn => {
-            Some(QLabel_sizeHint(w))
-        }
+        WidgetKind::Text | WidgetKind::Image | WidgetKind::Hyperlink => Some(QLabel_sizeHint(w)),
+        WidgetKind::SelfDrawn => Some(QWidget_sizeHint(w as *const QWidget)),
         WidgetKind::TextField => Some(QLineEdit_sizeHint(w)),
         WidgetKind::Table | WidgetKind::ListBox | WidgetKind::TextArea => {
             Some(QAbstractScrollArea_sizeHint(w))
@@ -1506,9 +1511,10 @@ unsafe fn native_hint(
     };
     let min_hint = || match kind {
         WidgetKind::Button => Some(QPushButton_minimumSizeHint(w)),
-        WidgetKind::Text | WidgetKind::Image | WidgetKind::Hyperlink | WidgetKind::SelfDrawn => {
+        WidgetKind::Text | WidgetKind::Image | WidgetKind::Hyperlink => {
             Some(QLabel_minimumSizeHint(w))
         }
+        WidgetKind::SelfDrawn => Some(QWidget_minimumSizeHint(w as *const QWidget)),
         WidgetKind::TextField => Some(QLineEdit_minimumSizeHint(w)),
         WidgetKind::Table | WidgetKind::ListBox | WidgetKind::TextArea => {
             Some(QAbstractScrollArea_minimumSizeHint(w))

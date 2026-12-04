@@ -23,6 +23,15 @@ extern "C" {
     #[link_name = "_ZN7QWidget4showEv"]
     pub fn QWidget_show(this: *mut QWidget);
 
+    // QWidget::update() — schedule a paint event for the next event-loop turn.
+    #[link_name = "_ZN7QWidget6updateEv"]
+    pub fn QWidget_update(this: *mut QWidget);
+
+    // QWidget::paintEvent(QPaintEvent*) — used as the vtable slot marker for
+    // self-drawn widgets, never called directly.
+    #[link_name = "_ZN7QWidget10paintEventEP11QPaintEvent"]
+    pub fn QWidget_paintEvent(this: *mut QWidget, event: *mut c_void);
+
     #[link_name = "_ZN7QWidget6resizeERK5QSize"]
     pub fn QWidget_resize(this: *mut QWidget, size: *const QSize);
 

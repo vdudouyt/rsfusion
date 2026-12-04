@@ -49,12 +49,14 @@ pub const QT_EVENT_MOUSEBUTTONRELEASE: u16 = 3;
 pub const QT_EVENT_MOUSEMOVE: u16 = 5;
 pub const QT_EVENT_ENTER: u16 = 10;
 pub const QT_EVENT_RESIZE: u16 = 14;
+pub const QT_EVENT_PAINT: u16 = 12;
 pub const QT_EVENT_LEAVE: u16 = 11;
 pub const QT_WA_MOUSETRACKING: i32 = 2;
 pub const QT_SHORTCUT_CONTEXT_WINDOW: i32 = 1;
 pub const QT_IMAGE_FORMAT_RGBA8888: i32 = 17;
 pub const QT_MOUSEBUTTON_LEFT: u32 = 1;
 pub const OFFSET_QEVENT_T: usize = 16;
+pub const OFFSET_QWIDGET_QPAINTDEVICE: usize = 16;
 pub const OFFSET_QMOUSEEVENT_LOCALPOS: usize = 32;
 pub const OFFSET_QMOUSEEVENT_BUTTON: usize = 80;
 "#;
@@ -254,6 +256,8 @@ int main() {
     printf("pub const SIZEOF_QPAINTER: usize = %zu;\n", sizeof(QPainter));
     printf("pub const SIZEOF_QPEN: usize = %zu;\n", sizeof(QPen));
     printf("pub const SIZEOF_QOBJECT: usize = %zu;\n", sizeof(QObject));
+    printf("pub const OFFSET_QWIDGET_QPAINTDEVICE: usize = %zu;\n",
+           (size_t)(reinterpret_cast<char*>(static_cast<QPaintDevice*>(reinterpret_cast<QWidget*>(0x1000))) - reinterpret_cast<char*>(0x1000)));
     // Canvas / event-filter enum values, from the headers (a plausible-but-
     // wrong ordinal compiles and silently no-ops — never guess these).
     printf("pub const QT_EVENT_MOUSEBUTTONPRESS: u16 = %d;\n", (int)QEvent::MouseButtonPress);
@@ -261,6 +265,7 @@ int main() {
     printf("pub const QT_EVENT_MOUSEMOVE: u16 = %d;\n", (int)QEvent::MouseMove);
     printf("pub const QT_EVENT_ENTER: u16 = %d;\n", (int)QEvent::Enter);
     printf("pub const QT_EVENT_RESIZE: u16 = %d;\n", (int)QEvent::Resize);
+    printf("pub const QT_EVENT_PAINT: u16 = %d;\n", (int)QEvent::Paint);
     printf("pub const QT_EVENT_LEAVE: u16 = %d;\n", (int)QEvent::Leave);
     printf("pub const QT_WA_MOUSETRACKING: i32 = %d;\n", (int)Qt::WA_MouseTracking);
     printf("pub const QT_SHORTCUT_CONTEXT_WINDOW: i32 = %d;\n", (int)Qt::WindowShortcut);

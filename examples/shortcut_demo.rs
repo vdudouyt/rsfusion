@@ -39,11 +39,13 @@ impl App {
 #[view(path = "shortcut_dialog.xml")]
 struct ShortcutDialog {
     dialog_message: Scalar<String>,
+    show_message: Scalar<bool>,
 }
 
 impl ShortcutDialog {
     fn dialog_hit(&mut self) {
         self.dialog_message.set("Ctrl+D pressed in dialog".into());
+        self.show_message.set(true);
     }
 
     fn accept(&mut self) {

@@ -5,7 +5,7 @@
         <Shortcut key="Escape" action="#cancel"/>
     </Shortcuts>
     <VStack spacing="8">
-        <Text>{{ dialog_message }}</Text>
+        <Text if="show_message">{{ dialog_message }}</Text>
         <Text>Ctrl+D - hit, Ctrl+Return - accept, Escape - cancel</Text>
         <HStack spacing="4">
             <Button onclick="#accept">OK</Button>

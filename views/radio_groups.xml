@@ -1,4 +1,4 @@
-<MainWindow title="Radio groups" width="300">
+<MainWindow title="Radio groups">
     <VStack spacing="10">
         <VStack spacing="2">
             <Text>Size</Text>

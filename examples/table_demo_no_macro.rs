@@ -48,8 +48,6 @@ impl App {
 fn build(ui: &mut Ui<App>) {
     ui.window()
         .title("Table demo")
-        .width(480)
-        .height(320)
         .with(|ui| {
             ui.vstack().spacing(8).with(|ui| {
                 ui.text()

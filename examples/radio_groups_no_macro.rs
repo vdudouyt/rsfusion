@@ -23,7 +23,7 @@ struct Chooser {
 }
 
 fn build(ui: &mut Ui<Chooser>) {
-    ui.window().title("Radio groups").width(300).with(|ui| {
+    ui.window().title("Radio groups").with(|ui| {
         ui.vstack().spacing(10).with(|ui| {
             ui.vstack().spacing(2).with(|ui| {
                 ui.text().text("Size");

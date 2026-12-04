@@ -32,7 +32,7 @@ impl App {
 }
 
 fn build(ui: &mut Ui<App>) {
-    ui.window().title("Repeat").width(320).with(|ui| {
+    ui.window().title("Repeat").with(|ui| {
         ui.vstack().spacing(8).with(|ui| {
             ui.hstack().spacing(4).with(|ui| {
                 ui.text_field().model(DRAFT).placeholder("New item");

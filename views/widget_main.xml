@@ -1,4 +1,4 @@
-<MainWindow title="Custom Widgets" width="300" height="200">
+<MainWindow title="Custom Widgets">
     <VStack spacing="20">
         <crate::Labeled title="First">
             <Text>Child A</Text>

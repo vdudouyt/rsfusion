@@ -1,4 +1,4 @@
-<MainWindow title="Table cells" width="560" height="340">
+<MainWindow title="Table cells">
     <VStack spacing="8">
         <Text>{{ status }}</Text>
         <Table model="rows" selection="picked" onrowclick="#row_clicked">

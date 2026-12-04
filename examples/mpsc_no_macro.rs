@@ -34,7 +34,7 @@ impl App {
 }
 
 fn build(ui: &mut Ui<App>) {
-    ui.window().title("MPSC").width(360).with(|ui| {
+    ui.window().title("MPSC").with(|ui| {
         ui.vstack().spacing(8).with(|ui| {
             ui.text()
                 .expr(&[LAST], |app| format!("Last message: {}", app.last.get()));

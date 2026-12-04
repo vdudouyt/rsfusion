@@ -57,8 +57,6 @@ impl App {
 fn build(ui: &mut Ui<App>) {
     ui.window()
         .title("Shortcuts")
-        .width(400)
-        .height(200)
         .with(|ui| {
             ui.vstack().spacing(10).with(|ui| {
                 ui.text()

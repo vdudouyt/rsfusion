@@ -34,8 +34,6 @@ impl App {
 fn build_app(ui: &mut Ui<App>) {
     ui.window()
         .title("Dialog Demo")
-        .width(360)
-        .height(160)
         .with(|ui| {
             ui.vstack().spacing(10).with(|ui| {
                 ui.text()

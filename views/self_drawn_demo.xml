@@ -1,4 +1,4 @@
-<MainWindow title="Self-Drawn Demo" width="300" height="200">
+<MainWindow title="Self-Drawn Demo">
     <VStack spacing="10">
         <Text>Self-drawn bars:</Text>
         <crate::BarWidget color="red" width="200" height="30"/>

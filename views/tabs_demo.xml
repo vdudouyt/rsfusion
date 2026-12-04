@@ -1,4 +1,4 @@
-<MainWindow title="Tabs Demo" width="380" height="280">
+<MainWindow title="Tabs Demo">
     <VStack spacing="10">
         <Text>Settings</Text>
         <HStack spacing="6">

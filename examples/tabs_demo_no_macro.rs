@@ -22,8 +22,6 @@ impl App {
 fn build(ui: &mut Ui<App>) {
     ui.window()
         .title("Tabs Demo")
-        .width(380)
-        .height(280)
         .with(|ui| {
             ui.vstack().spacing(10).with(|ui| {
                 ui.text().text("Settings");

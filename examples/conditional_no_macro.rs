@@ -32,8 +32,6 @@ impl App {
 fn build(ui: &mut Ui<App>) {
     ui.window()
         .title("Conditional Test")
-        .width(300)
-        .height(200)
         .with(|ui| {
             ui.vstack().spacing(10).with(|ui| {
                 ui.button().text("Toggle").on_click(App::toggle);

@@ -58,8 +58,6 @@ fn labeled(
 fn build(ui: &mut Ui<App>) {
     ui.window()
         .title("Custom Widgets")
-        .width(300)
-        .height(200)
         .with(|ui| {
             ui.vstack().spacing(20).with(|ui| {
                 labeled(

@@ -1,0 +1,40 @@
+<MainWindow title="Smoke" width="400" height="300">
+    <VStack spacing="6">
+        <Text>plain</Text>
+        <Button onclick="#noop" icon="go-home" default="true">press</Button>
+        <TextField model="name" placeholder="who?" password="true" selrange="all" onchange="#noop"/>
+        <TextArea model="notes" placeholder="notes"/>
+        <CheckBox model="flag">agree</CheckBox>
+        <RadioButton model="flag" value="a">pick a</RadioButton>
+        <ComboBox model="choice">
+            <Option>one</Option>
+            <Option>two</Option>
+        </ComboBox>
+        <ListBox model="items" selection="picked"/>
+        <TabBar model="tab">
+            <Tab>first</Tab>
+            <Tab>second</Tab>
+        </TabBar>
+        <Slider model="amount" min="0" max="50"/>
+        <SpinBox model="amount" min="0" max="50"/>
+        <ProgressBar model="amount"/>
+        <DatePicker model="day"/>
+        <Hyperlink href="https://example.invalid">a link</Hyperlink>
+        <Image model="picture"/>
+        <GroupBox label="grouped" spacing="2">
+            <Text>inside</Text>
+        </GroupBox>
+        <Grid spacing="3">
+            <Text row="0" column="0">cell</Text>
+            <Text row="0" column="1" colspan="2">wide</Text>
+        </Grid>
+        <HStack spacing="1" hstretch>
+            <Spacer/>
+            <HLine/>
+        </HStack>
+        <Table model="rows2" onrowclick="#pick" onheaderclick="#pick" rowmenu="ctx">
+            <Column name="Name" weight="3"/>
+            <Column name="Size"/>
+        </Table>
+    </VStack>
+</MainWindow>

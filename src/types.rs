@@ -1,0 +1,183 @@
+use std::fmt;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Color {
+    /// No color of its own: whatever the widget's palette/theme supplies. The
+    /// default, because that is what naming no color at all means — and the only
+    /// honest answer under a theme whose foreground is not black.
+    #[default]
+    Inherit,
+    Black,
+    White,
+    Red,
+    Green,
+    Blue,
+    Custom(u8, u8, u8),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Policy {
+    #[default]
+    Minimum,
+    Expanding,
+}
+
+/// What part of a text widget's contents is shown selected.
+///
+/// `All` is its own variant rather than a range standing in for one, because the
+/// text a widget will hold is not known where the selection is declared — a
+/// `model=` field fills it afterwards. Positions are characters, and a range
+/// reaching past the end of the text is clamped to it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SelRange {
+    /// Nothing selected: the caret alone.
+    #[default]
+    None,
+    All,
+    Range(usize, usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueryKind {
+    SizeHint,
+    MinSizeHint,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Placement {
+    pub row: usize,
+    pub column: usize,
+    pub colspan: usize,
+}
+
+#[derive(Clone, Debug)]
+pub enum PropValue {
+    Text(String),
+    Bool(bool),
+    Int(i64),
+    Rect(Rect),
+    Color(Color),
+    Options(Vec<String>),
+    Rows(Vec<Vec<String>>),
+    Selection(Vec<usize>),
+    SelRange(SelRange),
+    Canvas(i32, i32, Vec<crate::canvas::DrawCommand>),
+}
+
+impl PartialEq for PropValue {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (PropValue::Text(a), PropValue::Text(b)) => a == b,
+            (PropValue::Bool(a), PropValue::Bool(b)) => a == b,
+            (PropValue::Int(a), PropValue::Int(b)) => a == b,
+            (PropValue::Rect(a), PropValue::Rect(b)) => a == b,
+            (PropValue::Color(a), PropValue::Color(b)) => a == b,
+            (PropValue::Options(a), PropValue::Options(b)) => a == b,
+            (PropValue::Rows(a), PropValue::Rows(b)) => a == b,
+            (PropValue::Selection(a), PropValue::Selection(b)) => a == b,
+            // Compared, not left to fall through: an unequal-to-itself selection
+            // would be re-sent every update pass, reselecting the field under a
+            // user who is typing in it.
+            (PropValue::SelRange(a), PropValue::SelRange(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PropKind {
+    Text,
+    Title,
+    Placeholder,
+    Enabled,
+    Visible,
+    Checked,
+    Geometry,
+    FgColor,
+    BgColor,
+    Min,
+    Max,
+    Rows,
+    Spacing,
+    Progress,
+    Options,
+    Tabs,
+    Icon,
+    Password,
+    /// Accept button of a dialog — the one Enter activates.
+    Default,
+    SortCol,
+    SortAsc,
+    /// The rows a table or list shows as selected.
+    Selection,
+    /// The stretch of its own text a text widget shows as selected.
+    SelRange,
+    Tag,
+    Canvas,
+}
+
+pub type Prop = (PropKind, PropValue);
+
+#[derive(Clone, Debug, Default)]
+pub struct WindowConfig {
+    pub title: String,
+    pub width: i32,
+    pub height: i32,
+    pub min_width: i32,
+    pub min_height: i32,
+    pub resizable: bool,
+    pub modal: bool,
+    pub margin: i32,
+    pub icon: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WindowHandle(pub *mut std::ffi::c_void);
+
+unsafe impl Send for WindowHandle {}
+unsafe impl Sync for WindowHandle {}
+
+impl WindowHandle {
+    pub const NULL: WindowHandle = WindowHandle(std::ptr::null_mut());
+}
+
+impl Default for WindowHandle {
+    fn default() -> Self {
+        Self::NULL
+    }
+}
+
+impl fmt::Display for WindowHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:p}", self.0)
+    }
+}
+
+/// A registered `{{ … }}` in a template: which arm of the view's `eval_binding`
+/// computes it, and which view fields it reads. The runner re-evaluates it when
+/// one of `deps` goes dirty.
+#[derive(Clone, Debug)]
+pub struct BindingInfo {
+    pub id: usize,
+    pub deps: Vec<usize>,
+}
+
+/// A re-evaluated `{{ … }}` value together with where it lands. `Prop` is a
+/// message to the backend; the rest are node fields the layout pass reads and no
+/// backend ever sees.
+#[derive(Clone, Debug)]
+pub enum Bound {
+    Prop(PropKind, PropValue),
+    Width(i32),
+    Height(i32),
+    Row(usize),
+    Column(usize),
+}

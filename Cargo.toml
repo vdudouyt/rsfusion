@@ -1,0 +1,10 @@
+[package]
+name = "widgetlab"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+indextree = "4.8.1"
+widgetlab_macros = { path = "widgetlab_macros" }
+
+[dev-dependencies]

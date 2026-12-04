@@ -1,0 +1,295 @@
+use std::env;
+use std::path::PathBuf;
+use std::process::Command;
+
+fn main() {
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+
+    if target_os == "linux" {
+        build_qt5_sizes();
+
+        // Link Qt5 libraries
+        println!("cargo:rustc-link-lib=dylib=Qt5Core");
+        println!("cargo:rustc-link-lib=dylib=Qt5Widgets");
+        println!("cargo:rustc-link-lib=dylib=Qt5Gui");
+        println!("cargo:rustc-link-lib=dylib=stdc++");
+
+        // Get Qt5 library path from pkg-config
+        if let Ok(output) = Command::new("pkg-config")
+            .args(["--libs-only-L", "Qt5Widgets"])
+            .output()
+        {
+            let paths = String::from_utf8_lossy(&output.stdout);
+            for path in paths.split_whitespace() {
+                if let Some(dir) = path.strip_prefix("-L") {
+                    println!("cargo:rustc-link-search=native={}", dir);
+                }
+            }
+        }
+    } else if target_os == "windows" {
+        // Write dummy qt5_sizes.rs for Windows builds
+        let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+        std::fs::write(
+            out_dir.join("qt5_sizes.rs"),
+            "// Qt5 sizes not needed on Windows\n\
+             const SIZEOF_QAPPLICATION: usize = 16;\n\
+             const SIZEOF_QWIDGET: usize = 48;\n\
+             const SIZEOF_QMAINWINDOW: usize = 64;\n\
+             const SIZEOF_QDIALOG: usize = 48;\n\
+             const SIZEOF_QPUSHBUTTON: usize = 48;\n\
+             const SIZEOF_QLABEL: usize = 48;\n\
+             const SIZEOF_QLINEEDIT: usize = 48;\n\
+             const SIZEOF_QPLAINTEXTEDIT: usize = 48;\n\
+             const SIZEOF_QVBOXLAYOUT: usize = 32;\n\
+             const SIZEOF_QHBOXLAYOUT: usize = 32;\n\
+             const SIZEOF_QTABLEWIDGET: usize = 64;\n\
+             const SIZEOF_QTABLEWIDGETITEM: usize = 64;\n\
+             const SIZEOF_QCOMBOBOX: usize = 48;\n\
+             const SIZEOF_QLISTWIDGET: usize = 48;\n\
+             const SIZEOF_QCHECKBOX: usize = 48;\n\
+             const SIZEOF_QFRAME: usize = 48;\n\
+             const SIZEOF_QPROGRESSBAR: usize = 48;\n\
+             const SIZEOF_QSLIDER: usize = 48;\n\
+             const SIZEOF_QSPINBOX: usize = 48;\n\
+             const SIZEOF_QDATEEDIT: usize = 48;\n\
+             const SIZEOF_QTABBAR: usize = 48;\n\
+             const SIZEOF_QIMAGE: usize = 8;\n\
+             const SIZEOF_QPIXMAP: usize = 8;\n\
+             const SIZEOF_QICON: usize = 8;\n\
+             const SIZEOF_QMENU: usize = 48;\n\
+             const SIZEOF_QMENUBAR: usize = 48;\n\
+             const SIZEOF_QSHORTCUT: usize = 16;\n\
+             const SIZEOF_QKEYSEQUENCE: usize = 8;\n\
+             const SIZEOF_QEVENT: usize = 24;\n\
+             const SIZEOF_QSTRING: usize = 8;\n\
+             const SIZEOF_QFONT: usize = 16;\n\
+             const SIZEOF_QFONTMETRICS: usize = 8;\n\
+             const SIZEOF_QCOLOR: usize = 16;\n\
+             const SIZEOF_QBRUSH: usize = 8;\n\
+             const SIZEOF_QPALETTE: usize = 16;\n\
+             const SIZEOF_QPAINTER: usize = 8;\n\
+             const SIZEOF_QPEN: usize = 8;\n\
+             const SIZEOF_QOBJECT: usize = 16;\n\
+             pub const QT_EVENT_MOUSEBUTTONPRESS: u16 = 2;\n\
+             pub const QT_EVENT_MOUSEBUTTONRELEASE: u16 = 3;\n\
+             pub const QT_EVENT_MOUSEMOVE: u16 = 5;\n\
+             pub const QT_EVENT_ENTER: u16 = 10;\n\
+             pub const QT_EVENT_RESIZE: u16 = 14;\n\
+             pub const QT_EVENT_LEAVE: u16 = 11;\n\
+             pub const QT_WA_MOUSETRACKING: i32 = 2;\n\
+             pub const QT_SHORTCUT_CONTEXT_WINDOW: i32 = 1;\n\
+             pub const QT_IMAGE_FORMAT_RGBA8888: i32 = 17;\n\
+             pub const QT_MOUSEBUTTON_LEFT: u32 = 1;\n\
+             pub const OFFSET_QEVENT_T: usize = 16;\n\
+             pub const OFFSET_QMOUSEEVENT_LOCALPOS: usize = 32;\n\
+             pub const OFFSET_QMOUSEEVENT_BUTTON: usize = 80;\n",
+        )
+        .expect("Failed to write qt5_sizes.rs");
+
+        // Compile the manifest resource
+        let rc_obj = out_dir.join("rustfx_manifest.o");
+        let status = Command::new("x86_64-w64-mingw32-windres")
+            .arg("rustfx.rc")
+            .arg("-o")
+            .arg(&rc_obj)
+            .status()
+            .expect("Failed to run windres");
+        assert!(status.success(), "windres failed");
+
+        println!("cargo:rustc-link-arg={}", rc_obj.display());
+        println!("cargo:rustc-link-arg=-mwindows");
+        println!("cargo:rustc-link-lib=dylib=user32");
+        println!("cargo:rustc-link-lib=dylib=gdi32");
+        println!("cargo:rustc-link-lib=dylib=kernel32");
+        println!("cargo:rustc-link-lib=dylib=comctl32");
+        println!("cargo:rustc-link-lib=dylib=comdlg32");
+        println!("cargo:rustc-link-lib=dylib=shell32");
+        println!("cargo:rustc-link-lib=dylib=ole32");
+        println!("cargo:rerun-if-changed=rustfx.rc");
+        println!("cargo:rerun-if-changed=rustfx.manifest");
+    }
+}
+
+fn build_qt5_sizes() {
+    let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+
+    // Get Qt5 include paths from pkg-config
+    let pkg_output = Command::new("pkg-config")
+        .args(["--cflags", "Qt5Core", "Qt5Widgets", "Qt5Gui"])
+        .output()
+        .expect("Failed to run pkg-config for Qt5. Is qtbase5-dev installed?");
+
+    let cflags = String::from_utf8_lossy(&pkg_output.stdout);
+
+    let pkg_libs_output = Command::new("pkg-config")
+        .args(["--libs", "Qt5Core", "Qt5Widgets", "Qt5Gui"])
+        .output()
+        .expect("Failed to run pkg-config for Qt5 libs");
+
+    let libs = String::from_utf8_lossy(&pkg_libs_output.stdout);
+
+    // Write the C++ probe program
+    let probe_src = out_dir.join("qt5_probe.cpp");
+    std::fs::write(
+        &probe_src,
+        r#"
+#include <QApplication>
+#include <QWidget>
+#include <QMainWindow>
+#include <QDialog>
+#include <QPushButton>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPlainTextEdit>
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QTableWidget>
+#include <QTableWidgetItem>
+#include <QComboBox>
+#include <QListWidget>
+#include <QCheckBox>
+#include <QFrame>
+#include <QProgressBar>
+#include <QSlider>
+#include <QSpinBox>
+#include <QDateEdit>
+#include <QTabBar>
+#include <QImage>
+#include <QPixmap>
+#include <QIcon>
+#include <QMenu>
+#include <QMenuBar>
+#include <QShortcut>
+#include <QKeySequence>
+#include <QEvent>
+#include <QString>
+#include <QFont>
+#include <QFontMetrics>
+#include <QColor>
+#include <QBrush>
+#include <QPalette>
+#include <QObject>
+#include <QPainter>
+#include <QPen>
+#include <QMouseEvent>
+#include <QPointF>
+#include <cstdio>
+// Protected-member offsets via derived-class `using` declarations — the ABI
+// facts the Rust event-filter trampoline needs, printed from the real headers
+// (never hand-assumed).
+struct EvProbe : QEvent {
+    using QEvent::t;
+    EvProbe() : QEvent(QEvent::None) {}
+};
+struct MouseProbe : QMouseEvent {
+    using QMouseEvent::l;
+    using QMouseEvent::b;
+    MouseProbe()
+        : QMouseEvent(QEvent::MouseButtonPress, QPointF(1, 2), Qt::LeftButton,
+                      Qt::LeftButton, Qt::NoModifier) {}
+};
+int main() {
+    printf("const SIZEOF_QAPPLICATION: usize = %zu;\n", sizeof(QApplication));
+    printf("const SIZEOF_QWIDGET: usize = %zu;\n", sizeof(QWidget));
+    printf("const SIZEOF_QMAINWINDOW: usize = %zu;\n", sizeof(QMainWindow));
+    printf("const SIZEOF_QDIALOG: usize = %zu;\n", sizeof(QDialog));
+    printf("const SIZEOF_QPUSHBUTTON: usize = %zu;\n", sizeof(QPushButton));
+    printf("const SIZEOF_QLABEL: usize = %zu;\n", sizeof(QLabel));
+    printf("const SIZEOF_QLINEEDIT: usize = %zu;\n", sizeof(QLineEdit));
+    printf("const SIZEOF_QPLAINTEXTEDIT: usize = %zu;\n", sizeof(QPlainTextEdit));
+    printf("const SIZEOF_QVBOXLAYOUT: usize = %zu;\n", sizeof(QVBoxLayout));
+    printf("const SIZEOF_QHBOXLAYOUT: usize = %zu;\n", sizeof(QHBoxLayout));
+    printf("const SIZEOF_QTABLEWIDGET: usize = %zu;\n", sizeof(QTableWidget));
+    printf("const SIZEOF_QTABLEWIDGETITEM: usize = %zu;\n", sizeof(QTableWidgetItem));
+    printf("const SIZEOF_QCOMBOBOX: usize = %zu;\n", sizeof(QComboBox));
+    printf("const SIZEOF_QLISTWIDGET: usize = %zu;\n", sizeof(QListWidget));
+    printf("const SIZEOF_QCHECKBOX: usize = %zu;\n", sizeof(QCheckBox));
+    printf("const SIZEOF_QFRAME: usize = %zu;\n", sizeof(QFrame));
+    printf("const SIZEOF_QPROGRESSBAR: usize = %zu;\n", sizeof(QProgressBar));
+    printf("const SIZEOF_QSLIDER: usize = %zu;\n", sizeof(QSlider));
+    printf("const SIZEOF_QSPINBOX: usize = %zu;\n", sizeof(QSpinBox));
+    printf("const SIZEOF_QDATEEDIT: usize = %zu;\n", sizeof(QDateEdit));
+    printf("const SIZEOF_QTABBAR: usize = %zu;\n", sizeof(QTabBar));
+    printf("const SIZEOF_QIMAGE: usize = %zu;\n", sizeof(QImage));
+    printf("const SIZEOF_QPIXMAP: usize = %zu;\n", sizeof(QPixmap));
+    printf("const SIZEOF_QICON: usize = %zu;\n", sizeof(QIcon));
+    printf("const SIZEOF_QMENU: usize = %zu;\n", sizeof(QMenu));
+    printf("const SIZEOF_QMENUBAR: usize = %zu;\n", sizeof(QMenuBar));
+    printf("const SIZEOF_QSHORTCUT: usize = %zu;\n", sizeof(QShortcut));
+    printf("const SIZEOF_QKEYSEQUENCE: usize = %zu;\n", sizeof(QKeySequence));
+    printf("const SIZEOF_QEVENT: usize = %zu;\n", sizeof(QEvent));
+    printf("const SIZEOF_QSTRING: usize = %zu;\n", sizeof(QString));
+    printf("const SIZEOF_QFONT: usize = %zu;\n", sizeof(QFont));
+    printf("const SIZEOF_QFONTMETRICS: usize = %zu;\n", sizeof(QFontMetrics));
+    printf("const SIZEOF_QCOLOR: usize = %zu;\n", sizeof(QColor));
+    printf("const SIZEOF_QBRUSH: usize = %zu;\n", sizeof(QBrush));
+    printf("const SIZEOF_QPALETTE: usize = %zu;\n", sizeof(QPalette));
+    printf("const SIZEOF_QPAINTER: usize = %zu;\n", sizeof(QPainter));
+    printf("const SIZEOF_QPEN: usize = %zu;\n", sizeof(QPen));
+    printf("const SIZEOF_QOBJECT: usize = %zu;\n", sizeof(QObject));
+    // Canvas / event-filter enum values, from the headers (a plausible-but-
+    // wrong ordinal compiles and silently no-ops — never guess these).
+    printf("pub const QT_EVENT_MOUSEBUTTONPRESS: u16 = %d;\n", (int)QEvent::MouseButtonPress);
+    printf("pub const QT_EVENT_MOUSEBUTTONRELEASE: u16 = %d;\n", (int)QEvent::MouseButtonRelease);
+    printf("pub const QT_EVENT_MOUSEMOVE: u16 = %d;\n", (int)QEvent::MouseMove);
+    printf("pub const QT_EVENT_ENTER: u16 = %d;\n", (int)QEvent::Enter);
+    printf("pub const QT_EVENT_RESIZE: u16 = %d;\n", (int)QEvent::Resize);
+    printf("pub const QT_EVENT_LEAVE: u16 = %d;\n", (int)QEvent::Leave);
+    printf("pub const QT_WA_MOUSETRACKING: i32 = %d;\n", (int)Qt::WA_MouseTracking);
+    printf("pub const QT_SHORTCUT_CONTEXT_WINDOW: i32 = %d;\n", (int)Qt::WindowShortcut);
+    printf("pub const QT_IMAGE_FORMAT_RGBA8888: i32 = %d;\n", (int)QImage::Format_RGBA8888);
+    printf("pub const QT_MOUSEBUTTON_LEFT: u32 = %u;\n", (unsigned)Qt::LeftButton);
+    EvProbe ep;
+    printf("pub const OFFSET_QEVENT_T: usize = %zu;\n",
+           (size_t)((char*)&ep.t - (char*)&ep));
+    MouseProbe mp;
+    printf("pub const OFFSET_QMOUSEEVENT_LOCALPOS: usize = %zu;\n",
+           (size_t)((char*)&mp.l - (char*)&mp));
+    printf("pub const OFFSET_QMOUSEEVENT_BUTTON: usize = %zu;\n",
+           (size_t)((char*)&mp.b - (char*)&mp));
+    return 0;
+}
+"#,
+    )
+    .expect("Failed to write probe source");
+
+    // Compile the probe
+    let probe_bin = out_dir.join("qt5_probe");
+    let mut cmd = Command::new("g++");
+    cmd.arg("-fPIC").arg("-o").arg(&probe_bin).arg(&probe_src);
+
+    for flag in cflags.split_whitespace() {
+        cmd.arg(flag);
+    }
+    for flag in libs.split_whitespace() {
+        cmd.arg(flag);
+    }
+
+    let compile_result = cmd
+        .output()
+        .expect("Failed to compile Qt5 size probe");
+
+    if !compile_result.status.success() {
+        panic!(
+            "Qt5 probe compilation failed:\n{}",
+            String::from_utf8_lossy(&compile_result.stderr)
+        );
+    }
+
+    // Run the probe
+    let run_result = Command::new(&probe_bin)
+        .output()
+        .expect("Failed to run Qt5 size probe");
+
+    if !run_result.status.success() {
+        panic!("Qt5 probe execution failed");
+    }
+
+    let sizes_rs = String::from_utf8_lossy(&run_result.stdout);
+
+    // Write the sizes to a Rust file
+    let sizes_path = out_dir.join("qt5_sizes.rs");
+    std::fs::write(&sizes_path, sizes_rs.as_ref()).expect("Failed to write qt5_sizes.rs");
+
+    println!("cargo:rerun-if-changed=build.rs");
+}

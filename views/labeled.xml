@@ -1,0 +1,5 @@
+<VStack spacing="4">
+    <Text>{{ title }}</Text>
+    <Button onclick="#bump">Bump</Button>
+    <Children/>
+</VStack>

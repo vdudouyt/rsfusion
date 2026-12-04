@@ -1,0 +1,6 @@
+<MainWindow>
+    <VStack spacing="30">
+        <Text id="count">Clicked times: {{ count }}</Text>
+        <Button onclick="#increment">Click me</Button>
+    </VStack>
+</MainWindow>

@@ -1,0 +1,7 @@
+<MainWindow title="Conditional Test" width="300" height="200">
+    <VStack spacing="10">
+        <Button onclick="#toggle">Toggle</Button>
+        <Text>Visible: {{ visible_label }}</Text>
+        <Text if="show">I am conditional!</Text>
+    </VStack>
+</MainWindow>

@@ -1,0 +1,20 @@
+<MainWindow title="Editing {{ doc }}" width="400" height="300">
+    <Grid spacing="6">
+        <TextField model="name" placeholder="{{ hint }}" password="{{ secret }}"
+                   selrange="{{ sel }}"
+                   fgcolor="{{ tint }}" bgcolor="{{ back }}"
+                   width="{{ field_width }}" row="{{ field_row }}" column="1"/>
+        <TextArea model="notes" placeholder="Notes on {{ doc }}, please"
+                  fgcolor="{{ tint }}" bgcolor="{{ back }}"/>
+        <SpinBox model="amount" min="{{ lo }}" max="50"/>
+        <Button onclick="#noop" icon="{{ icon }}">Save {{ doc }}</Button>
+        <ComboBox model="choice">
+            <Option>{{ first }}</Option>
+            <Option>two</Option>
+        </ComboBox>
+        <Table model="rows">
+            <Column name="{{ col }}" weight="2"/>
+            <Column name="Size"/>
+        </Table>
+    </Grid>
+</MainWindow>

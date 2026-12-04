@@ -1,0 +1,18 @@
+<MainWindow title="Model binding" width="400" height="300">
+    <VStack spacing="4">
+        <TextField model="name"/>
+        <TextArea model="name"/>
+        <ComboBox model="choice">
+            <Option>one</Option>
+            <Option>two</Option>
+        </ComboBox>
+        <CheckBox model="flag">agree</CheckBox>
+        <ListBox model="list"/>
+        <Table model="rows">
+            <Column name="Name"/>
+        </Table>
+        <Table model="rows">
+            <Column name="Name"/>
+        </Table>
+    </VStack>
+</MainWindow>

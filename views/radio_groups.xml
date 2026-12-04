@@ -1,0 +1,29 @@
+<MainWindow title="Radio groups" width="300">
+    <VStack spacing="10">
+        <VStack spacing="2">
+            <Text>Size</Text>
+            <RadioButton model="size" value="small">Small</RadioButton>
+            <RadioButton model="size" value="medium">Medium</RadioButton>
+            <RadioButton model="size" value="large">Large</RadioButton>
+            <Text>Selected: {{ size }}</Text>
+        </VStack>
+
+        <VStack spacing="2">
+            <Text>Colour</Text>
+            <RadioButton model="colour" value="red">Red</RadioButton>
+            <RadioButton model="colour" value="green">Green</RadioButton>
+            <RadioButton model="colour" value="blue">Blue</RadioButton>
+            <Text>Selected: {{ colour }}</Text>
+        </VStack>
+
+        <VStack spacing="2">
+            <Text>City</Text>
+            <ComboBox model="city">
+                <Option>London</Option>
+                <Option>Paris</Option>
+                <Option>Tokyo</Option>
+            </ComboBox>
+            <Text>Selected: {{ city }}</Text>
+        </VStack>
+    </VStack>
+</MainWindow>

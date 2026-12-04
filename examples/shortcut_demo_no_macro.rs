@@ -58,6 +58,15 @@ fn build(ui: &mut Ui<App>) {
                 ui.text()
                     .expr(&[MESSAGE], |app| format!("{}", app.message.get()));
                 ui.button().text("Open shortcut dialog").on_click(App::open_dialog);
+                ui.vstack().spacing(2).with(|ui| {
+                    ui.text().text("Shortcuts:");
+                    ui.text().text("Ctrl+Q - quit");
+                    ui.text().text("Ctrl+Z - toggle search");
+                    ui.text().text("Ctrl+F - open find");
+                    ui.text().text("Escape - cancel search");
+                    ui.text()
+                        .text("Dialog: Ctrl+D - hit, Ctrl+Return - accept, Escape - cancel");
+                });
             });
         });
 }
@@ -88,6 +97,8 @@ fn build_dialog(ui: &mut Ui<ShortcutDialog>) {
                 .expr(&[DIALOG_MESSAGE], |dialog| {
                     format!("{}", dialog.dialog_message.get())
                 });
+            ui.text()
+                .text("Ctrl+D - hit, Ctrl+Return - accept, Escape - cancel");
             ui.hstack().spacing(4).with(|ui| {
                 ui.button().text("OK").on_click(ShortcutDialog::accept);
                 ui.button()

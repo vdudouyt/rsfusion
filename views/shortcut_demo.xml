@@ -1,4 +1,4 @@
-<MainWindow title="Shortcuts" width="400" height="200">
+<MainWindow title="Shortcuts">
     <Shortcuts>
         <Shortcut key="Q" mods="Ctrl" action="#quit"/>
         <Shortcut key="Z" mods="Ctrl" action="#toggle_search"/>
@@ -8,5 +8,13 @@
     <VStack spacing="10">
         <Text>{{ message }}</Text>
         <Button onclick="#open_dialog">Open shortcut dialog</Button>
+        <VStack spacing="2">
+            <Text>Shortcuts:</Text>
+            <Text>Ctrl+Q - quit</Text>
+            <Text>Ctrl+Z - toggle search</Text>
+            <Text>Ctrl+F - open find</Text>
+            <Text>Escape - cancel search</Text>
+            <Text>Dialog: Ctrl+D - hit, Ctrl+Return - accept, Escape - cancel</Text>
+        </VStack>
     </VStack>
 </MainWindow>

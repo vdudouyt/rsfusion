@@ -6,6 +6,7 @@
     </Shortcuts>
     <VStack spacing="8">
         <Text>{{ dialog_message }}</Text>
+        <Text>Ctrl+D - hit, Ctrl+Return - accept, Escape - cancel</Text>
         <HStack spacing="4">
             <Button onclick="#accept">OK</Button>
             <Button onclick="#cancel">Cancel</Button>

@@ -1,0 +1,11 @@
+<MainWindow title="Table demo" width="480" height="320">
+    <VStack spacing="8">
+        <Text>{{ status }}</Text>
+        <Table model="rows" selection="picked"
+               onrowclick="#row_clicked" onheaderclick="#sort_by">
+            <Column name="Name" weight="3"/>
+            <Column name="Size" weight="1"/>
+        </Table>
+        <Text>{{ selected }}</Text>
+    </VStack>
+</MainWindow>

@@ -1,0 +1,14 @@
+WidgetLab - the reactive native look & feel UI framework for Rust
+
+## Architecture
+* MVVC-like XML-based frontend structure, with angular.js-like data-binding (e.g. <button ng-repeat="..."/>)
+* Communication with target port is performed through a narrow message-based interface (trait Backend): "Updates" propagate the changes from the core to backend, "Events" do vice versa
+* UI is strictly single-threaded - but can be awaken from another thread through MPSC-like interface:
+    <mpsc onmessage="#handleMessage" name="my_mpsc"/> --> controller struct receives a field named "my_mpsc"
+When my_mpsc is awaken from another thread, handleMessage is getting fired just like a normal event callback - by using the port's native machinery to do that.
+* For drawing the widgets, the port's native widgets are used. But, layouts are handled completely on our end - so the port knows nothing about them at all, instead it just receives low-level geometric updates. (It's still under question what to do with the widgets that contain another widgets on native level, though - like QSplitter)
+* Qt5 port is using a minimal possible subset of qt - we don't have the plans of making comprehensive qt bindings at all
+
+## Workflow
+* When committing, don't forget to include Co-Authored-By with actual model name. Eg: Co-authored-by: DeepSeek V4.1 Flash 1017 <noreply@deepseek.com>
+* Avoid large bulk commits - just as git workflow suggests

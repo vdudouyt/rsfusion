@@ -94,6 +94,9 @@ pub struct Qt5Backend {
     kinds: HashMap<EltId, WidgetKind>,
     combo_options: HashMap<EltId, Vec<String>>,
     ranges: HashMap<EltId, (c_int, c_int)>,
+    /// Last selected index requested for each tab bar. Kept because the index
+    /// can arrive before the tabs themselves are populated.
+    tab_selected: HashMap<EltId, c_int>,
     /// `(foreground, background)`, because one palette carries both and either
     /// can be set on its own. `Color::default()` is `Inherit`, so an absent
     /// entry and an entry of two defaults mean the same thing.
@@ -154,6 +157,7 @@ impl Qt5Backend {
             kinds: HashMap::new(),
             combo_options: HashMap::new(),
             ranges: HashMap::new(),
+            tab_selected: HashMap::new(),
             colors: HashMap::new(),
             selections: HashMap::new(),
             sel_ranges: HashMap::new(),
@@ -610,6 +614,18 @@ impl Qt5Backend {
                         let qs = QString::from_str(tab);
                         QTabBar_addTab(tabbar, &qs);
                     }
+                    if let Some(&index) = self.tab_selected.get(&id) {
+                        QTabBar_setCurrentIndex(tabbar, index);
+                    }
+                    self.suppress_echo = false;
+                }
+            }
+            (PropKind::SelectedIndex, PropValue::Int(index)) => {
+                if widget_kind == WidgetKind::TabBar {
+                    let index = index as c_int;
+                    self.tab_selected.insert(id, index);
+                    self.suppress_echo = true;
+                    QTabBar_setCurrentIndex(widget as *mut QTabBar, index);
                     self.suppress_echo = false;
                 }
             }
@@ -1120,6 +1136,7 @@ impl Services for Qt5Backend {
                     self.texts.remove(&id);
                     self.combo_options.remove(&id);
                     self.ranges.remove(&id);
+                    self.tab_selected.remove(&id);
                     self.colors.remove(&id);
                     self.selections.remove(&id);
                     self.sel_ranges.remove(&id);

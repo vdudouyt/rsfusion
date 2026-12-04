@@ -694,6 +694,67 @@ impl WidgetTree {
             .flat_map(|id| self.node(id).bindings.iter().map(move |b| (id, b)))
             .collect()
     }
+
+    /// Make each `TabPanels` host show only its selected page. Called before
+    /// layout, because a page is just a normal container whose visibility is
+    /// driven by the index, not a native stacked widget.
+    pub fn sync_tab_panels(&mut self) {
+        let hosts: Vec<EltId> = self
+            .all_nodes()
+            .into_iter()
+            .filter(|&id| self.node(id).tag.as_deref() == Some("TabPanels"))
+            .collect();
+        for host in hosts {
+            let selected = match self.get_prop(host, PropKind::SelectedIndex) {
+                Some(PropValue::Int(index)) if *index >= 0 => *index as usize,
+                _ => 0,
+            };
+            for (index, child) in self.children(host).into_iter().enumerate() {
+                let active = index == selected;
+                self.set_prop(child, PropKind::Visible, PropValue::Bool(active));
+                if !active {
+                    // The native parent is the window, not the logical panel,
+                    // so hiding the panel alone would leave its descendants on
+                    // screen. Collapse the whole inactive subtree; the next
+                    // layout restores it when the page is selected.
+                    for descendant in self.descendants(child) {
+                        self.set_prop(
+                            descendant,
+                            PropKind::Geometry,
+                            PropValue::Rect(Rect {
+                                x: 0,
+                                y: 0,
+                                width: 0,
+                                height: 0,
+                            }),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A `TabBar` click updates its sibling `TabPanels` even when the template
+    /// did not bind the selection to a view field.
+    pub fn select_tab_panels(&mut self, tab_bar: EltId, index: usize) {
+        let Some(parent) = self.parent(tab_bar) else {
+            return;
+        };
+        if self.node(parent).tag.as_deref() != Some("TabBox") {
+            return;
+        }
+        let panels = self
+            .children(parent)
+            .into_iter()
+            .find(|&child| self.node(child).tag.as_deref() == Some("TabPanels"));
+        if let Some(panels) = panels {
+            self.set_prop(
+                panels,
+                PropKind::SelectedIndex,
+                PropValue::Int(index as i64),
+            );
+        }
+    }
 }
 
 impl Default for WidgetTree {

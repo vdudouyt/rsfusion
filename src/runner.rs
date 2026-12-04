@@ -217,7 +217,14 @@ fn handle_event(view: &mut dyn ViewTrait, tree: &mut WidgetTree, id: EltId, even
             write_back(view, tree, id, PropKind::Text, PropValue::Int(val));
         }
         Event::TabChanged(tab) => {
-            write_back(view, tree, id, PropKind::Text, PropValue::Int(tab as i64));
+            write_back(
+                view,
+                tree,
+                id,
+                PropKind::SelectedIndex,
+                PropValue::Int(tab as i64),
+            );
+            tree.select_tab_panels(id, tab);
         }
         Event::RowClicked(idx) => {
             if let Some(h) = tree.node(id).row_click_callback.as_deref() { h(idx); }
@@ -426,6 +433,7 @@ pub(crate) fn layout_area(
 }
 
 fn compute_and_push_layout(view: &mut dyn ViewTrait, tree: &mut WidgetTree, backend: &dyn crate::ports::Services) {
+    tree.sync_tab_panels();
     let Some(root) = tree.root() else { return };
     let margin = layout_margin(view);
     let (nat_w, nat_h) = crate::layout::natural_size(tree, root, margin, backend);

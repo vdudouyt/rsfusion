@@ -862,6 +862,25 @@ impl<'a, S: 'static> Ui<'a, S> {
         element.container_tag("GroupBox")
     }
 
+    /// The outer container of a tabbed group. It is a normal vertical box; the
+    /// `<Tabs>` strip and `<TabPanels>` host are its two structural children.
+    pub fn tab_box(&mut self) -> Element<'_, 'a, S> {
+        let element = self.element(WidgetKind::Container);
+        element.container_tag("TabBox")
+    }
+
+    /// A page host whose visible child is chosen by `SelectedIndex`.
+    pub fn tab_panels(&mut self) -> Element<'_, 'a, S> {
+        let element = self.element(WidgetKind::Container);
+        element.container_tag("TabPanels")
+    }
+
+    /// One page inside a `tab_panels()` host.
+    pub fn tab_panel(&mut self) -> Element<'_, 'a, S> {
+        let element = self.element(WidgetKind::Container);
+        element.container_tag("TabPanel")
+    }
+
     // ── Leaves ────────────────────────────────────────────────────────────
 
     pub fn text(&mut self) -> Element<'_, 'a, S> {
@@ -1178,6 +1197,23 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
         f: impl Fn(&S) -> i64 + 'static,
     ) -> Self {
         self.attr_expr(PropKind::Progress, deps, move |state| {
+            PropValue::Int(f(state))
+        })
+    }
+
+    /// The selected tab/page index. On a `TabBar` this is normally set through
+    /// `model=`; on a `TabPanels` host it selects which page is visible.
+    pub fn selected_index(self, value: impl Into<PropSource<S>>) -> Self {
+        self.attr(PropKind::SelectedIndex, value)
+    }
+
+    /// The bound form of [`selected_index`](Self::selected_index).
+    pub fn selected_index_expr(
+        self,
+        deps: &[usize],
+        f: impl Fn(&S) -> i64 + 'static,
+    ) -> Self {
+        self.attr_expr(PropKind::SelectedIndex, deps, move |state| {
             PropValue::Int(f(state))
         })
     }
@@ -1636,13 +1672,11 @@ fn model_prop(kind: WidgetKind) -> Option<PropKind> {
         WidgetKind::CheckBox | WidgetKind::RadioButton => Some(PropKind::Checked),
         WidgetKind::ListBox => Some(PropKind::Options),
         WidgetKind::Table => Some(PropKind::Rows),
+        WidgetKind::TabBar => Some(PropKind::SelectedIndex),
         // No backend message names a "current value" for these; the model is
         // still written back, but nothing pushes it again. ProgressBar is
         // output-only and uses the one-way `progress=` attribute instead.
-        WidgetKind::Slider
-        | WidgetKind::SpinBox
-        | WidgetKind::TabBar
-        | WidgetKind::ProgressBar => None,
+        WidgetKind::Slider | WidgetKind::SpinBox | WidgetKind::ProgressBar => None,
         _ => None,
     }
 }

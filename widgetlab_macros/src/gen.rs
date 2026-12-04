@@ -115,6 +115,10 @@ impl Ctx {
             return Ok(quote!());
         }
 
+        if element.name == "TabBox" {
+            return self.tab_box(element);
+        }
+
         if !element.text.is_empty() && !allows_text(&element.name) {
             return Err(format!(
                 "unexpected text content inside <{}>: `{}`",
@@ -175,6 +179,76 @@ impl Ctx {
         Ok(expr)
     }
 
+    fn tab_box(&self, element: &Element) -> Result<TokenStream, String> {
+        let mut tabs = None;
+        let mut panels = None;
+        for child in &element.children {
+            match child.name.as_str() {
+                "Tabs" => tabs = Some(child),
+                "TabPanels" => panels = Some(child),
+                other => {
+                    return Err(format!(
+                        "unexpected child <{other}> inside <TabBox>; expected <Tabs> and <TabPanels>"
+                    ));
+                }
+            }
+        }
+        let tabs = tabs.ok_or_else(|| "<TabBox> needs a <Tabs> child".to_string())?;
+        let panels = panels.ok_or_else(|| "<TabBox> needs a <TabPanels> child".to_string())?;
+
+        if tabs.children.iter().any(|c| c.name != "Tab") {
+            return Err("<Tabs> may only contain <Tab> children".to_string());
+        }
+        if panels.children.iter().any(|c| c.name != "TabPanel") {
+            return Err("<TabPanels> may only contain <TabPanel> children".to_string());
+        }
+        if tabs.children.len() != panels.children.len() {
+            return Err(format!(
+                "<TabBox> has {} tabs but {} panels; they must match",
+                tabs.children.len(),
+                panels.children.len()
+            ));
+        }
+
+        let mut root = quote!(ui.tab_box());
+        let mut model = None;
+        let mut literal = None;
+        for (key, value) in &element.attrs {
+            match key.as_str() {
+                "model" => model = Some(bare_expr(value)),
+                "selectedIndex" | "selected-index" => literal = Some(int_i64(value)?),
+                _ => root = self.attr("TabBox", key, value, root)?,
+            }
+        }
+        if model.is_some() && literal.is_some() {
+            return Err("<TabBox> takes either model= or selectedIndex=, not both".to_string());
+        }
+
+        let mut tabs_expr = self.element(tabs)?;
+        let mut panels_expr = self.element(panels)?;
+        if let Some(name) = model {
+            let index = self.ident(&name)?;
+            let field = self.field_ident(&name)?;
+            tabs_expr = quote!(#tabs_expr.model(#index));
+            panels_expr = quote!(#panels_expr.attr_expr(
+                widgetlab::types::PropKind::SelectedIndex,
+                &[#index],
+                |v: &Self| widgetlab::types::PropValue::Int(*v.#field.get() as i64),
+            ));
+        } else if let Some(value) = literal {
+            tabs_expr = quote!(#tabs_expr.attr(
+                widgetlab::types::PropKind::SelectedIndex,
+                #value,
+            ));
+            panels_expr = quote!(#panels_expr.attr(
+                widgetlab::types::PropKind::SelectedIndex,
+                #value,
+            ));
+        }
+
+        Ok(quote!(#root.with(|ui| { #tabs_expr; #panels_expr; })))
+    }
+
     fn mount_widget(&self, element: &Element) -> Result<TokenStream, String> {
         let ty: syn::Type = syn::parse_str(&element.name)
             .map_err(|err| format!("invalid widget path `{}`: {err}", element.name))?;
@@ -222,7 +296,10 @@ impl Ctx {
                 Ok(quote!(#expr.option(#text)))
             }
             "Tab" => {
-                let text = self.text_source(&child.text)?;
+                let text = match child.attr("label") {
+                    Some(label) => self.text_source(label)?,
+                    None => self.text_source(&child.text)?,
+                };
                 Ok(quote!(#expr.tab(#text)))
             }
             "Column" => {
@@ -266,9 +343,7 @@ impl Ctx {
             }
             "model" => {
                 if tag == "ProgressBar" {
-                    return Err(
-                        "ProgressBar is one-way; use progress=\"{{ field }}\"".to_string()
-                    );
+                    return Err("ProgressBar is one-way; use progress=\"{{ field }}\"".to_string());
                 }
                 let index = self.ident(&bare_expr(value))?;
                 Ok(quote!(#expr.model(#index)))
@@ -488,13 +563,17 @@ fn ctor(tag: &str) -> Result<TokenStream, String> {
         "ComboBox" => quote!(ui.combo_box()),
         "ListBox" => quote!(ui.list_box()),
         "TabBar" => quote!(ui.tab_bar()),
+        "TabBox" => quote!(ui.tab_box()),
+        "Tabs" => quote!(ui.tab_bar()),
+        "TabPanels" => quote!(ui.tab_panels()),
+        "TabPanel" => quote!(ui.tab_panel()),
         "Table" => quote!(ui.table()),
         other => return Err(format!("unknown element <{other}>")),
     })
 }
 
 fn is_item_container(tag: &str) -> bool {
-    matches!(tag, "ComboBox" | "TabBar" | "Table")
+    matches!(tag, "ComboBox" | "TabBar" | "Tabs" | "Table")
 }
 
 /// Elements whose element text becomes their `text` property. Everything else
@@ -514,8 +593,7 @@ fn is_custom_element_attr(key: &str) -> bool {
 fn is_layout_attr(key: &str) -> bool {
     matches!(
         key,
-        "id"
-            | "if"
+        "id" | "if"
             | "width"
             | "height"
             | "hstretch"

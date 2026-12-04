@@ -1,0 +1,29 @@
+<MainWindow title="Tabs Demo" width="380" height="280">
+    <VStack spacing="10">
+        <Text>Settings</Text>
+        <HStack spacing="6">
+            <Button onclick="#general">General</Button>
+            <Button onclick="#advanced">Advanced</Button>
+        </HStack>
+        <TabBox model="active">
+            <Tabs>
+                <Tab label="General"/>
+                <Tab label="Advanced"/>
+            </Tabs>
+            <TabPanels>
+                <TabPanel>
+                    <VStack spacing="6">
+                        <Text>General settings</Text>
+                        <TextField model="name" placeholder="Name"/>
+                    </VStack>
+                </TabPanel>
+                <TabPanel>
+                    <VStack spacing="6">
+                        <Text>Advanced settings</Text>
+                        <CheckBox model="debug">Debug mode</CheckBox>
+                    </VStack>
+                </TabPanel>
+            </TabPanels>
+        </TabBox>
+    </VStack>
+</MainWindow>

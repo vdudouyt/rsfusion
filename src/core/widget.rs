@@ -38,8 +38,8 @@ pub trait Widget: Default + 'static {
     /// Whether the widget declares a `#[children]` slot.
     const ACCEPTS_CHILDREN: bool;
     /// Which message a `model=` binding's initial value travels under. `None` means
-    /// the widget takes a model but pushes no initial value (a `<TabBar>`'s
-    /// selected index, say).
+    /// the widget takes a model but pushes no initial value (a `<Slider>`'s current
+    /// value, say).
     const MODEL_PROP: Option<PropKind>;
 
     /// Build this widget's node(s) under `parent`. `given` lists the attributes the

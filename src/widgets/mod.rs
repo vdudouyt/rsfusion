@@ -17,11 +17,12 @@
 //!   wires the binding in both directions, so the field here is purely declarative.
 //!   A `#[model]` *without* a `message` is one-way: a user edit still reaches the
 //!   view field, but nothing pushes the field back to the widget, because there is
-//!   no message to send it under. `Slider`, `SpinBox` and `TabBar` are all in that
-//!   position — no `PropKind` names a "current value" for them (`Progress` belongs
-//!   to `ProgressBar` alone) and no backend carries an arm that would apply one, so
-//!   closing the gap means adding a variant to the wire format in `crate::types`,
-//!   which is not this module's to add. `DatePicker` is one-way for a *different*
+//!   no message to send it under. `Slider` and `SpinBox` are in that position —
+//!   no `PropKind` names a "current value" for them (`Progress` belongs to
+//!   `ProgressBar` alone) and no backend carries an arm that would apply one, so
+//!   closing the gap means adding a variant to the wire format in `crate::types`.
+//!   `TabBar` uses `SelectedIndex` so its selected tab can be driven both ways.
+//!   `DatePicker` is one-way for a *different*
 //!   reason: it declares `message = Text` and the value does go out, but the Qt port
 //!   has no `DatePicker` branch under that message, so nothing applies it. That one
 //!   is a port gap rather than a wire-format one, and closing it needs no new variant.
@@ -227,8 +228,7 @@ pub struct ListBox {
 #[derive(Default, Widget)]
 #[widget(kind = TabBar)]
 pub struct TabBar {
-    /// One-way — see the `#[model]` note at the top of this module.
-    #[model] pub selected: Scalar<i64>,
+    #[model(message = SelectedIndex)] pub selected: Scalar<i64>,
     #[items(tag = "Tab", message = Tabs)] pub tabs: Vec<String>,
 }
 

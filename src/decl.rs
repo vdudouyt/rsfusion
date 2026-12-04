@@ -35,6 +35,7 @@ use crate::core::collection::Collection;
 use crate::core::scalar::{sync_selection, ApplyPropChange, FromPropValue, Scalar, SyncModel};
 use crate::core::view::View;
 use crate::mpsc::{Receiver, Waker};
+use crate::shortcut::{Key, Modifiers, Shortcut};
 use crate::tree::{ConditionInfo, EltId, WidgetKind, WidgetTree};
 use crate::types::{
     BindingInfo, Bound, Color, Policy, Prop, PropKind, PropValue, SelRange, WindowConfig,
@@ -165,6 +166,11 @@ struct MpscEntry<S: 'static> {
     register: Box<dyn Fn(&S, &Waker)>,
     unregister: Box<dyn Fn(&S)>,
     drain: Box<dyn Fn(&mut S) -> bool>,
+}
+
+struct ShortcutEntry<S: 'static> {
+    shortcut: Shortcut,
+    handler: Box<dyn Fn(&mut S)>,
 }
 
 /// A value written into an attribute. `Literal` is an ordinary XML attribute;
@@ -381,6 +387,7 @@ pub struct Declarative<S: 'static> {
     conditions: Vec<ConditionEntry>,
     repeats: Vec<RepeatEntry<S>>,
     mpscs: Vec<MpscEntry<S>>,
+    shortcuts: Vec<ShortcutEntry<S>>,
     externals: ExternalFields,
     config: Option<WindowConfig>,
     on_init: Option<Box<dyn Fn(&mut S)>>,
@@ -396,6 +403,7 @@ impl<S: 'static> Declarative<S> {
             conditions: Vec::new(),
             repeats: Vec::new(),
             mpscs: Vec::new(),
+            shortcuts: Vec::new(),
             externals: ExternalFields::default(),
             config: None,
             on_init: None,
@@ -473,6 +481,27 @@ impl<S: 'static> Declarative<S> {
         self
     }
 
+    /// `<Shortcut key="Q" mods="Ctrl" action="#quit"/>`.
+    ///
+    /// `action` is what the backend sends back; the leading `#` is optional.
+    /// The handler runs on the UI thread with the controller state.
+    pub fn shortcut(
+        mut self,
+        key: &str,
+        mods: &str,
+        action: &str,
+        handler: impl Fn(&mut S) + 'static,
+    ) -> Self {
+        let parsed = Key::parse(key)
+            .unwrap_or_else(|| panic!("unknown shortcut key `{key}`"));
+        let action = action.strip_prefix('#').unwrap_or(action).to_string();
+        self.shortcuts.push(ShortcutEntry {
+            shortcut: Shortcut::new(parsed, Modifiers::parse(mods), action),
+            handler: Box::new(handler),
+        });
+        self
+    }
+
     pub fn state(&self) -> Ref<'_, S> {
         self.state.borrow()
     }
@@ -491,6 +520,7 @@ impl<S: 'static> Declarative<S> {
             conditions,
             repeats,
             mpscs,
+            shortcuts,
             externals,
             config,
             on_init,
@@ -501,6 +531,7 @@ impl<S: 'static> Declarative<S> {
         drop(conditions);
         drop(repeats);
         drop(mpscs);
+        drop(shortcuts);
         drop(externals);
         drop(config);
         drop(on_init);
@@ -672,6 +703,24 @@ impl<S: 'static> View for Declarative<S> {
         self.sync_models(tree);
         self.rebuild_repeats(tree);
         self.sync_models(tree);
+    }
+
+    fn shortcuts(&self) -> Vec<Shortcut> {
+        self.shortcuts
+            .iter()
+            .map(|entry| entry.shortcut.clone())
+            .collect()
+    }
+
+    fn handle_shortcut(&mut self, action: &str) {
+        if let Some(entry) = self
+            .shortcuts
+            .iter()
+            .find(|entry| entry.shortcut.action.as_deref() == Some(action))
+        {
+            let handler = &entry.handler;
+            handler(&mut self.state.borrow_mut());
+        }
     }
 
     fn drain_messages(&mut self) -> bool {
@@ -1767,6 +1816,48 @@ mod tests {
         view.state_mut().items.push("b".into());
         run_update_pass_public(&mut view, &mut tree);
         assert_eq!(text_count(&tree), 2);
+    }
+
+    // ── shortcuts ─────────────────────────────────────────────────────────
+
+    const SHORTCUT_MESSAGE: usize = 0;
+
+    #[derive(Default)]
+    struct ShortcutApp {
+        message: Scalar<String>,
+    }
+
+    fn build_shortcut_app(ui: &mut Ui<ShortcutApp>) {
+        ui.window().with(|ui| {
+            ui.text()
+                .expr(&[SHORTCUT_MESSAGE], |app| format!("{}", app.message.get()));
+        });
+    }
+
+    #[test]
+    fn shortcuts_are_registered_and_dispatched() {
+        let mut view = Declarative::new(ShortcutApp::default(), build_shortcut_app)
+            .field(
+                SHORTCUT_MESSAGE,
+                |app: &ShortcutApp| &app.message,
+                |app: &mut ShortcutApp| &mut app.message,
+            )
+            .shortcut("Z", "Ctrl", "#toggle", |app: &mut ShortcutApp| {
+                app.message.set("toggle".into())
+            });
+
+        let shortcuts = View::shortcuts(&view);
+        assert_eq!(shortcuts.len(), 1);
+        assert_eq!(shortcuts[0].action.as_deref(), Some("toggle"));
+
+        let mut tree = view.view();
+        run_update_pass_public(&mut view, &mut tree);
+        View::handle_shortcut(&mut view, "toggle");
+        assert_eq!(*view.state().message.get(), "toggle");
+
+        run_update_pass_public(&mut view, &mut tree);
+        let label = one(&tree, WidgetKind::Text);
+        assert_eq!(text_value(&tree, label), "toggle");
     }
 
     // ── mpsc ──────────────────────────────────────────────────────────────

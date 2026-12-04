@@ -1,0 +1,11 @@
+<MainWindow title="Shortcuts" width="360" height="160">
+    <Shortcuts>
+        <Shortcut key="Q" mods="Ctrl" action="#quit"/>
+        <Shortcut key="Z" mods="Ctrl" action="#toggle_search"/>
+        <Shortcut key="F" mods="Ctrl" action="#open_find"/>
+        <Shortcut key="Escape" action="#cancel_search"/>
+    </Shortcuts>
+    <VStack spacing="10">
+        <Text>{{ message }}</Text>
+    </VStack>
+</MainWindow>

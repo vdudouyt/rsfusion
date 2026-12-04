@@ -144,7 +144,7 @@ impl Ctx {
         } else {
             let mut statements = Vec::new();
             for child in &element.children {
-                if child.name == "Children" {
+                if matches!(child.name.as_str(), "Children" | "Shortcuts") {
                     continue;
                 }
                 statements.push(self.element(child)?);

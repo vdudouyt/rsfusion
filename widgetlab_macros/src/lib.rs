@@ -46,6 +46,7 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
     let fields = view_fields(&input)?;
     let ctx = Ctx::new(fields);
     let root = ctx.element(&document)?;
+    let shortcuts = shortcut_regs(&document)?;
 
     let field_regs = ctx
         .fields
@@ -81,6 +82,7 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
                 })
                 #(#field_regs)*
                 #on_init
+                #(#shortcuts)*
             }
 
             fn take_state(view: Self::View) -> Option<Self::State> {
@@ -326,6 +328,37 @@ fn attr_string(attr: &Attribute, wanted: &str) -> Result<Option<String>, String>
     })
     .map_err(|err| err.to_string())?;
     Ok(found)
+}
+
+fn shortcut_regs(document: &xml::Element) -> Result<Vec<proc_macro2::TokenStream>, String> {
+    let mut regs = Vec::new();
+    for group in document
+        .children
+        .iter()
+        .filter(|element| element.name == "Shortcuts")
+    {
+        for shortcut in group
+            .children
+            .iter()
+            .filter(|element| element.name == "Shortcut")
+        {
+            let key = shortcut
+                .attr("key")
+                .ok_or_else(|| "<Shortcut> needs a key".to_string())?;
+            let mods = shortcut.attr("mods").unwrap_or("");
+            let action = shortcut
+                .attr("action")
+                .ok_or_else(|| "<Shortcut> needs an action".to_string())?;
+            let method = method_ident(action)?;
+            let key = LitStr::new(key, Span::call_site());
+            let mods = LitStr::new(mods, Span::call_site());
+            let action = LitStr::new(action, Span::call_site());
+            regs.push(quote!(
+                .shortcut(#key, #mods, #action, Self::#method)
+            ));
+        }
+    }
+    Ok(regs)
 }
 
 fn method_ident(action: &str) -> Result<Ident, String> {

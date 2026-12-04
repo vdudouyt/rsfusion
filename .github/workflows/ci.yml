@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+# A second push supersedes the first; don't pay for the stale run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: build & test
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Qt5 is needed to *build*, never to run. build.rs emits -lQt5Core/Gui/Widgets
+      # unconditionally on Linux, and compiles and then executes a g++ probe against
+      # the Qt headers to generate qt5_sizes.rs. That probe only prints sizeof()s, and
+      # no test links Qt at all, so there is nothing here that wants a display.
+      # g++ and pkg-config are already on the runner; qtbase5-dev brings the headers,
+      # the .so dev symlinks and the .pc files.
+      - name: Install Qt5
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qtbase5-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build
+        run: cargo build --locked --verbose
+
+      - name: Test
+        run: cargo test --locked --verbose
+
+      # widgetlab_macros is a path dependency rather than a workspace member, so
+      # neither `cargo test` nor `cargo test --workspace` reaches its unit tests.
+      # No --locked: that crate has no committed lockfile, so it resolves fresh.
+      - name: Test widgetlab_macros
+        run: cargo test --manifest-path widgetlab_macros/Cargo.toml --verbose

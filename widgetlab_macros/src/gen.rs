@@ -145,8 +145,19 @@ impl Ctx {
         }
 
         if is_item_container(&element.name) {
+            let mut cells = Vec::new();
             for child in &element.children {
-                expr = self.item(child, expr)?;
+                if child.name == "Cell" {
+                    if element.name != "Table" {
+                        return Err("<Cell> is only valid inside <Table>".to_string());
+                    }
+                    cells.push(self.cell(child)?);
+                } else {
+                    expr = self.item(child, expr)?;
+                }
+            }
+            if !cells.is_empty() {
+                expr = quote!(#expr.with(|ui| { #(#cells)* }));
             }
         } else {
             let mut statements = Vec::new();
@@ -178,6 +189,30 @@ impl Ctx {
                 ui,
             )
         ))
+    }
+
+    fn cell(&self, cell: &Element) -> Result<TokenStream, String> {
+        if !cell.text.is_empty() {
+            return Err("unexpected text content inside <Cell>".to_string());
+        }
+        if cell.children.len() != 1 {
+            return Err("<Cell> must contain exactly one widget".to_string());
+        }
+        let row = cell
+            .attr("row")
+            .ok_or_else(|| "<Cell> needs a row".to_string())?
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| "<Cell> row must be a non-negative integer".to_string())?;
+        let column = cell
+            .attr("column")
+            .or_else(|| cell.attr("col"))
+            .ok_or_else(|| "<Cell> needs a column".to_string())?
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| "<Cell> column must be a non-negative integer".to_string())?;
+        let child = self.element(&cell.children[0])?;
+        Ok(quote!(#child.cell(#row, #column);))
     }
 
     fn item(&self, child: &Element, expr: TokenStream) -> Result<TokenStream, String> {

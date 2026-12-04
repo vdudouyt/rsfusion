@@ -115,6 +115,8 @@ pub struct Qt5Backend {
     /// viewport is a child Qt made, not a widget this port created, so it is in no
     /// other map here.
     table_viewports: Vec<(*mut c_void, EltId)>,
+    /// Native widgets placed into table cells, keyed by the child node.
+    table_cells: HashMap<EltId, (EltId, usize, usize)>,
     event_handler: Option<Box<dyn FnMut(&mut Qt5Backend, EltId, Event)>>,
     pending_outbound: Vec<OutboundUpdate>,
     suppress_echo: bool,
@@ -153,6 +155,7 @@ impl Qt5Backend {
             sel_ranges: HashMap::new(),
             column_weights: HashMap::new(),
             table_viewports: Vec::new(),
+            table_cells: HashMap::new(),
             event_handler: None,
             pending_outbound: Vec::new(),
             suppress_echo: false,
@@ -249,6 +252,71 @@ impl Qt5Backend {
             return;
         };
         apply_column_widths(widget as *mut QTableWidget, weights);
+    }
+
+    /// Attach one native child widget to a table cell, once the table has enough
+    /// rows and columns to name it.
+    fn attach_cell_widget(&mut self, table: EltId, child: EltId, row: usize, column: usize) {
+        if self.kinds.get(&table) != Some(&WidgetKind::Table) {
+            return;
+        }
+        let (Some(&table_widget), Some(&child_widget)) =
+            (self.widgets.get(&table), self.widgets.get(&child))
+        else {
+            return;
+        };
+        if table_widget.is_null() || child_widget.is_null() {
+            return;
+        }
+        let rows = unsafe { QTableWidget_rowCount(table_widget as *const QTableWidget) };
+        let columns = unsafe { QTableWidget_columnCount(table_widget as *const QTableWidget) };
+        if row < rows as usize && column < columns as usize {
+            unsafe {
+                QTableWidget_setCellWidget(
+                    table_widget as *mut QTableWidget,
+                    row as c_int,
+                    column as c_int,
+                    child_widget as *mut QWidget,
+                );
+            }
+        }
+    }
+
+    fn reattach_cells(&mut self, table: EltId) {
+        let cells: Vec<(EltId, usize, usize)> = self
+            .table_cells
+            .iter()
+            .filter(|(_, (owner, _, _))| *owner == table)
+            .map(|(child, (_, row, column))| (*child, *row, *column))
+            .collect();
+        for (child, row, column) in cells {
+            self.attach_cell_widget(table, child, row, column);
+        }
+    }
+
+    fn detach_cells(&mut self, table: EltId) {
+        let Some(&table_widget) = self.widgets.get(&table) else {
+            return;
+        };
+        if table_widget.is_null() {
+            return;
+        }
+        let cells: Vec<(usize, usize)> = self
+            .table_cells
+            .iter()
+            .filter(|(_, (owner, _, _))| *owner == table)
+            .map(|(_, (_, row, column))| (*row, *column))
+            .collect();
+        for (row, column) in cells {
+            unsafe {
+                QTableWidget_setCellWidget(
+                    table_widget as *mut QTableWidget,
+                    row as c_int,
+                    column as c_int,
+                    std::ptr::null_mut(),
+                );
+            }
+        }
     }
 
     /// Re-run the layout whenever this window's client area changes size, the
@@ -812,6 +880,7 @@ impl Qt5Backend {
             // weight is the column's share of the width and has nowhere else to ride.
             (PropKind::Tabs, PropValue::Rows(columns)) => {
                 if widget_kind == WidgetKind::Table {
+                    self.detach_cells(id);
                     let table = widget as *mut QTableWidget;
                     QTableWidget_setColumnCount(table, columns.len() as c_int);
                     for (i, col) in columns.iter().enumerate() {
@@ -826,10 +895,12 @@ impl Qt5Backend {
                         .collect();
                     self.column_weights.insert(id, weights);
                     self.refit_columns(id);
+                    self.reattach_cells(id);
                 }
             }
             (PropKind::Rows, PropValue::Rows(rows)) => {
                 if widget_kind == WidgetKind::Table {
+                    self.detach_cells(id);
                     let table = widget as *mut QTableWidget;
                     // Emptying and refilling the table drops the selection, and Qt
                     // says so through `itemSelectionChanged` — an echo that would
@@ -850,6 +921,7 @@ impl Qt5Backend {
                         paint_selection(table, selected);
                     }
                     self.suppress_echo = false;
+                    self.reattach_cells(id);
                 }
             }
             (PropKind::Min, PropValue::Int(v)) => {
@@ -1221,6 +1293,23 @@ impl Services for Qt5Backend {
                         let widget = self.widgets.get(&id).copied().unwrap_or(std::ptr::null_mut());
                         self.window_stack.retain(|e| e.widget as *mut c_void != widget);
                     }
+                    if self.kinds.get(&id) == Some(&WidgetKind::Table) {
+                        self.table_cells.retain(|_, (owner, _, _)| *owner != id);
+                    }
+                    if let Some((table, row, column)) = self.table_cells.remove(&id) {
+                        if let Some(&table_widget) = self.widgets.get(&table) {
+                            if !table_widget.is_null() {
+                                unsafe {
+                                    QTableWidget_setCellWidget(
+                                        table_widget as *mut QTableWidget,
+                                        row as c_int,
+                                        column as c_int,
+                                        std::ptr::null_mut(),
+                                    );
+                                }
+                            }
+                        }
+                    }
                     if let Some(widget) = self.widgets.remove(&id) {
                         if !widget.is_null() {
                             unsafe {
@@ -1240,6 +1329,15 @@ impl Services for Qt5Backend {
                 }
                 InboundUpdate::SetProp { id, prop: (kind, value) } => {
                     unsafe { self.apply_prop(id, kind, value) };
+                }
+                InboundUpdate::SetCell {
+                    table,
+                    child,
+                    row,
+                    column,
+                } => {
+                    self.table_cells.insert(child, (table, row, column));
+                    self.attach_cell_widget(table, child, row, column);
                 }
             }
         }

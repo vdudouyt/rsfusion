@@ -77,6 +77,9 @@ impl Services for DummyBackend {
                         props.push((kind, value));
                     }
                 }
+                InboundUpdate::SetCell { .. } => {
+                    // No native table in the headless backend.
+                }
             }
         }
     }

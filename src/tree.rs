@@ -119,6 +119,9 @@ pub struct Node {
     pub fixed_width: Option<i32>,
     pub fixed_height: Option<i32>,
     pub tag: Option<String>,
+    /// Set when this node is a native widget placed into a table cell. The
+    /// table viewport owns its geometry, so our layout skips it.
+    pub table_cell: Option<(usize, usize)>,
     pub callback: Option<Box<dyn Fn()>>,
     /// `onchange=` — runs after the edited value has been written to the model.
     pub change_callback: Option<Box<dyn Fn()>>,
@@ -159,6 +162,7 @@ impl Node {
             fixed_width: None,
             fixed_height: None,
             tag: None,
+            table_cell: None,
             callback: None,
             change_callback: None,
             row_click_callback: None,
@@ -193,6 +197,13 @@ pub enum InboundUpdate {
     SetProp {
         id: EltId,
         prop: Prop,
+    },
+    /// Place the native widget `child` into `table` at `(row, column)`.
+    SetCell {
+        table: EltId,
+        child: EltId,
+        row: usize,
+        column: usize,
     },
 }
 
@@ -479,6 +490,26 @@ impl WidgetTree {
         if let Some(node) = self.arena.get_mut(id.0) {
             node.get_mut().placement = p;
         }
+    }
+
+    /// Mark `child` as a native widget placed in a table cell. The node remains
+    /// in the tree (and is destroyed with the table), but layout ignores it.
+    pub fn set_table_cell(&mut self, child: EltId, row: usize, column: usize) {
+        let Some(table) = self.parent(child) else {
+            return;
+        };
+        if self.node(table).kind != WidgetKind::Table {
+            return;
+        }
+        if let Some(node) = self.arena.get_mut(child.0) {
+            node.get_mut().table_cell = Some((row, column));
+        }
+        self.updates.push(InboundUpdate::SetCell {
+            table,
+            child,
+            row,
+            column,
+        });
     }
 
     pub fn set_tag(&mut self, id: EltId, tag: String) {

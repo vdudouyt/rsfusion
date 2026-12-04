@@ -80,7 +80,7 @@ fn is_hidden(tree: &WidgetTree, id: EltId) -> bool {
 fn visible_children(tree: &WidgetTree, id: EltId) -> Vec<EltId> {
     tree.children(id)
         .into_iter()
-        .filter(|&c| !is_hidden(tree, c))
+        .filter(|&c| !is_hidden(tree, c) && tree.node(c).table_cell.is_none())
         .collect()
 }
 

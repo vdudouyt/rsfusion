@@ -1328,6 +1328,18 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
         self
     }
 
+    /// Place this widget in a table cell. The table viewport owns the widget's
+    /// geometry from then on, and our layout skips it.
+    pub fn cell(mut self, row: usize, column: usize) -> Self {
+        if let Some(table) = self.ui.tree.parent(self.id) {
+            if self.ui.tree.node(table).kind != WidgetKind::Table {
+                panic!("cell() is only valid on a child of <Table>");
+            }
+            self.ui.tree.set_table_cell(self.id, row, column);
+        }
+        self
+    }
+
     /// `rowmenu="…"`: a menu shown when a table row is right-clicked.
     pub fn rowmenu(mut self, menu: impl Into<String>) -> Self {
         self.ui.tree.set_rowmenu(self.id, menu.into());

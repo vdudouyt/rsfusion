@@ -6,24 +6,18 @@
             <Button onclick="#advanced">Advanced</Button>
         </HStack>
         <TabBox model="active">
-            <Tabs>
-                <Tab label="General"/>
-                <Tab label="Advanced"/>
-            </Tabs>
-            <TabPanels>
-                <TabPanel>
-                    <VStack spacing="6">
-                        <Text>General settings</Text>
-                        <TextField model="name" placeholder="Name"/>
-                    </VStack>
-                </TabPanel>
-                <TabPanel>
-                    <VStack spacing="6">
-                        <Text>Advanced settings</Text>
-                        <CheckBox model="debug">Debug mode</CheckBox>
-                    </VStack>
-                </TabPanel>
-            </TabPanels>
+            <Tab label="General">
+                <VStack spacing="6">
+                    <Text>General settings</Text>
+                    <TextField model="name" placeholder="Name"/>
+                </VStack>
+            </Tab>
+            <Tab label="Advanced">
+                <VStack spacing="6">
+                    <Text>Advanced settings</Text>
+                    <CheckBox model="debug">Debug mode</CheckBox>
+                </VStack>
+            </Tab>
         </TabBox>
     </VStack>
 </MainWindow>

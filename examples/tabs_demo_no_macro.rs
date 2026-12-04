@@ -31,23 +31,21 @@ fn build(ui: &mut Ui<App>) {
                     ui.button().text("General").on_click(App::general);
                     ui.button().text("Advanced").on_click(App::advanced);
                 });
-                ui.tab_box().with(|ui| {
-                    ui.tab_bar().model(ACTIVE).tab("General").tab("Advanced");
-                    ui.tab_panels()
-                        .selected_index_expr(&[ACTIVE], |app| *app.active.get() as i64)
-                        .with(|ui| {
-                            ui.tab_panel().with(|ui| {
-                                ui.vstack().spacing(6).with(|ui| {
-                                    ui.text().text("General settings");
-                                });
-                            });
-                            ui.tab_panel().with(|ui| {
-                                ui.vstack().spacing(6).with(|ui| {
-                                    ui.text().text("Advanced settings");
-                                });
+                ui.tab_box()
+                    .selected_index_expr(&[ACTIVE], |app| *app.active.get() as i64)
+                    .with(|ui| {
+                        ui.tab_bar().model(ACTIVE).tab("General").tab("Advanced");
+                        ui.tab_panel().with(|ui| {
+                            ui.vstack().spacing(6).with(|ui| {
+                                ui.text().text("General settings");
                             });
                         });
-                });
+                        ui.tab_panel().with(|ui| {
+                            ui.vstack().spacing(6).with(|ui| {
+                                ui.text().text("Advanced settings");
+                            });
+                        });
+                    });
             });
         });
 }
@@ -55,7 +53,7 @@ fn build(ui: &mut Ui<App>) {
 fn main() {
     let state = App {
         // Start on the second page so the example also exercises the initial
-        // model -> TabBar/TabPanels push.
+        // model -> TabBox/TabBar push.
         active: Scalar::new(1),
     };
     let view =

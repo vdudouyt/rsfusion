@@ -113,7 +113,7 @@ pub enum PropKind {
     Progress,
     Options,
     Tabs,
-    /// The selected tab index of a `TabBar` or `TabPanels` page host.
+    /// The selected tab index of a `TabBar` or `TabBox` page host.
     SelectedIndex,
     Icon,
     Password,

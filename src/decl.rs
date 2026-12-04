@@ -862,20 +862,14 @@ impl<'a, S: 'static> Ui<'a, S> {
         element.container_tag("GroupBox")
     }
 
-    /// The outer container of a tabbed group. It is a normal vertical box; the
-    /// `<Tabs>` strip and `<TabPanels>` host are its two structural children.
+    /// A tabbed group. Its first child is the `TabBar`; every other child is a
+    /// page wrapper, and the generic vertical layout shows the selected one.
     pub fn tab_box(&mut self) -> Element<'_, 'a, S> {
         let element = self.element(WidgetKind::Container);
         element.container_tag("TabBox")
     }
 
-    /// A page host whose visible child is chosen by `SelectedIndex`.
-    pub fn tab_panels(&mut self) -> Element<'_, 'a, S> {
-        let element = self.element(WidgetKind::Container);
-        element.container_tag("TabPanels")
-    }
-
-    /// One page inside a `tab_panels()` host.
+    /// One page inside a `tab_box()`.
     pub fn tab_panel(&mut self) -> Element<'_, 'a, S> {
         let element = self.element(WidgetKind::Container);
         element.container_tag("TabPanel")
@@ -1202,7 +1196,7 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
     }
 
     /// The selected tab/page index. On a `TabBar` this is normally set through
-    /// `model=`; on a `TabPanels` host it selects which page is visible.
+    /// `model=`; on a `TabBox` host it selects which page is visible.
     pub fn selected_index(self, value: impl Into<PropSource<S>>) -> Self {
         self.attr(PropKind::SelectedIndex, value)
     }

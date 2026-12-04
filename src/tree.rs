@@ -695,22 +695,27 @@ impl WidgetTree {
             .collect()
     }
 
-    /// Make each `TabPanels` host show only its selected page. Called before
-    /// layout, because a page is just a normal container whose visibility is
-    /// driven by the index, not a native stacked widget.
-    pub fn sync_tab_panels(&mut self) {
+    /// Make each `TabBox` show only its selected page. The tab bar is the first
+    /// `TabBar` child; every other child is a page wrapper. Called before layout,
+    /// because a page is a normal container whose visibility is driven by the
+    /// index, not a native stacked widget.
+    pub fn sync_tab_box(&mut self) {
         let hosts: Vec<EltId> = self
             .all_nodes()
             .into_iter()
-            .filter(|&id| self.node(id).tag.as_deref() == Some("TabPanels"))
+            .filter(|&id| self.node(id).tag.as_deref() == Some("TabBox"))
             .collect();
         for host in hosts {
             let selected = match self.get_prop(host, PropKind::SelectedIndex) {
                 Some(PropValue::Int(index)) if *index >= 0 => *index as usize,
                 _ => 0,
             };
-            for (index, child) in self.children(host).into_iter().enumerate() {
-                let active = index == selected;
+            let mut page = 0usize;
+            for child in self.children(host) {
+                if self.node(child).kind == WidgetKind::TabBar {
+                    continue;
+                }
+                let active = page == selected;
                 self.set_prop(child, PropKind::Visible, PropValue::Bool(active));
                 if !active {
                     // The native parent is the window, not the logical panel,
@@ -730,31 +735,27 @@ impl WidgetTree {
                         );
                     }
                 }
+                page += 1;
             }
         }
     }
 
-    /// A `TabBar` click updates its sibling `TabPanels` even when the template
-    /// did not bind the selection to a view field.
-    pub fn select_tab_panels(&mut self, tab_bar: EltId, index: usize) {
+    /// A `TabBar` click updates its parent `TabBox` even when the template did
+    /// not bind the selection to a view field.
+    pub fn select_tab_box(&mut self, tab_bar: EltId, index: usize) {
         let Some(parent) = self.parent(tab_bar) else {
             return;
         };
         if self.node(parent).tag.as_deref() != Some("TabBox") {
             return;
         }
-        let panels = self
-            .children(parent)
-            .into_iter()
-            .find(|&child| self.node(child).tag.as_deref() == Some("TabPanels"));
-        if let Some(panels) = panels {
-            self.set_prop(
-                panels,
-                PropKind::SelectedIndex,
-                PropValue::Int(index as i64),
-            );
-        }
+        self.set_prop(
+            parent,
+            PropKind::SelectedIndex,
+            PropValue::Int(index as i64),
+        );
     }
+
 }
 
 impl Default for WidgetTree {

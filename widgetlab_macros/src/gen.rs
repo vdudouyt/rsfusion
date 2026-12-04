@@ -180,36 +180,6 @@ impl Ctx {
     }
 
     fn tab_box(&self, element: &Element) -> Result<TokenStream, String> {
-        let mut tabs = None;
-        let mut panels = None;
-        for child in &element.children {
-            match child.name.as_str() {
-                "Tabs" => tabs = Some(child),
-                "TabPanels" => panels = Some(child),
-                other => {
-                    return Err(format!(
-                        "unexpected child <{other}> inside <TabBox>; expected <Tabs> and <TabPanels>"
-                    ));
-                }
-            }
-        }
-        let tabs = tabs.ok_or_else(|| "<TabBox> needs a <Tabs> child".to_string())?;
-        let panels = panels.ok_or_else(|| "<TabBox> needs a <TabPanels> child".to_string())?;
-
-        if tabs.children.iter().any(|c| c.name != "Tab") {
-            return Err("<Tabs> may only contain <Tab> children".to_string());
-        }
-        if panels.children.iter().any(|c| c.name != "TabPanel") {
-            return Err("<TabPanels> may only contain <TabPanel> children".to_string());
-        }
-        if tabs.children.len() != panels.children.len() {
-            return Err(format!(
-                "<TabBox> has {} tabs but {} panels; they must match",
-                tabs.children.len(),
-                panels.children.len()
-            ));
-        }
-
         let mut root = quote!(ui.tab_box());
         let mut model = None;
         let mut literal = None;
@@ -224,29 +194,57 @@ impl Ctx {
             return Err("<TabBox> takes either model= or selectedIndex=, not both".to_string());
         }
 
-        let mut tabs_expr = self.element(tabs)?;
-        let mut panels_expr = self.element(panels)?;
+        let mut bar = quote!(ui.tab_bar());
+        let mut pages = Vec::new();
+        for child in &element.children {
+            if child.name != "Tab" {
+                return Err(format!(
+                    "unexpected child <{}> inside <TabBox>; expected <Tab>",
+                    child.name
+                ));
+            }
+            if !child.text.is_empty() {
+                return Err(
+                    "<Tab> content must be child elements; put the tab title in label=".to_string(),
+                );
+            }
+            let label = child
+                .attr("label")
+                .ok_or_else(|| "<Tab> inside <TabBox> needs a label".to_string())?;
+            let label = self.text_source(label)?;
+            bar = quote!(#bar.tab(#label));
+
+            let mut page = quote!(ui.tab_panel());
+            for (key, value) in &child.attrs {
+                if key != "label" {
+                    page = self.attr("TabPanel", key, value, page)?;
+                }
+            }
+            let mut statements = Vec::new();
+            for grandchild in &child.children {
+                statements.push(self.element(grandchild)?);
+            }
+            if !statements.is_empty() {
+                page = quote!(#page.with(|ui| { #(#statements;)* }));
+            }
+            pages.push(page);
+        }
+
         if let Some(name) = model {
             let index = self.ident(&name)?;
             let field = self.field_ident(&name)?;
-            tabs_expr = quote!(#tabs_expr.model(#index));
-            panels_expr = quote!(#panels_expr.attr_expr(
+            root = quote!(#root.attr_expr(
                 widgetlab::types::PropKind::SelectedIndex,
                 &[#index],
                 |v: &Self| widgetlab::types::PropValue::Int(*v.#field.get() as i64),
             ));
+            bar = quote!(#bar.model(#index));
         } else if let Some(value) = literal {
-            tabs_expr = quote!(#tabs_expr.attr(
-                widgetlab::types::PropKind::SelectedIndex,
-                #value,
-            ));
-            panels_expr = quote!(#panels_expr.attr(
-                widgetlab::types::PropKind::SelectedIndex,
-                #value,
-            ));
+            root = quote!(#root.attr(widgetlab::types::PropKind::SelectedIndex, #value));
+            bar = quote!(#bar.attr(widgetlab::types::PropKind::SelectedIndex, #value));
         }
 
-        Ok(quote!(#root.with(|ui| { #tabs_expr; #panels_expr; })))
+        Ok(quote!(#root.with(|ui| { #bar; #(#pages;)* })))
     }
 
     fn mount_widget(&self, element: &Element) -> Result<TokenStream, String> {
@@ -564,8 +562,6 @@ fn ctor(tag: &str) -> Result<TokenStream, String> {
         "ListBox" => quote!(ui.list_box()),
         "TabBar" => quote!(ui.tab_bar()),
         "TabBox" => quote!(ui.tab_box()),
-        "Tabs" => quote!(ui.tab_bar()),
-        "TabPanels" => quote!(ui.tab_panels()),
         "TabPanel" => quote!(ui.tab_panel()),
         "Table" => quote!(ui.table()),
         other => return Err(format!("unknown element <{other}>")),
@@ -573,7 +569,7 @@ fn ctor(tag: &str) -> Result<TokenStream, String> {
 }
 
 fn is_item_container(tag: &str) -> bool {
-    matches!(tag, "ComboBox" | "TabBar" | "Tabs" | "Table")
+    matches!(tag, "ComboBox" | "TabBar" | "Table")
 }
 
 /// Elements whose element text becomes their `text` property. Everything else

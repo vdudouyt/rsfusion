@@ -8,6 +8,7 @@
 //! into the installed event handler using the take/call/put pattern.
 
 pub mod qmini;
+mod widgets;
 
 use qmini::*;
 use crate::menu::MenuItem;
@@ -387,284 +388,14 @@ impl Qt5Backend {
 
     unsafe fn create_widget(&mut self, id: EltId, parent: Option<EltId>, kind: WidgetKind) {
         if kind == WidgetKind::Window {
-            if !self.main_window_registered {
-                // Main window — use existing central widget
-                self.main_window_registered = true;
-                self.widgets.insert(id, self.central);
-                self.kinds.insert(id, kind);
-                // The main window is put on screen by `run_event_loop`.
-                self.window_stack.push(WindowEntry {
-                    widget: self.central as *mut QWidget,
-                    on_screen: false,
-                });
-                self.watch_resizes(self.central);
-            } else {
-                // Dialog window — a real QDialog, parented to the main window so
-                // Qt centers it there. Deliberately NOT shown here: its children
-                // are created by later updates in this same stream, and a child
-                // added under an already-visible parent stays hidden. `exec_modal`
-                // shows it once the tree is fully built.
-                let dialog = self.alloc_child::<QDialog>();
-                QDialog_init(dialog, self.main_window as *mut QWidget, 0);
-                QWidget_setWindowModality(dialog as *mut QWidget, 2); // ApplicationModal
-                self.widgets.insert(id, dialog as *mut c_void);
-                self.kinds.insert(id, kind);
-                self.window_stack.push(WindowEntry {
-                    widget: dialog as *mut QWidget,
-                    on_screen: false,
-                });
-                self.watch_resizes(dialog as *mut c_void);
-            }
+            widgets::create_window(self, id);
             return;
         }
 
         let self_ptr: *mut Qt5Backend = self;
         let native_parent = self.native_parent(parent);
 
-        let widget: *mut c_void = match kind {
-            WidgetKind::Window => unreachable!(),
-            WidgetKind::Container => {
-                let w = self.alloc_child::<QWidget>();
-                QWidget_init(w, native_parent, 0);
-                w as *mut c_void
-            }
-            WidgetKind::Button => {
-                let empty = QString::from_str("");
-                let btn = self.alloc_child::<QPushButton>();
-                QPushButton_init(btn, &empty, native_parent);
-                connect_clicked(btn, move || {
-                    if (*self_ptr).suppress_echo {
-                        return;
-                    }
-                    (&mut *self_ptr).fire_event(id, Event::Clicked);
-                });
-                btn as *mut c_void
-            }
-            WidgetKind::Text => {
-                let empty = QString::from_str("");
-                let label = self.alloc_child::<QLabel>();
-                QLabel_init(label, &empty, native_parent, 0);
-                label as *mut c_void
-            }
-            WidgetKind::Hyperlink => {
-                let empty = QString::from_str("");
-                let label = self.alloc_child::<QLabel>();
-                QLabel_init(label, &empty, native_parent, 0);
-                QLabel_setTextFormat(label, 1);
-                QLabel_setOpenExternalLinks(label, true);
-                label as *mut c_void
-            }
-            WidgetKind::TextField => {
-                let edit = self.alloc_child::<QLineEdit>();
-                QLineEdit_init(edit, native_parent);
-                connect_lineedit_text_changed(edit, move || {
-                    if (*self_ptr).suppress_echo {
-                        return;
-                    }
-                    let mut qs = MaybeUninit::<QString>::uninit();
-                    QLineEdit_text(qs.as_mut_ptr(), edit);
-                    let text = qs.assume_init().to_string_lossy();
-                    (&mut *self_ptr).fire_event(id, Event::TextChanged(text));
-                });
-                edit as *mut c_void
-            }
-            WidgetKind::TextArea => {
-                let edit = self.alloc_child::<QPlainTextEdit>();
-                QPlainTextEdit_init(edit, native_parent);
-                let edit_ptr = edit;
-                connect_text_changed(edit, move || {
-                    if (*self_ptr).suppress_echo {
-                        return;
-                    }
-                    let text = plain_text_edit_text(edit_ptr);
-                    (&mut *self_ptr).fire_event(id, Event::TextChanged(text));
-                });
-                edit as *mut c_void
-            }
-            WidgetKind::Table => {
-                let table = self.alloc_child::<QTableWidget>();
-                QTableWidget_init(table, 0, 0, native_parent);
-                QAbstractItemView_setEditTriggers(table as *mut c_void, 0);
-                QAbstractItemView_setSelectionBehavior(table as *mut c_void, 1);
-                QAbstractItemView_setSelectionMode(table as *mut c_void, 1);
-                QWidget_hide(QTableView_verticalHeader(table) as *mut QWidget);
-                // Columns are sized from their declared weights against the width
-                // there is (see `apply_column_widths`), so they always come to
-                // exactly it — no stretch to add, and nothing to scroll sideways to.
-                // The policy is belt to that braces: if Qt ever disagrees by a
-                // rounding pixel, the answer is to clip, not to grow a scrollbar.
-                QAbstractScrollArea_setHorizontalScrollBarPolicy(table as *mut c_void, 1);
-                let hdr = QTableView_horizontalHeader(table);
-                QHeaderView_setSectionsClickable(hdr, true);
-                // Custom context menu for right-click
-                QWidget_setContextMenuPolicy(table as *mut QWidget, 3); // Qt::CustomContextMenu
-                connect_cell_pressed(table, move |row, _col| {
-                    if (*self_ptr).suppress_echo { return; }
-                    (&mut *self_ptr).fire_event(id, Event::RowClicked(row as usize));
-                });
-                // `itemSelectionChanged` rather than the press above: arrow keys move
-                // the selection without pressing a cell, and a model that missed those
-                // would answer a keyboard shortcut with the row the user last clicked.
-                // The view is SingleSelection + SelectRows, so `currentRow` is the
-                // whole selection.
-                connect_selection_changed(table, move || {
-                    if (*self_ptr).suppress_echo { return; }
-                    let row = QTableWidget_currentRow(table);
-                    if row < 0 { return; }
-                    (&mut *self_ptr).fire_event(id, Event::SelectionChanged(vec![row as usize]));
-                });
-                connect_cell_double_clicked(table, move |row, _col| {
-                    (&mut *self_ptr).fire_event(id, Event::RowDoubleClicked(row as usize));
-                });
-                connect_custom_context_menu(table as *mut c_void, move |_x, y| {
-                    let row = QTableView_rowAt(table as *const c_void, y);
-                    (&mut *self_ptr).fire_event(id, Event::RowRightClicked(row as usize));
-                });
-                // Header click for sorting
-                let header = QTableView_horizontalHeader(table);
-                connect_section_clicked(header, move |col| {
-                    (&mut *self_ptr).fire_event(id, Event::HeaderClicked(col as usize));
-                });
-                // Watched for its own resizes: the columns are a share of the
-                // viewport, and the viewport narrows on its own whenever the rows
-                // grow past it and Qt puts a vertical scrollbar in.
-                let viewport = QAbstractScrollArea_viewport(table as *const c_void);
-                if !viewport.is_null() {
-                    self.table_viewports.push((viewport as *mut c_void, id));
-                    self.watch_resizes(viewport as *mut c_void);
-                }
-                table as *mut c_void
-            }
-            WidgetKind::ComboBox => {
-                let combo = self.alloc_child::<QComboBox>();
-                QComboBox_init(combo, native_parent);
-                connect_combo_index_changed(combo, move |idx| {
-                    if (*self_ptr).suppress_echo || idx < 0 {
-                        return;
-                    }
-                    let text = (*self_ptr)
-                        .combo_options
-                        .get(&id)
-                        .and_then(|opts| opts.get(idx as usize))
-                        .cloned()
-                        .unwrap_or_default();
-                    (&mut *self_ptr).fire_event(id, Event::TextChanged(text));
-                });
-                combo as *mut c_void
-            }
-            WidgetKind::ListBox => {
-                let list = self.alloc_child::<QListWidget>();
-                QListWidget_init(list, native_parent);
-                connect_list_row_changed(list, move |row| {
-                    if (*self_ptr).suppress_echo || row < 0 {
-                        return;
-                    }
-                    (&mut *self_ptr).fire_event(id, Event::SelectionChanged(vec![row as usize]));
-                });
-                list as *mut c_void
-            }
-            WidgetKind::CheckBox => {
-                let empty = QString::from_str("");
-                let check = self.alloc_child::<QCheckBox>();
-                QCheckBox_init(check, &empty, native_parent);
-                connect_toggled(check, move |checked| {
-                    if (*self_ptr).suppress_echo {
-                        return;
-                    }
-                    (&mut *self_ptr).fire_event(id, Event::CheckToggled(checked));
-                });
-                check as *mut c_void
-            }
-            WidgetKind::RadioButton => {
-                let empty = QString::from_str("");
-                let radio = self.alloc_child::<QRadioButton>();
-                QRadioButton_init(radio, &empty, native_parent);
-                QAbstractButton_setAutoExclusive(radio as *mut c_void, false);
-                connect_radio_clicked(radio, move || {
-                    if (*self_ptr).suppress_echo {
-                        return;
-                    }
-                    (&mut *self_ptr).fire_event(id, Event::Clicked);
-                });
-                radio as *mut c_void
-            }
-            WidgetKind::ProgressBar => {
-                let bar = self.alloc_child::<QProgressBar>();
-                QProgressBar_init(bar, native_parent);
-                QProgressBar_setRange(bar, 0, 100);
-                bar as *mut c_void
-            }
-            WidgetKind::TabBar => {
-                let tabs = self.alloc_child::<QTabBar>();
-                QTabBar_init(tabs, native_parent);
-                connect_tab_changed(tabs, move |idx| {
-                    if (*self_ptr).suppress_echo || idx < 0 {
-                        return;
-                    }
-                    (&mut *self_ptr).fire_event(id, Event::TabChanged(idx as usize));
-                });
-                tabs as *mut c_void
-            }
-            WidgetKind::Image => {
-                let empty = QString::from_str("");
-                let label = self.alloc_child::<QLabel>();
-                QLabel_init(label, &empty, native_parent, 0);
-                label as *mut c_void
-            }
-            WidgetKind::Slider => {
-                let slider = self.alloc_child::<QSlider>();
-                QSlider_init(slider, 1, native_parent);
-                QAbstractSlider_setRange(slider, 0, 99);
-                connect_slider_value_changed(slider, move |v| {
-                    if (*self_ptr).suppress_echo {
-                        return;
-                    }
-                    (&mut *self_ptr).fire_event(id, Event::ValueChanged(v as i64));
-                });
-                slider as *mut c_void
-            }
-            WidgetKind::SpinBox => {
-                let spin = self.alloc_child::<QSpinBox>();
-                QSpinBox_init(spin, native_parent);
-                QSpinBox_setRange(spin, 0, 99);
-                connect_spin_value_changed(spin, move |v| {
-                    if (*self_ptr).suppress_echo {
-                        return;
-                    }
-                    (&mut *self_ptr).fire_event(id, Event::ValueChanged(v as i64));
-                });
-                spin as *mut c_void
-            }
-            WidgetKind::DatePicker => {
-                let edit = self.alloc_child::<QDateEdit>();
-                QDateEdit_init(edit, native_parent);
-                QDateTimeEdit_setCalendarPopup(edit, true);
-                edit as *mut c_void
-            }
-            WidgetKind::HLine => {
-                let frame = self.alloc_child::<QFrame>();
-                QFrame_init(frame, native_parent, 0);
-                QFrame_setFrameShape(frame, QFRAME_SHAPE_HLINE);
-                QFrame_setFrameShadow(frame, QFRAME_SHADOW_SUNKEN);
-                frame as *mut c_void
-            }
-            WidgetKind::Spacer => {
-                let w = self.alloc_child::<QWidget>();
-                QWidget_init(w, native_parent, 0);
-                w as *mut c_void
-            }
-            WidgetKind::GroupBox => {
-                let gb = self.alloc_child::<QGroupBox>();
-                QGroupBox_init(gb, native_parent);
-                gb as *mut c_void
-            }
-            WidgetKind::SelfDrawn => {
-                let w = self.alloc_child::<QLabel>();
-                let empty = QString::from_str("");
-                QLabel_init(w, &empty, native_parent, 0);
-                w as *mut c_void
-            }
-        };
+        let widget = widgets::create(self, self_ptr, id, native_parent, kind);
 
         self.widgets.insert(id, widget);
         self.kinds.insert(id, kind);
@@ -684,55 +415,54 @@ impl Qt5Backend {
                 // caret to the end mid-typing, so skip a no-op update.
                 let unchanged = self.texts.get(&id) == Some(&s);
                 self.texts.insert(id, s.clone());
-                if unchanged
-                    && matches!(widget_kind, WidgetKind::TextField | WidgetKind::TextArea)
+                if unchanged && matches!(widget_kind, WidgetKind::TextField | WidgetKind::TextArea)
                 {
                     return;
                 }
                 match widget_kind {
-                WidgetKind::Button | WidgetKind::RadioButton => {
-                    let qs = QString::from_str(&s);
-                    QAbstractButton_setText(widget as *mut QPushButton, &qs);
-                }
-                WidgetKind::CheckBox => {
-                    let qs = QString::from_str(&s);
-                    QAbstractButton_setText(widget as *mut QPushButton, &qs);
-                }
-                WidgetKind::Text | WidgetKind::Image | WidgetKind::Hyperlink => {
-                    let qs = QString::from_str(&s);
-                    QLabel_setText(widget as *mut QLabel, &qs);
-                }
-                WidgetKind::TextField => {
-                    let qs = QString::from_str(&s);
-                    self.suppress_echo = true;
-                    QLineEdit_setText(widget as *mut QLineEdit, &qs);
-                    // Restated, not merely applied once: the write above has just
-                    // dropped whatever was selected, and for a field declared
-                    // `selrange=` this is the first text there has ever been to
-                    // select. The no-op return above means an unchanged text never
-                    // gets here, so nothing is reselected under a typing user.
-                    if let Some(&range) = self.sel_ranges.get(&id) {
-                        apply_sel_range(widget as *mut QLineEdit, range, &s);
+                    WidgetKind::Button | WidgetKind::RadioButton => {
+                        let qs = QString::from_str(&s);
+                        QAbstractButton_setText(widget as *mut QPushButton, &qs);
                     }
-                    self.suppress_echo = false;
-                }
-                WidgetKind::TextArea => {
-                    let qs = QString::from_str(&s);
-                    self.suppress_echo = true;
-                    QPlainTextEdit_setPlainText(widget as *mut QPlainTextEdit, &qs);
-                    self.suppress_echo = false;
-                }
-                WidgetKind::ComboBox => {
-                    let opts = self.combo_options.get(&id).cloned().unwrap_or_default();
-                    if let Some(pos) = opts.iter().position(|o| o == &s) {
+                    WidgetKind::CheckBox => {
+                        let qs = QString::from_str(&s);
+                        QAbstractButton_setText(widget as *mut QPushButton, &qs);
+                    }
+                    WidgetKind::Text | WidgetKind::Image | WidgetKind::Hyperlink => {
+                        let qs = QString::from_str(&s);
+                        QLabel_setText(widget as *mut QLabel, &qs);
+                    }
+                    WidgetKind::TextField => {
+                        let qs = QString::from_str(&s);
                         self.suppress_echo = true;
-                        QComboBox_setCurrentIndex(widget as *mut QComboBox, pos as c_int);
+                        QLineEdit_setText(widget as *mut QLineEdit, &qs);
+                        // Restated, not merely applied once: the write above has just
+                        // dropped whatever was selected, and for a field declared
+                        // `selrange=` this is the first text there has ever been to
+                        // select. The no-op return above means an unchanged text never
+                        // gets here, so nothing is reselected under a typing user.
+                        if let Some(&range) = self.sel_ranges.get(&id) {
+                            apply_sel_range(widget as *mut QLineEdit, range, &s);
+                        }
                         self.suppress_echo = false;
                     }
+                    WidgetKind::TextArea => {
+                        let qs = QString::from_str(&s);
+                        self.suppress_echo = true;
+                        QPlainTextEdit_setPlainText(widget as *mut QPlainTextEdit, &qs);
+                        self.suppress_echo = false;
+                    }
+                    WidgetKind::ComboBox => {
+                        let opts = self.combo_options.get(&id).cloned().unwrap_or_default();
+                        if let Some(pos) = opts.iter().position(|o| o == &s) {
+                            self.suppress_echo = true;
+                            QComboBox_setCurrentIndex(widget as *mut QComboBox, pos as c_int);
+                            self.suppress_echo = false;
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
-            },
             (PropKind::Title, PropValue::Text(s)) => match widget_kind {
                 WidgetKind::Window => {
                     let qs = QString::from_str(&s);
@@ -800,7 +530,10 @@ impl Qt5Backend {
                         self.window_size = Some((r.width, r.height));
                     } else {
                         // Dialog: size only — Qt positions it over its parent.
-                        let sz = QSize { w: r.width, h: r.height };
+                        let sz = QSize {
+                            w: r.width,
+                            h: r.height,
+                        };
                         QWidget_resize(widget as *mut QWidget, &sz);
                     }
                 } else {
@@ -946,7 +679,10 @@ impl Qt5Backend {
                 }
             }
             (PropKind::Icon, PropValue::Text(name)) => {
-                if matches!(widget_kind, WidgetKind::Button | WidgetKind::CheckBox | WidgetKind::RadioButton) {
+                if matches!(
+                    widget_kind,
+                    WidgetKind::Button | WidgetKind::CheckBox | WidgetKind::RadioButton
+                ) {
                     let qs = QString::from_str(&name);
                     let mut icon = MaybeUninit::<QIcon>::uninit();
                     QIcon_fromTheme(icon.as_mut_ptr(), &qs);
@@ -963,7 +699,11 @@ impl Qt5Backend {
                 // other: what is remembered here is what the widget is still
                 // meant to be wearing.
                 let pair = self.colors.entry(id).or_default();
-                if kind == PropKind::FgColor { pair.0 = c } else { pair.1 = c }
+                if kind == PropKind::FgColor {
+                    pair.0 = c
+                } else {
+                    pair.1 = c
+                }
                 let (fg, bg) = *pair;
                 apply_widget_colors(widget, fg, bg);
             }
@@ -1003,7 +743,13 @@ impl Qt5Backend {
 }
 
 impl Qt5Backend {
-    unsafe fn render_canvas(&self, label: *mut QLabel, w: i32, h: i32, commands: &[crate::canvas::DrawCommand]) {
+    unsafe fn render_canvas(
+        &self,
+        label: *mut QLabel,
+        w: i32,
+        h: i32,
+        commands: &[crate::canvas::DrawCommand],
+    ) {
         use crate::canvas::DrawCommand;
         use crate::types::Color;
         use std::mem::MaybeUninit;
@@ -1034,7 +780,12 @@ impl Qt5Backend {
             match cmd {
                 DrawCommand::Clear(c) => {
                     let qc = color_to_qcolor(*c);
-                    let r = QRect { x1: 0, y1: 0, x2: w - 1, y2: h - 1 };
+                    let r = QRect {
+                        x1: 0,
+                        y1: 0,
+                        x2: w - 1,
+                        y2: h - 1,
+                    };
                     QPainter_fillRect(painter, &r, &qc);
                 }
                 DrawCommand::SetColor(c) => {
@@ -1051,24 +802,54 @@ impl Qt5Backend {
                 }
                 DrawCommand::SetStrokeWidth(_) => {}
                 DrawCommand::Line { x1, y1, x2, y2 } => {
-                    let line = QLine { x1: *x1 as c_int, y1: *y1 as c_int, x2: *x2 as c_int, y2: *y2 as c_int };
+                    let line = QLine {
+                        x1: *x1 as c_int,
+                        y1: *y1 as c_int,
+                        x2: *x2 as c_int,
+                        y2: *y2 as c_int,
+                    };
                     QPainter_drawLines(painter, &line, 1);
                 }
-                DrawCommand::Rect { x, y, w: rw, h: rh, fill } => {
-                    let r = QRect { x1: *x as c_int, y1: *y as c_int, x2: (*x + *rw - 1) as c_int, y2: (*y + *rh - 1) as c_int };
+                DrawCommand::Rect {
+                    x,
+                    y,
+                    w: rw,
+                    h: rh,
+                    fill,
+                } => {
+                    let r = QRect {
+                        x1: *x as c_int,
+                        y1: *y as c_int,
+                        x2: (*x + *rw - 1) as c_int,
+                        y2: (*y + *rh - 1) as c_int,
+                    };
                     if *fill {
                         QPainter_fillRect(painter, &r, &fill_color);
                     } else {
                         QPainter_drawRects(painter, &r, 1);
                     }
                 }
-                DrawCommand::Ellipse { x, y, w: ew, h: eh, fill: _ } => {
-                    let r = QRect { x1: *x as c_int, y1: *y as c_int, x2: (*x + *ew - 1) as c_int, y2: (*y + *eh - 1) as c_int };
+                DrawCommand::Ellipse {
+                    x,
+                    y,
+                    w: ew,
+                    h: eh,
+                    fill: _,
+                } => {
+                    let r = QRect {
+                        x1: *x as c_int,
+                        y1: *y as c_int,
+                        x2: (*x + *ew - 1) as c_int,
+                        y2: (*y + *eh - 1) as c_int,
+                    };
                     QPainter_drawEllipse(painter, &r);
                 }
                 DrawCommand::Text { x, y, text } => {
                     let qs = QString::from_str(text);
-                    let pos = QPointF { x: *x as f64, y: *y as f64 };
+                    let pos = QPointF {
+                        x: *x as f64,
+                        y: *y as f64,
+                    };
                     QPainter_drawText(painter, &pos, &qs);
                 }
             }
@@ -1140,7 +921,9 @@ fn color_to_qcolor(c: crate::types::Color) -> QColor {
         Color::Custom(r, g, b) => 0xFF000000 | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32),
     };
     let mut qc = MaybeUninit::<QColor>::uninit();
-    unsafe { QColor_initRgba(qc.as_mut_ptr(), rgba); }
+    unsafe {
+        QColor_initRgba(qc.as_mut_ptr(), rgba);
+    }
     unsafe { qc.assume_init() }
 }
 
@@ -1220,7 +1003,10 @@ unsafe fn apply_column_widths(table: *mut QTableWidget, weights: &[i32]) {
     if usable <= 0 {
         return;
     }
-    for (c, w) in crate::layout::column_widths(weights, usable).into_iter().enumerate() {
+    for (c, w) in crate::layout::column_widths(weights, usable)
+        .into_iter()
+        .enumerate()
+    {
         QTableView_setColumnWidth(table, c as c_int, w);
     }
 }
@@ -1284,15 +1070,22 @@ impl Services for Qt5Backend {
         for u in updates {
             match u {
                 InboundUpdate::Create { id, parent, kind } => {
-                    if self.root_id.is_none() { self.root_id = Some(id); }
+                    if self.root_id.is_none() {
+                        self.root_id = Some(id);
+                    }
                     unsafe { self.create_widget(id, parent, kind) };
                 }
                 InboundUpdate::Destroy { id } => {
                     // A closing dialog pops off the window stack, so subsequent
                     // widgets are parented to the window underneath it again.
                     if self.kinds.get(&id) == Some(&WidgetKind::Window) {
-                        let widget = self.widgets.get(&id).copied().unwrap_or(std::ptr::null_mut());
-                        self.window_stack.retain(|e| e.widget as *mut c_void != widget);
+                        let widget = self
+                            .widgets
+                            .get(&id)
+                            .copied()
+                            .unwrap_or(std::ptr::null_mut());
+                        self.window_stack
+                            .retain(|e| e.widget as *mut c_void != widget);
                     }
                     if self.kinds.get(&id) == Some(&WidgetKind::Table) {
                         self.table_cells.retain(|_, (owner, _, _)| *owner != id);
@@ -1328,7 +1121,10 @@ impl Services for Qt5Backend {
                     self.column_weights.remove(&id);
                     self.table_viewports.retain(|&(_, e)| e != id);
                 }
-                InboundUpdate::SetProp { id, prop: (kind, value) } => {
+                InboundUpdate::SetProp {
+                    id,
+                    prop: (kind, value),
+                } => {
                     unsafe { self.apply_prop(id, kind, value) };
                 }
                 InboundUpdate::SetCell {
@@ -1639,8 +1435,8 @@ impl Services for Qt5Backend {
                 let seq = self.alloc_child::<QKeySequence>();
                 let seq_str = QString::from_str(&key_str);
                 QKeySequence_initFromString(seq, &seq_str, 1); // PortableText
-                // The active window: the main window for the main view, the
-                // innermost dialog while a modal dialog is running.
+                                                               // The active window: the main window for the main view, the
+                                                               // innermost dialog while a modal dialog is running.
                 let parent = match self.window_stack.last() {
                     Some(entry) if entry.widget as *mut c_void != self.central => {
                         entry.widget as *mut c_void
@@ -1744,8 +1540,6 @@ unsafe fn native_hint(
         }
         crate::types::QueryKind::MinSizeHint => valid(min_hint()).map(|m| (m.w, m.h)),
     }
-
-
 }
 
 unsafe fn read_file_string(f: impl FnOnce(*mut QString)) -> Option<PathBuf> {
@@ -1758,7 +1552,6 @@ unsafe fn read_file_string(f: impl FnOnce(*mut QString)) -> Option<PathBuf> {
     } else {
         Some(PathBuf::from(s))
     }
-
 }
 
 impl Backend for Qt5Backend {
@@ -1801,7 +1594,9 @@ impl Backend for Qt5Backend {
                         self.fire_event(rid, Event::Tick);
                     }
                 }
-                if !self.main_window.is_null() && !QWidget_isVisibleTo(self.main_window as *const QWidget, std::ptr::null()) {
+                if !self.main_window.is_null()
+                    && !QWidget_isVisibleTo(self.main_window as *const QWidget, std::ptr::null())
+                {
                     break;
                 }
             }
@@ -1814,7 +1609,12 @@ impl Qt5Backend {
         self.texts.get(&id).cloned().unwrap_or_default()
     }
 
-    fn fallback_query(&self, kind: Option<WidgetKind>, text: &str, what: crate::types::QueryKind) -> (i32, i32) {
+    fn fallback_query(
+        &self,
+        kind: Option<WidgetKind>,
+        text: &str,
+        what: crate::types::QueryKind,
+    ) -> (i32, i32) {
         match what {
             crate::types::QueryKind::SizeHint => match kind {
                 Some(WidgetKind::Button) => (text.len() as i32 * 7 + 20, 28),

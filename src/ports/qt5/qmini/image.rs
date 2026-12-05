@@ -1,7 +1,7 @@
 use super::strings::*;
 use super::types::*;
 use std::ffi::c_void;
-use std::os::raw::c_int;
+use std::os::raw::{c_char, c_int};
 
 #[repr(C, align(8))]
 pub struct QImage {
@@ -34,6 +34,12 @@ extern "C" {
         cleanup: *const c_void,
         cleanup_info: *const c_void,
     );
+
+    // QImage::fromData(const uchar* data, int size, const char* format = nullptr)
+    // — static, returns QImage by value (sret). With a null format it sniffs
+    // the image format, so embedded PNG bytes can be decoded without a file.
+    #[link_name = "_ZN6QImage8fromDataEPKhiPKc"]
+    pub fn QImage_fromData(ret: *mut QImage, data: *const u8, size: c_int, format: *const c_char);
 
     #[link_name = "_ZN6QImageD1Ev"]
     pub fn QImage_destroy(this: *mut QImage);

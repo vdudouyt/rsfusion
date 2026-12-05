@@ -617,12 +617,50 @@ impl Qt5Backend {
         self.font_metrics as *const QFontMetrics
     }
 
-    /// An icon from a file path when the name looks like one, falling back to
-    /// the freedesktop theme. A relative file path is resolved against the
-    /// configured [`crate::icon`] root; an absolute path is used as-is. The
-    /// caller owns the result and destroys it after Qt has copied it into the
-    /// target widget.
+    /// Decode PNG bytes held in memory. Returns `None` if Qt produces a null
+    /// icon, so the caller can fall back to a file or theme. The QImage and
+    /// QPixmap are temporaries; QIcon copies the pixmap data it needs.
+    unsafe fn make_icon_from_png(&self, bytes: &[u8]) -> Option<QIcon> {
+        if bytes.is_empty() || bytes.len() > c_int::MAX as usize {
+            return None;
+        }
+        let mut image = MaybeUninit::<QImage>::uninit();
+        QImage_fromData(
+            image.as_mut_ptr(),
+            bytes.as_ptr(),
+            bytes.len() as c_int,
+            std::ptr::null(),
+        );
+        let mut image = image.assume_init();
+
+        let mut pixmap = MaybeUninit::<QPixmap>::uninit();
+        QPixmap_fromImage(pixmap.as_mut_ptr(), &image, 0);
+        let mut pixmap = pixmap.assume_init();
+
+        let mut icon = MaybeUninit::<QIcon>::uninit();
+        QIcon_init(icon.as_mut_ptr(), &pixmap);
+        let mut icon = icon.assume_init();
+
+        QPixmap_destroy(&mut pixmap);
+        QImage_destroy(&mut image);
+        if QIcon_isNull(&icon) {
+            QIcon_destroy(&mut icon);
+            None
+        } else {
+            Some(icon)
+        }
+    }
+
+    /// An icon from the in-memory provider, a file path, or the freedesktop
+    /// theme. A relative file path is resolved against the configured
+    /// [`crate::icon`] root; an absolute path is used as-is. The caller owns the
+    /// result and destroys it after Qt has copied it into the target widget.
     unsafe fn make_icon(&self, name: &str) -> QIcon {
+        if let Some(bytes) = crate::icon::icon_bytes(name) {
+            if let Some(icon) = self.make_icon_from_png(bytes) {
+                return icon;
+            }
+        }
         if name.contains('/') || name.ends_with(".png") {
             let resolved = crate::icon::resolve_path(name);
             let qs = QString::from_str(&resolved.to_string_lossy());

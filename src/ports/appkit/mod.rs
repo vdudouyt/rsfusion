@@ -18,6 +18,7 @@
 //! the geometry below is scaled. `backingScaleFactor` only matters to code
 //! that allocates its own pixel buffers — see [`crate::canvas`] consumers.
 
+mod chrome;
 mod dialogs;
 mod support;
 mod targets;
@@ -798,7 +799,9 @@ impl Services for AppKitBackend {
 
     fn install_shortcuts(&mut self, _root: EltId, _shortcuts: &[crate::shortcut::Shortcut]) {}
 
-    fn install_menu_bar(&mut self, _root: EltId, _entries: &[crate::menu::MenuBarEntry]) {}
+    fn install_menu_bar(&mut self, root: EltId, entries: &[crate::menu::MenuBarEntry]) {
+        chrome::menu_bar::install(self, root, entries);
+    }
 
     fn install_tool_bar(&mut self, _root: EltId, _config: &crate::toolbar::ToolBarConfig) {}
 

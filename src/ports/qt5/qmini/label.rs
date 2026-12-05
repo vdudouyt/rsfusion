@@ -28,6 +28,10 @@ extern "C" {
     #[link_name = "_ZN6QLabel7setTextERK7QString"]
     pub fn QLabel_setText(this: *mut QLabel, text: *const QString);
 
+    // QLabel::setAlignment(Qt::Alignment)
+    #[link_name = "_ZN6QLabel12setAlignmentE6QFlagsIN2Qt13AlignmentFlagEE"]
+    pub fn QLabel_setAlignment(this: *mut QLabel, alignment: c_int);
+
     // QLabel::setTextFormat(Qt::TextFormat)
     // Qt::TextFormat: PlainText=0, RichText=1, AutoText=2, MarkdownText=3
     #[link_name = "_ZN6QLabel13setTextFormatEN2Qt10TextFormatE"]

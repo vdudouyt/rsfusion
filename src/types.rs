@@ -140,6 +140,10 @@ pub enum PropKind {
     Selection,
     /// The stretch of its own text a text widget shows as selected.
     SelRange,
+    /// Label text alignment (`left`, `right`, `center`).
+    Align,
+    /// Whether a progress bar draws its percentage inside itself.
+    TextVisible,
     Tag,
     Canvas,
 }

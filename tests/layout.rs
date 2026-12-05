@@ -57,6 +57,22 @@ impl Fixture {
 }
 
 #[test]
+fn a_fixed_size_leaf_centres_in_its_track() {
+    // A 30x24 toolbar button inside a 100x40 row keeps its size and is centred,
+    // the way a Qt layout aligns a fixed-size item. It does not stretch to the
+    // row just because the row is taller.
+    let mut f = Fixture::new();
+    let root = f.container(None, "HStack");
+    let button = f.leaf(root, WidgetKind::Button, "x");
+    f.tree.set_fixed_size(button, Some(30), Some(24));
+
+    let r = f.layout(root, 100, 40);
+
+    assert_eq!((r[&button].x, r[&button].y), (35, 8));
+    assert_eq!((r[&button].width, r[&button].height), (30, 24));
+}
+
+#[test]
 fn only_the_row_that_expands_grows() {
     // The shape rstorrent's main window has: a toolbar, a central area, a status
     // bar. Neither bar holds anything that expands vertically, so all 194px of

@@ -444,6 +444,18 @@ impl<S: 'static> Declarative<S> {
         self
     }
 
+    /// The native menu bar entries read from `<MenuBar>` at macro expansion.
+    pub fn menu_bar(mut self, entries: Vec<MenuBarEntry>) -> Self {
+        self.menu_bar = entries;
+        self
+    }
+
+    /// Route `Event::MenuAction` to a controller method.
+    pub fn on_menu_action(mut self, handler: fn(&mut S, &str)) -> Self {
+        self.menu_action = Some(Box::new(handler));
+        self
+    }
+
     /// `<mpsc name="my_mpsc" onmessage="#handle_message"/>`.
     ///
     /// `get` names the controller field holding the [`Receiver`], and `handler`
@@ -1250,6 +1262,14 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
         self.text_attr(PropKind::Icon, value)
     }
 
+    pub fn leadingicon(self, value: impl Into<TextSource<S>>) -> Self {
+        self.text_attr(PropKind::LeadingIcon, value)
+    }
+
+    pub fn align(self, value: impl Into<TextSource<S>>) -> Self {
+        self.text_attr(PropKind::Align, value)
+    }
+
     pub fn default(self, value: bool) -> Self {
         self.attr(PropKind::Default, value)
     }
@@ -1416,14 +1436,14 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
     /// The tag a container uses to choose its layout. Unlike `id`, this is also
     /// recorded as a backend message: the port uses it to identify the layout
     /// shape.
-    fn container_tag(mut self, tag: &str) -> Self {
+    fn container_tag(self, tag: &str) -> Self {
         self.ui.tree.set_tag(self.id, tag.to_string());
         self
     }
 
     /// Place this widget in a table cell. The table viewport owns the widget's
     /// geometry from then on, and our layout skips it.
-    pub fn cell(mut self, row: usize, column: usize) -> Self {
+    pub fn cell(self, row: usize, column: usize) -> Self {
         if let Some(table) = self.ui.tree.parent(self.id) {
             if self.ui.tree.node(table).kind != WidgetKind::Table {
                 panic!("cell() is only valid on a child of <Table>");
@@ -1434,7 +1454,7 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
     }
 
     /// `rowmenu="…"`: a menu shown when a table row is right-clicked.
-    pub fn rowmenu(mut self, menu: impl Into<String>) -> Self {
+    pub fn rowmenu(self, menu: impl Into<String>) -> Self {
         self.ui.tree.set_rowmenu(self.id, menu.into());
         self
     }

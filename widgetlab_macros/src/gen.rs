@@ -421,10 +421,7 @@ impl Ctx {
             }
             "leadingicon" => {
                 let text = self.text_source(value)?;
-                Ok(quote!(#expr.attr(
-                    widgetlab::types::PropKind::LeadingIcon,
-                    #text
-                )))
+                Ok(quote!(#expr.leadingicon(#text)))
             }
             "flat" => {
                 if exact_expr(value).is_some() {
@@ -451,6 +448,64 @@ impl Ctx {
                 } else {
                     let value = bool_value(value)?;
                     Ok(quote!(#expr.attr(widgetlab::types::PropKind::Down, #value)))
+                }
+            }
+            "header" => {
+                if exact_expr(value).is_some() {
+                    let value = self.prop_source(value)?;
+                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::Header, #value)))
+                } else {
+                    let value = bool_value(value)?;
+                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::Header, #value)))
+                }
+            }
+            "noselection" => {
+                if exact_expr(value).is_some() {
+                    let value = self.prop_source(value)?;
+                    Ok(quote!(#expr.attr(
+                        widgetlab::types::PropKind::NoSelection,
+                        #value
+                    )))
+                } else {
+                    let value = bool_value(value)?;
+                    Ok(quote!(#expr.attr(
+                        widgetlab::types::PropKind::NoSelection,
+                        #value
+                    )))
+                }
+            }
+            "align" => {
+                let text = self.text_source(value)?;
+                Ok(quote!(#expr.align(#text)))
+            }
+            "textvisible" => {
+                if exact_expr(value).is_some() {
+                    let value = self.prop_source(value)?;
+                    Ok(quote!(#expr.attr(
+                        widgetlab::types::PropKind::TextVisible,
+                        #value
+                    )))
+                } else {
+                    let value = bool_value(value)?;
+                    Ok(quote!(#expr.attr(
+                        widgetlab::types::PropKind::TextVisible,
+                        #value
+                    )))
+                }
+            }
+            "rowheight" => {
+                if exact_expr(value).is_some() {
+                    let value = self.prop_source(value)?;
+                    Ok(quote!(#expr.attr(
+                        widgetlab::types::PropKind::RowHeight,
+                        #value
+                    )))
+                } else {
+                    let value = int_i64(value)?;
+                    Ok(quote!(#expr.attr(
+                        widgetlab::types::PropKind::RowHeight,
+                        #value
+                    )))
                 }
             }
             "password" => {

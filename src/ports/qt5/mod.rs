@@ -79,7 +79,7 @@ fn to_qrect(r: Rect) -> QRect {
 /// One table column as the template declared it. `width == 0` means the column
 /// has no fixed width; `align` is a Qt alignment flag (always including the
 /// vertical centre bit).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ColumnSpec {
     weight: i32,
     width: i32,
@@ -125,6 +125,10 @@ pub struct Qt5Backend {
     /// be recomputed against a width that changes long after the columns were
     /// declared — on a resize, and on a refill that summons a vertical scrollbar.
     column_specs: HashMap<EltId, Vec<ColumnSpec>>,
+    /// The (viewport width, specs) each table was last fitted to. A height-only
+    /// resize must not re-apply section widths: `setColumnWidth` can move the
+    /// horizontal scroll thumb, and opening a detail pane changes only height.
+    table_refits: HashMap<EltId, (i32, Vec<ColumnSpec>)>,
     /// Native progress-bar cell widgets, keyed by (table, row, column). Kept so
     /// a repeated `Rows` update mutates the bar in place rather than replacing
     /// it, which flickers and drops the hover state.
@@ -182,6 +186,7 @@ impl Qt5Backend {
             selections: HashMap::new(),
             sel_ranges: HashMap::new(),
             column_specs: HashMap::new(),
+            table_refits: HashMap::new(),
             progress_cells: HashMap::new(),
             leading_icons: HashSet::new(),
             table_viewports: Vec::new(),
@@ -283,7 +288,24 @@ impl Qt5Backend {
         else {
             return;
         };
-        apply_column_widths(widget as *mut QTableWidget, specs);
+        let table = widget as *mut QTableWidget;
+        let viewport = QAbstractScrollArea_viewport(table as *const c_void);
+        if viewport.is_null() {
+            return;
+        }
+        let rect = QWidget_contentsRect(viewport);
+        let usable = rect.x2 - rect.x1 + 1;
+        if usable <= 0 {
+            return;
+        }
+        if let Some((last_width, last_specs)) = self.table_refits.get(&id) {
+            if *last_width == usable && last_specs == specs {
+                return;
+            }
+        }
+        apply_column_widths(table, specs);
+        self.table_refits
+            .insert(id, (usable, specs.clone()));
     }
 
     /// Drop every native progress bar belonging to `table`, handing the cells
@@ -778,6 +800,22 @@ impl Qt5Backend {
                     QProgressBar_setValue(
                         widget as *mut QProgressBar,
                         v.clamp(lo as i64, hi as i64) as c_int,
+                    );
+                }
+            }
+            (PropKind::TextVisible, PropValue::Bool(visible)) => {
+                if widget_kind == WidgetKind::ProgressBar {
+                    QProgressBar_setTextVisible(widget as *mut QProgressBar, visible);
+                }
+            }
+            (PropKind::Align, PropValue::Text(align)) => {
+                if matches!(
+                    widget_kind,
+                    WidgetKind::Text | WidgetKind::Image | WidgetKind::Hyperlink
+                ) {
+                    QLabel_setAlignment(
+                        widget as *mut QLabel,
+                        parse_alignment(Some(&align)),
                     );
                 }
             }
@@ -1588,6 +1626,7 @@ impl Services for Qt5Backend {
                     self.selections.remove(&id);
                     self.sel_ranges.remove(&id);
                     self.column_specs.remove(&id);
+                    self.table_refits.remove(&id);
                     self.progress_cells.retain(|(owner, _, _), _| *owner != id);
                     self.leading_icons.remove(&id);
                     self.table_viewports.retain(|&(_, e)| e != id);
@@ -2168,8 +2207,42 @@ impl Qt5Backend {
             crate::types::QueryKind::MinSizeHint => match kind {
                 Some(WidgetKind::Table) => (80, 60),
                 Some(WidgetKind::Spacer) => (0, 0),
+                Some(WidgetKind::HLine) => (0, 2),
+                Some(WidgetKind::VLine) => (2, 0),
                 _ => (40, 20),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cell_prefix_is_split_into_its_parts() {
+        let markup = parse_cell_markup(
+            "\u{1}icon=/tmp/x.png;fg=#2da44e;bg=#f7f7f7;bold=1;align=right;progress=123\u{2}hello",
+        );
+        assert_eq!(markup.icon.as_deref(), Some("/tmp/x.png"));
+        assert_eq!(markup.fg, Some(crate::types::Color::Custom(0x2d, 0xa4, 0x4e)));
+        assert_eq!(markup.bg, Some(crate::types::Color::Custom(0xf7, 0xf7, 0xf7)));
+        assert!(markup.bold);
+        assert_eq!(markup.align, Some(ALIGN_RIGHT | ALIGN_VCENTER));
+        assert_eq!(markup.progress, Some(123));
+        assert_eq!(markup.text, "hello");
+    }
+
+    #[test]
+    fn a_plain_cell_is_all_text() {
+        let markup = parse_cell_markup("plain");
+        assert_eq!(markup.text, "plain");
+        assert!(markup.progress.is_none() && markup.icon.is_none());
+    }
+
+    #[test]
+    fn a_progress_value_is_clamped() {
+        let markup = parse_cell_markup("\u{1}progress=9999\u{2}");
+        assert_eq!(markup.progress, Some(1000));
     }
 }

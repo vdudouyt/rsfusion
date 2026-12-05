@@ -88,6 +88,8 @@ pub struct GroupBox {
 #[widget(kind = Text)]
 pub struct Text {
     #[prop(text, message = Text)] pub text: Scalar<String>,
+    /// `left`, `right` or `center`.
+    #[prop(message = Align)] pub align: Scalar<String>,
 }
 
 #[derive(Default, Widget)]
@@ -205,6 +207,7 @@ pub struct SpinBox {
 #[widget(kind = ProgressBar)]
 pub struct ProgressBar {
     #[prop(message = Progress)] pub progress: Scalar<i64>,
+    #[prop(message = TextVisible)] pub textvisible: Scalar<bool>,
 }
 
 #[derive(Default, Widget)]

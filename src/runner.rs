@@ -378,6 +378,24 @@ fn run_update_pass(view: &mut dyn ViewTrait, tree: &mut WidgetTree) {
     };
     for (id, visible) in cond_updates {
         tree.set_prop(id, PropKind::Visible, PropValue::Bool(visible));
+        if !visible {
+            // Natives are parented to the window, not to the logical container,
+            // so hiding a panel would leave its children on screen at their old
+            // geometry. Collapse the subtree too; the next layout restores the
+            // visible descendants when the panel comes back.
+            for descendant in tree.descendants(id) {
+                tree.set_prop(
+                    descendant,
+                    PropKind::Geometry,
+                    PropValue::Rect(crate::types::Rect {
+                        x: 0,
+                        y: 0,
+                        width: 0,
+                        height: 0,
+                    }),
+                );
+            }
+        }
     }
 
     // Re-evaluate `{{ … }}` bindings
@@ -443,7 +461,11 @@ pub(crate) fn layout_area(
         None => (nat_w, nat_h),
     };
     if let Some((w, h)) = backend.content_size() {
-        return (w.max(min_w), h.max(min_h));
+        // The size the window really has wins. In particular a QMainWindow's
+        // central widget is its client area *minus the menu bar*, which the
+        // declared `minheight=` counts as part of the window; taking the max
+        // here would lay content out 20px beyond the bottom of the window.
+        return (w, h);
     }
     match view.window_config() {
         Some(cfg) => (cfg.width.max(min_w), cfg.height.max(min_h)),

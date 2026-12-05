@@ -51,7 +51,7 @@ mod window;
 
 use super::AppKitBackend;
 use crate::tree::{EltId, WidgetKind};
-use crate::types::{PropKind, PropValue, QueryKind};
+use crate::types::{PropKind, PropValue, QueryKind, Rect};
 use objc2::rc::Retained;
 use objc2_app_kit::NSView;
 
@@ -139,6 +139,29 @@ pub(super) fn set_table_cell(
 
 pub(super) fn forget_table_widget(backend: &mut AppKitBackend, id: EltId) {
     table::forget(backend, id);
+}
+
+/// Move a child whose logical parent is a splitter into that split view, and
+/// drop its bookkeeping again on destroy. The splitter module owns the side
+/// tables and the frame/divider coordination.
+pub(super) fn adopt_splitter_child(backend: &mut AppKitBackend, splitter: EltId, child: EltId) {
+    splitter::adopt(backend, splitter, child);
+}
+
+pub(super) fn forget_splitter_widget(id: EltId) {
+    splitter::forget(id);
+}
+
+/// Re-flip split view frames when the content height changed without the
+/// splitter's own layout rectangle changing.
+pub(super) fn refresh_splitter_frames(backend: &AppKitBackend) {
+    splitter::refresh_frames(backend);
+}
+
+/// Consume a pane's window-absolute `Geometry` into its splitter's divider
+/// positions. Returns true when `id` is an adopted pane.
+pub(super) fn layout_splitter_pane(backend: &AppKitBackend, id: EltId, rect: Rect) -> bool {
+    splitter::layout_pane(backend, id, rect)
 }
 
 pub(super) fn apply(

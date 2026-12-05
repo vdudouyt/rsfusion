@@ -3,9 +3,12 @@
 //! The shape is the same as the Qt5 port: every widget is a native `NSView`
 //! and all of them are siblings under the window's content view (a flat
 //! hierarchy — the layout pass hands out window-absolute rectangles), so the
-//! port only has to move native views around. AppKit's coordinate space is
-//! bottom-left, so [`support::ns_rect`] flips `y` against the content view's
-//! height on the way in; nothing above this module knows about that.
+//! port only has to move native views around. The one exception is
+//! `<Splitter>`: an `NSSplitView` must own its panes, so its direct children
+//! are reparented into it and their layout rectangles become divider
+//! positions instead of frames (see `widgets::splitter`). AppKit's coordinate
+//! space is bottom-left, so [`support::ns_rect`] flips `y` against the content
+//! view's height on the way in; nothing above this module knows about that.
 //!
 //! Threading: AppKit is main-thread-only. [`Services::wake`] hops to the main
 //! queue with `dispatch_async_f`, and native callbacks (target/action, text
@@ -273,20 +276,29 @@ impl AppKitBackend {
         self.retain_target(id, delegate);
     }
 
-    fn create_widget(&mut self, id: EltId, _parent: Option<EltId>, kind: WidgetKind) {
+    fn create_widget(&mut self, id: EltId, parent: Option<EltId>, kind: WidgetKind) {
         if kind == WidgetKind::Window {
             widgets::create_window(self, id);
             return;
         }
-        let Some(parent) = self.native_parent() else {
+        let Some(native_parent) = self.native_parent() else {
             return;
         };
-        let view = widgets::create(self, id, &parent, kind);
+        let view = widgets::create(self, id, &native_parent, kind);
         self.widgets.insert(id, view);
         self.kinds.insert(id, kind);
+
+        // An `NSSplitView` has to own its panes; the flat hierarchy cannot
+        // provide that. Reparent every direct logical child of a splitter.
+        if let Some(parent) = parent {
+            if self.kinds.get(&parent) == Some(&WidgetKind::Splitter) {
+                widgets::adopt_splitter_child(self, parent, id);
+            }
+        }
     }
 
     fn destroy_widget(&mut self, id: EltId) {
+        widgets::forget_splitter_widget(id);
         let was_window = self.kinds.get(&id) == Some(&WidgetKind::Window);
         if was_window {
             if let Some(entry) = self.windows.remove(&id) {
@@ -314,6 +326,20 @@ impl AppKitBackend {
         let Some(view) = self.widgets.get(&id).cloned() else {
             return;
         };
+
+        if let (PropKind::Geometry, PropValue::Rect(_)) = (&prop, &value) {
+            widgets::refresh_splitter_frames(self);
+        }
+
+        // A split view's panes are sized by `NSSplitView`, not by the layout:
+        // their rectangles are window-absolute while their frames live in the
+        // split view's coordinates. Turn the first complete set into divider
+        // positions and consume the rest.
+        if let (PropKind::Geometry, PropValue::Rect(rect)) = (&prop, &value) {
+            if widgets::layout_splitter_pane(self, id, *rect) {
+                return;
+            }
+        }
 
         // Each widget module consumes the props whose meaning is specific to
         // it; the shared match below covers the vocabulary every view shares.

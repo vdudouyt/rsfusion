@@ -32,7 +32,7 @@ use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSBorderType, NSControlTextEditingDelegate, NSEvent,
     NSLineBreakMode, NSScrollView, NSTableColumn, NSTableColumnResizingOptions, NSTableHeaderView,
     NSTableView, NSTableViewColumnAutoresizingStyle, NSTableViewDataSource, NSTableViewDelegate,
-    NSTableViewGridLineStyle, NSTextAlignment, NSTextField, NSView,
+    NSTableViewGridLineStyle, NSTextAlignment, NSTextField, NSView, NSWindowOrderingMode,
 };
 use objc2_foundation::{
     NSMutableIndexSet, NSNotification, NSObjectProtocol, NSPoint, NSRect, NSSize,
@@ -62,6 +62,8 @@ struct TableState {
     show_grid: bool,
     header: bool,
     no_selection: bool,
+    /// Native widgets placed in cells, keyed by `(row, column)`.
+    cells: HashMap<(usize, usize), EltId>,
 }
 
 impl Default for TableState {
@@ -78,6 +80,7 @@ impl Default for TableState {
             show_grid: true,
             header: true,
             no_selection: false,
+            cells: HashMap::new(),
         }
     }
 }
@@ -143,7 +146,7 @@ define_class!(
                 let row = usize::try_from(row).ok()?;
                 let column = column_index(table_column)?;
                 let id = self.ivars().id;
-                let (text, align, wrap) = with_state(id, |state| {
+                let (mut text, align, wrap, has_widget) = with_state(id, |state| {
                     let text = state
                         .rows
                         .get(row)
@@ -154,8 +157,18 @@ define_class!(
                         .columns
                         .get(column)
                         .map_or(NSTextAlignment::Left, |spec| spec.align);
-                    (text, align, state.word_wrap)
+                    (
+                        text,
+                        align,
+                        state.word_wrap,
+                        state.cells.contains_key(&(row, column)),
+                    )
                 });
+                // A native cell widget draws the cell; the label underneath must
+                // not show its text around the widget's edges.
+                if has_widget {
+                    text.clear();
+                }
                 let mtm = MainThreadMarker::new().expect("table delegate runs on the main thread");
                 let label = NSTextField::labelWithString(&support::ns_string(&text), mtm);
                 label.setAlignment(align);
@@ -278,8 +291,14 @@ define_class!(
         #[unsafe(method(setFrame:))]
         fn set_frame(&self, frame: NSRect) {
             let _: () = unsafe { msg_send![super(self), setFrame: frame] };
+            let backend = self.ivars().backend.get();
+            if backend == 0 {
+                return;
+            }
+            let backend = unsafe { &mut *(backend as *mut AppKitBackend) };
             let scroll: &NSScrollView = self;
             refit_columns(self.ivars().id, scroll);
+            layout_cells(backend, self.ivars().id, scroll, false);
         }
     }
 
@@ -427,10 +446,15 @@ pub(super) fn apply(
             backend.suppress_echo = was_suppressed;
 
             refit_columns(id, scroll);
+            layout_cells(backend, id, scroll, true);
             true
         }
         (PropKind::Rows, PropValue::Rows(rows)) => {
-            with_state(id, |state| state.rows = rows.clone());
+            let resized = with_state(id, |state| {
+                let resized = state.rows.len() != rows.len();
+                state.rows = rows.clone();
+                resized
+            });
             let was_suppressed = backend.suppress_echo;
             backend.suppress_echo = true;
             table.reloadData();
@@ -440,6 +464,7 @@ pub(super) fn apply(
             backend.suppress_echo = was_suppressed;
 
             refit_columns(id, scroll);
+            layout_cells(backend, id, scroll, resized);
             true
         }
         (PropKind::Selection, PropValue::Selection(rows)) => {
@@ -489,12 +514,14 @@ pub(super) fn apply(
             let selection = with_state(id, |state| state.selection.clone());
             select_rows(table, id, &selection);
             backend.suppress_echo = was_suppressed;
+            layout_cells(backend, id, scroll, true);
             true
         }
         (PropKind::RowHeight, PropValue::Int(height)) => {
             let height = (*height).clamp(0, i32::MAX as i64) as f64;
             with_state(id, |state| state.row_height = height);
             table.setRowHeight(height);
+            layout_cells(backend, id, scroll, false);
             true
         }
         (PropKind::NoSelection, PropValue::Bool(no_selection)) => {
@@ -633,4 +660,112 @@ fn select_rows(table: &NSTableView, id: EltId, rows: &[usize]) {
         }
     }
     table.selectRowIndexes_byExtendingSelection(&indexes, false);
+}
+
+/// Position the native widgets that belong to cells. `restack` moves them to
+/// the top of the table's subviews after a reload has (re)created row views
+/// that could otherwise cover them.
+fn layout_cells(backend: &AppKitBackend, id: EltId, scroll: &NSScrollView, restack: bool) {
+    let Some(document) = scroll.documentView() else {
+        return;
+    };
+    let Some(table) = document.downcast_ref::<NSTableView>() else {
+        return;
+    };
+    let cells: Vec<(usize, usize, EltId)> = with_state(id, |state| {
+        state
+            .cells
+            .iter()
+            .map(|(&(row, column), &child)| (row, column, child))
+            .collect()
+    });
+    let (row_count, column_count) = with_state(id, |state| (state.rows.len(), state.columns.len()));
+
+    for (row, column, child) in cells {
+        let Some(child_view) = backend.widgets.get(&child) else {
+            continue;
+        };
+        if row >= row_count || column >= column_count {
+            child_view.setHidden(true);
+            continue;
+        }
+        let cell = table.frameOfCellAtColumn_row(column as isize, row as isize);
+        let frame = NSRect::new(
+            NSPoint::new(cell.origin.x + 2.0, cell.origin.y + 2.0),
+            NSSize::new(
+                (cell.size.width - 4.0).max(1.0),
+                (cell.size.height - 4.0).max(1.0),
+            ),
+        );
+        if !is_direct_subview(child_view, table) {
+            child_view.removeFromSuperview();
+        }
+        if restack || !is_direct_subview(child_view, table) {
+            table.addSubview_positioned_relativeTo(child_view, NSWindowOrderingMode::Above, None);
+        }
+        child_view.setFrame(frame);
+        child_view.setHidden(false);
+    }
+}
+
+fn is_direct_subview(view: &NSView, parent: &NSTableView) -> bool {
+    match unsafe { view.superview() } {
+        Some(superview) => {
+            Retained::as_ptr(&superview) as usize == parent as *const NSTableView as usize
+        }
+        None => false,
+    }
+}
+
+/// Called by the backend for `SetCell`: remember the child and (re)position it.
+pub(super) fn set_cell(
+    backend: &mut AppKitBackend,
+    table: EltId,
+    child: EltId,
+    row: usize,
+    column: usize,
+) {
+    let replaced = TABLES.with(|tables| {
+        let mut tables = tables.borrow_mut();
+        let state = tables.entry(table).or_default();
+        state.cells.insert((row, column), child)
+    });
+    if let Some(old) = replaced {
+        if old != child {
+            if let Some(view) = backend.widgets.get(&old) {
+                view.removeFromSuperview();
+            }
+        }
+    }
+    let Some(view) = backend.widgets.get(&table) else {
+        return;
+    };
+    let Some(scroll) = view.downcast_ref::<NSScrollView>() else {
+        return;
+    };
+    layout_cells(backend, table, scroll, true);
+}
+
+/// Called by the backend before a node is destroyed. A table drops its cell
+/// mappings and detaches its children; a child in a cell leaves its table.
+pub(super) fn forget(backend: &mut AppKitBackend, id: EltId) {
+    let children = TABLES.with(|tables| {
+        let mut tables = tables.borrow_mut();
+        tables
+            .remove(&id)
+            .map(|state| state.cells.into_values().collect::<Vec<EltId>>())
+    });
+    if let Some(children) = children {
+        for child in children {
+            if let Some(view) = backend.widgets.get(&child) {
+                view.removeFromSuperview();
+            }
+        }
+        return;
+    }
+    TABLES.with(|tables| {
+        for state in tables.borrow_mut().values_mut() {
+            state.cells.retain(|_, child| *child != id);
+        }
+    });
 }

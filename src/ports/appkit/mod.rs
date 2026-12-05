@@ -487,15 +487,22 @@ impl Services for AppKitBackend {
                     }
                     self.create_widget(id, parent, kind);
                 }
-                InboundUpdate::Destroy { id } => self.destroy_widget(id),
+                InboundUpdate::Destroy { id } => {
+                    // Cell widgets belong to their table's side tables, which
+                    // have to let go before the native views do.
+                    widgets::forget_table_widget(self, id);
+                    self.destroy_widget(id);
+                }
                 InboundUpdate::SetProp {
                     id,
                     prop: (kind, value),
                 } => self.apply_prop(id, kind, value),
-                InboundUpdate::SetCell { .. } => {
-                    // Native widgets embedded in table cells arrive with the
-                    // table implementation; the view-less backend ignores them.
-                }
+                InboundUpdate::SetCell {
+                    table,
+                    child,
+                    row,
+                    column,
+                } => widgets::set_table_cell(self, table, child, row, column),
             }
         }
     }

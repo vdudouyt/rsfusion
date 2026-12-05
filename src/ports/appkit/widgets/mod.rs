@@ -125,6 +125,22 @@ pub(super) fn query(
     }
 }
 
+/// Place a native child widget into a table cell, or drop a destroyed node's
+/// cell bookkeeping. The table's side tables live in its own module.
+pub(super) fn set_table_cell(
+    backend: &mut AppKitBackend,
+    table: EltId,
+    child: EltId,
+    row: usize,
+    column: usize,
+) {
+    table::set_cell(backend, table, child, row, column);
+}
+
+pub(super) fn forget_table_widget(backend: &mut AppKitBackend, id: EltId) {
+    table::forget(backend, id);
+}
+
 pub(super) fn apply(
     backend: &mut AppKitBackend,
     id: EltId,

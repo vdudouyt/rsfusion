@@ -1,4 +1,6 @@
+use super::image::*;
 use super::object::*;
+use super::shortcut::*;
 use super::slots::*;
 use super::strings::*;
 use super::types::*;
@@ -68,6 +70,26 @@ extern "C" {
         point: *const QPoint,
         default_action: *mut QAction,
     ) -> *mut QAction;
+
+    /// QAction(QObject* parent)
+    #[link_name = "_ZN7QActionC1EP7QObject"]
+    pub fn QAction_init(this: *mut QAction, parent: *mut c_void);
+
+    /// QAction::setIcon(const QIcon&)
+    #[link_name = "_ZN7QAction7setIconERK5QIcon"]
+    pub fn QAction_setIcon(this: *mut QAction, icon: *const QIcon);
+
+    /// QAction::setShortcut(const QKeySequence&)
+    #[link_name = "_ZN7QAction11setShortcutERK12QKeySequence"]
+    pub fn QAction_setShortcut(this: *mut QAction, shortcut: *const QKeySequence);
+
+    /// QAction::setCheckable(bool)
+    #[link_name = "_ZN7QAction12setCheckableEb"]
+    pub fn QAction_setCheckable(this: *mut QAction, checkable: bool);
+
+    /// QAction::setChecked(bool)
+    #[link_name = "_ZN7QAction10setCheckedEb"]
+    pub fn QAction_setChecked(this: *mut QAction, checked: bool);
 
     /// QAction::triggered(bool) signal address — used by Connect helpers.
     #[link_name = "_ZN7QAction9triggeredEb"]

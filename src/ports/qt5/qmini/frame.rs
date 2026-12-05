@@ -10,6 +10,8 @@ pub struct QFrame {
 
 /// `QFrame::Shape::HLine` — a horizontal divider line.
 pub const QFRAME_SHAPE_HLINE: c_int = 0x0004;
+/// `QFrame::Shape::VLine` — a vertical divider line.
+pub const QFRAME_SHAPE_VLINE: c_int = 0x0005;
 /// `QFrame::Shadow::Sunken` — the classic sunken groove.
 pub const QFRAME_SHADOW_SUNKEN: c_int = 0x0030;
 extern "C" {

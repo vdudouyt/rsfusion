@@ -108,6 +108,10 @@ pub struct Image {
 pub struct HLine {}
 
 #[derive(Default, Widget)]
+#[widget(kind = VLine)]
+pub struct VLine {}
+
+#[derive(Default, Widget)]
 #[widget(kind = Spacer)]
 pub struct Spacer {}
 
@@ -118,6 +122,12 @@ pub struct Spacer {}
 pub struct Button {
     #[prop(text, message = Text)] pub label: Scalar<String>,
     #[prop(message = Icon)] pub icon: Scalar<String>,
+    /// Icon-only buttons look frameless until hovered.
+    #[prop(message = Flat)] pub flat: Scalar<bool>,
+    /// Square pixel size the icon is drawn at.
+    #[prop(message = IconSize)] pub iconsize: Scalar<i32>,
+    /// Show the button pressed, as a detail tab that is currently open does.
+    #[prop(message = Down)] pub down: Scalar<bool>,
     /// The dialog's accept button — the one Enter activates.
     #[prop(message = Default)] pub default: Scalar<bool>,
     #[callback] pub onclick: Callback,
@@ -150,6 +160,8 @@ pub struct RadioButton {
 pub struct TextField {
     #[model(message = Text)] pub value: Scalar<String>,
     #[prop(message = Placeholder)] pub placeholder: Scalar<String>,
+    /// A search/filter magnifier shown at the field's leading edge.
+    #[prop(message = LeadingIcon)] pub leadingicon: Scalar<String>,
     #[prop(message = Password)] pub password: Scalar<bool>,
     #[prop(message = SelRange)] pub selrange: Scalar<SelRange>,
     #[prop(message = FgColor)] pub fgcolor: Scalar<Color>,

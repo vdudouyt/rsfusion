@@ -368,9 +368,31 @@ fn layout_node(
     for (i, &child_id) in children.iter().enumerate() {
         let (row, col, colspan) = cells[i];
         let span_end = (col + colspan).min(n_cols);
-        let cw: i32 = col_widths[col..span_end].iter().sum::<i32>()
+        let mut cw: i32 = col_widths[col..span_end].iter().sum::<i32>()
             + spacing * (colspan as i32 - 1).max(0);
-        let ch = row_heights[row];
-        layout_node(tree, child_id, col_x[col], row_y[row], cw, ch, 0, backend, out);
+        let mut ch = row_heights[row];
+        let mut cx = col_x[col];
+        let mut cy = row_y[row];
+
+        // A fixed size is a *request*, not the cell: a 30x30 toolbar button or a
+        // 24px separator inside a 40px row keeps its size and centres in the track
+        // the layout gave it, the way a QLayout aligns a fixed-size item. Without
+        // this the whole row's height would be forced on every leaf in it.
+        let node = tree.node(child_id);
+        let pinned_hor = !(node.hor_policy_explicit && node.hor_policy == Policy::Expanding);
+        let pinned_vert = !(node.vert_policy_explicit && node.vert_policy == Policy::Expanding);
+        if let Some(fw) = node.fixed_width {
+            if pinned_hor && fw < cw {
+                cx += (cw - fw) / 2;
+                cw = fw;
+            }
+        }
+        if let Some(fh) = node.fixed_height {
+            if pinned_vert && fh < ch {
+                cy += (ch - fh) / 2;
+                ch = fh;
+            }
+        }
+        layout_node(tree, child_id, cx, cy, cw, ch, 0, backend, out);
     }
 }

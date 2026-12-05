@@ -942,6 +942,10 @@ impl<'a, S: 'static> Ui<'a, S> {
         self.element(WidgetKind::HLine)
     }
 
+    pub fn vline(&mut self) -> Element<'_, 'a, S> {
+        self.element(WidgetKind::VLine)
+    }
+
     pub fn spacer(&mut self) -> Element<'_, 'a, S> {
         self.element(WidgetKind::Spacer)
     }

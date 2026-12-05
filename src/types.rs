@@ -116,6 +116,14 @@ pub enum PropKind {
     /// The selected tab index of a `TabBar` or `TabBox` page host.
     SelectedIndex,
     Icon,
+    /// Draw the button without a frame — icon-only toolbar buttons.
+    Flat,
+    /// Square icon edge length in pixels.
+    IconSize,
+    /// Force the button into its pressed/checked-down look.
+    Down,
+    /// An icon shown inside a text field, at its leading edge.
+    LeadingIcon,
     Password,
     /// Accept button of a dialog — the one Enter activates.
     Default,

@@ -25,6 +25,7 @@ mod table;
 mod text;
 mod text_area;
 mod text_field;
+mod v_line;
 mod window;
 
 use super::qmini::QWidget;
@@ -71,6 +72,7 @@ pub(super) unsafe fn create(
         WidgetKind::SpinBox => spin_box::create(backend, self_ptr, id, native_parent),
         WidgetKind::DatePicker => date_picker::create(backend, native_parent),
         WidgetKind::HLine => h_line::create(backend, native_parent),
+        WidgetKind::VLine => v_line::create(backend, native_parent),
         WidgetKind::Spacer => spacer::create(backend, native_parent),
         WidgetKind::GroupBox => group_box::create(backend, native_parent),
         WidgetKind::SelfDrawn => self_drawn::create(backend, id, native_parent),

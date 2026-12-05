@@ -66,6 +66,18 @@ extern "C" {
     #[link_name = "_ZN11QPushButton10setDefaultEb"]
     pub fn QPushButton_setDefault(this: *mut QPushButton, on: bool);
 
+    /// QPushButton::setFlat(bool) — frameless until hovered.
+    #[link_name = "_ZN11QPushButton7setFlatEb"]
+    pub fn QPushButton_setFlat(this: *mut QPushButton, flat: bool);
+
+    /// QAbstractButton::setDown(bool) — show the pressed state without a click.
+    #[link_name = "_ZN15QAbstractButton7setDownEb"]
+    pub fn QAbstractButton_setDown(this: *mut c_void, down: bool);
+
+    /// QAbstractButton::setIconSize(const QSize&).
+    #[link_name = "_ZN15QAbstractButton11setIconSizeERK5QSize"]
+    pub fn QAbstractButton_setIconSize(this: *mut c_void, size: *const QSize);
+
     // QAbstractButton::click() — programmatically click a button: performs the
     // press+release and emits clicked(), which is what a Button's onclick is
     // connected to. Used to fire a dialog's default button on Enter.

@@ -397,6 +397,40 @@ impl Ctx {
                 let text = self.text_source(value)?;
                 Ok(quote!(#expr.icon(#text)))
             }
+            "leadingicon" => {
+                let text = self.text_source(value)?;
+                Ok(quote!(#expr.attr(
+                    widgetlab::types::PropKind::LeadingIcon,
+                    #text
+                )))
+            }
+            "flat" => {
+                if exact_expr(value).is_some() {
+                    let value = self.prop_source(value)?;
+                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::Flat, #value)))
+                } else {
+                    let value = bool_value(value)?;
+                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::Flat, #value)))
+                }
+            }
+            "iconsize" => {
+                if exact_expr(value).is_some() {
+                    let value = self.prop_source(value)?;
+                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::IconSize, #value)))
+                } else {
+                    let value = int_i32(value)?;
+                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::IconSize, #value)))
+                }
+            }
+            "down" => {
+                if exact_expr(value).is_some() {
+                    let value = self.prop_source(value)?;
+                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::Down, #value)))
+                } else {
+                    let value = bool_value(value)?;
+                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::Down, #value)))
+                }
+            }
             "password" => {
                 if exact_expr(value).is_some() {
                     let value = self.prop_source(value)?;
@@ -548,6 +582,7 @@ fn ctor(tag: &str) -> Result<TokenStream, String> {
         "Hyperlink" => quote!(ui.hyperlink()),
         "Image" => quote!(ui.image()),
         "HLine" => quote!(ui.hline()),
+        "VLine" => quote!(ui.vline()),
         "Spacer" => quote!(ui.spacer()),
         "Button" => quote!(ui.button()),
         "CheckBox" => quote!(ui.check_box()),

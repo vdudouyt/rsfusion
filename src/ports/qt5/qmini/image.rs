@@ -49,6 +49,10 @@ extern "C" {
     #[link_name = "_ZN5QIconC1ERK7QPixmap"]
     pub fn QIcon_init(this: *mut QIcon, pixmap: *const QPixmap);
 
+    // QIcon(const QString& fileName) — loads an icon straight from a file.
+    #[link_name = "_ZN5QIconC1ERK7QString"]
+    pub fn QIcon_initFile(this: *mut QIcon, file_name: *const QString);
+
     // QIcon::fromTheme(const QString&) -> QIcon (sret)
     #[link_name = "_ZN5QIcon9fromThemeERK7QString"]
     pub fn QIcon_fromTheme(ret: *mut QIcon, name: *const QString);

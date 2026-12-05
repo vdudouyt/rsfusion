@@ -1,3 +1,4 @@
+use super::menu::*;
 use super::object::*;
 use super::slots::*;
 use super::strings::*;
@@ -82,6 +83,11 @@ extern "C" {
     // QLineEdit_text). Read-side FFI for the test driver's `.placeholder()`.
     #[link_name = "_ZNK9QLineEdit15placeholderTextEv"]
     pub fn QLineEdit_placeholderText(ret: *mut QString, this: *const QLineEdit);
+
+    // QLineEdit::addAction(QAction* action, ActionPosition position) — places an
+    // icon-bearing action inside the field. LeadingPosition = 0.
+    #[link_name = "_ZN9QLineEdit9addActionEP7QActionNS_14ActionPositionE"]
+    pub fn QLineEdit_addAction(this: *mut QLineEdit, action: *mut QAction, position: c_int);
 
     // QLineEdit::setEchoMode(EchoMode)
     // EchoMode: Normal=0, NoEcho=1, Password=2, PasswordEchoOnEdit=3

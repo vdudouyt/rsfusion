@@ -49,6 +49,7 @@ pub enum WidgetKind {
     ListBox,
     GroupBox,
     HLine,
+    VLine,
     Spacer,
     SelfDrawn,
 }
@@ -62,7 +63,7 @@ impl WidgetKind {
         match self {
             WidgetKind::Button | WidgetKind::Text | WidgetKind::CheckBox
             | WidgetKind::RadioButton | WidgetKind::Hyperlink
-            | WidgetKind::Container => Policy::Minimum,
+            | WidgetKind::VLine | WidgetKind::Container => Policy::Minimum,
             _ => Policy::Expanding,
         }
     }
@@ -72,8 +73,8 @@ impl WidgetKind {
             | WidgetKind::RadioButton | WidgetKind::TextField | WidgetKind::TextArea
             | WidgetKind::ComboBox | WidgetKind::SpinBox | WidgetKind::Slider
             | WidgetKind::ProgressBar | WidgetKind::TabBar | WidgetKind::Hyperlink
-            | WidgetKind::HLine | WidgetKind::DatePicker | WidgetKind::GroupBox
-            | WidgetKind::Spacer | WidgetKind::SelfDrawn
+            | WidgetKind::HLine | WidgetKind::VLine | WidgetKind::DatePicker
+            | WidgetKind::GroupBox | WidgetKind::Spacer | WidgetKind::SelfDrawn
             | WidgetKind::Container => Policy::Minimum,
             _ => Policy::Expanding,
         }

@@ -16,7 +16,7 @@ use crate::ports::{Backend, MsgBoxKind, Services};
 use crate::tree::{EltId, Event, EventKind, InboundUpdate, OutboundUpdate, WidgetKind};
 use crate::types::*;
 use std::alloc::Layout;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::mem::MaybeUninit;
 use std::os::raw::{c_char, c_int};
@@ -115,6 +115,9 @@ pub struct Qt5Backend {
     /// to be recomputed against a width that changes long after the columns were
     /// declared — on a resize, and on a refill that summons a vertical scrollbar.
     column_weights: HashMap<EltId, Vec<i32>>,
+    /// Text fields that already carry their leading-icon action. `addAction`
+    /// has no "replace" spelling, so a repeated prop would stack magnifiers.
+    leading_icons: HashSet<EltId>,
     /// Each table's viewport, so a resize of one can be traced back to its node. The
     /// viewport is a child Qt made, not a widget this port created, so it is in no
     /// other map here.
@@ -162,6 +165,7 @@ impl Qt5Backend {
             selections: HashMap::new(),
             sel_ranges: HashMap::new(),
             column_weights: HashMap::new(),
+            leading_icons: HashSet::new(),
             table_viewports: Vec::new(),
             table_cells: HashMap::new(),
             canvases: HashMap::new(),
@@ -392,6 +396,26 @@ impl Qt5Backend {
 
     fn fm(&self) -> *const QFontMetrics {
         self.font_metrics as *const QFontMetrics
+    }
+
+    /// An icon from an absolute file path when the name looks like one, falling
+    /// back to the freedesktop theme. The caller owns the result and destroys it
+    /// after Qt has copied it into the target widget.
+    unsafe fn make_icon(&self, name: &str) -> QIcon {
+        let qs = QString::from_str(name);
+        if name.contains('/') || name.ends_with(".png") {
+            let mut file_icon = MaybeUninit::<QIcon>::uninit();
+            QIcon_initFile(file_icon.as_mut_ptr(), &qs);
+            let file_icon = file_icon.assume_init();
+            if !QIcon_isNull(&file_icon) {
+                return file_icon;
+            }
+            let mut file_icon = file_icon;
+            QIcon_destroy(&mut file_icon);
+        }
+        let mut themed = MaybeUninit::<QIcon>::uninit();
+        QIcon_fromTheme(themed.as_mut_ptr(), &qs);
+        themed.assume_init()
     }
 
     unsafe fn create_widget(&mut self, id: EltId, parent: Option<EltId>, kind: WidgetKind) {
@@ -703,12 +727,45 @@ impl Qt5Backend {
                     widget_kind,
                     WidgetKind::Button | WidgetKind::CheckBox | WidgetKind::RadioButton
                 ) {
-                    let qs = QString::from_str(&name);
-                    let mut icon = MaybeUninit::<QIcon>::uninit();
-                    QIcon_fromTheme(icon.as_mut_ptr(), &qs);
-                    let mut icon = icon.assume_init();
+                    let mut icon = self.make_icon(&name);
                     QAbstractButton_setIcon(widget as *mut QPushButton, &icon);
                     QIcon_destroy(&mut icon as *mut QIcon);
+                }
+            }
+            (PropKind::Flat, PropValue::Bool(flat)) => {
+                if widget_kind == WidgetKind::Button {
+                    QPushButton_setFlat(widget as *mut QPushButton, flat);
+                }
+            }
+            (PropKind::IconSize, PropValue::Int(size)) => {
+                if matches!(
+                    widget_kind,
+                    WidgetKind::Button | WidgetKind::CheckBox | WidgetKind::RadioButton
+                ) {
+                    let size = QSize {
+                        w: size.clamp(0, i32::MAX as i64) as c_int,
+                        h: size.clamp(0, i32::MAX as i64) as c_int,
+                    };
+                    QAbstractButton_setIconSize(widget as *mut c_void, &size);
+                }
+            }
+            (PropKind::Down, PropValue::Bool(down)) => {
+                if widget_kind == WidgetKind::Button {
+                    QAbstractButton_setDown(widget as *mut c_void, down);
+                }
+            }
+            (PropKind::LeadingIcon, PropValue::Text(name)) => {
+                if widget_kind == WidgetKind::TextField {
+                    // One action per field: `addAction` appends, and a repeated
+                    // `leadingicon=` would otherwise add a second magnifier.
+                    if self.leading_icons.insert(id) {
+                        let action = self.alloc_child::<QAction>();
+                        QAction_init(action, widget as *mut c_void);
+                        let mut icon = self.make_icon(&name);
+                        QAction_setIcon(action, &icon);
+                        QIcon_destroy(&mut icon as *mut QIcon);
+                        QLineEdit_addAction(widget as *mut QLineEdit, action, 0);
+                    }
                 }
             }
             // No widget-kind check: a color message only ever arrives for a
@@ -1141,6 +1198,7 @@ impl Services for Qt5Backend {
                     self.selections.remove(&id);
                     self.sel_ranges.remove(&id);
                     self.column_weights.remove(&id);
+                    self.leading_icons.remove(&id);
                     self.table_viewports.retain(|&(_, e)| e != id);
                     self.canvases.remove(&id);
                 }
@@ -1417,6 +1475,7 @@ impl Services for Qt5Backend {
                     Some(WidgetKind::Table | WidgetKind::ListBox) => (200, 150),
                     Some(WidgetKind::Spacer) => (0, 0),
                     Some(WidgetKind::HLine) => (0, 2),
+                    Some(WidgetKind::VLine) => (2, 0),
                     Some(WidgetKind::ProgressBar) => (100, 20),
                     Some(WidgetKind::Slider) => (150, 20),
                     Some(WidgetKind::CheckBox | WidgetKind::RadioButton) => {
@@ -1443,6 +1502,7 @@ impl Services for Qt5Backend {
                     Some(WidgetKind::Table | WidgetKind::ListBox) => (80, 60),
                     Some(WidgetKind::Spacer) => (0, 0),
                     Some(WidgetKind::HLine) => (0, 2),
+                    Some(WidgetKind::VLine) => (2, 0),
                     _ => (40, 20),
                 },
             }
@@ -1522,7 +1582,7 @@ unsafe fn native_hint(
         WidgetKind::SpinBox => Some(QAbstractSpinBox_sizeHint(w)),
         WidgetKind::DatePicker => Some(QDateTimeEdit_sizeHint(w)),
         WidgetKind::TabBar => Some(QTabBar_sizeHint(w)),
-        WidgetKind::HLine => Some(QFrame_sizeHint(w)),
+        WidgetKind::HLine | WidgetKind::VLine => Some(QFrame_sizeHint(w)),
         // Containers, windows and spacers: no Qt layout, no meaningful hint.
         _ => None,
     };
@@ -1645,6 +1705,7 @@ impl Qt5Backend {
                 Some(WidgetKind::Table) => (200, 150),
                 Some(WidgetKind::Spacer) => (0, 0),
                 Some(WidgetKind::HLine) => (0, 2),
+                Some(WidgetKind::VLine) => (2, 0),
                 _ => (text.len() as i32 * 7 + 4, 20),
             },
             crate::types::QueryKind::MinSizeHint => match kind {

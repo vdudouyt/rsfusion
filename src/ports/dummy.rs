@@ -120,12 +120,14 @@ impl Services for DummyBackend {
                 Some(crate::tree::WidgetKind::Table) => (200, 150),
                 Some(crate::tree::WidgetKind::Spacer) => (0, 0),
                 Some(crate::tree::WidgetKind::HLine) => (0, 2),
+                Some(crate::tree::WidgetKind::VLine) => (2, 0),
                 _ => (text.len() as i32 * 7 + 4, 20),
             },
             crate::types::QueryKind::MinSizeHint => match kind {
                 Some(crate::tree::WidgetKind::Table) => (80, 60),
                 Some(crate::tree::WidgetKind::Spacer) => (0, 0),
                 Some(crate::tree::WidgetKind::HLine) => (0, 2),
+                Some(crate::tree::WidgetKind::VLine) => (2, 0),
                 _ => (40, 20),
             },
         }

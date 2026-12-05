@@ -18,6 +18,7 @@
 //! the geometry below is scaled. `backingScaleFactor` only matters to code
 //! that allocates its own pixel buffers — see [`crate::canvas`] consumers.
 
+mod dialogs;
 mod support;
 mod targets;
 mod widgets;
@@ -599,16 +600,16 @@ impl Services for AppKitBackend {
         alert.runModal() == NSAlertFirstButtonReturn
     }
 
-    fn open_file_dialog(&mut self, _title: &str, _filter: &str) -> Option<PathBuf> {
-        None
+    fn open_file_dialog(&mut self, title: &str, filter: &str) -> Option<PathBuf> {
+        dialogs::open_file(self, title, filter)
     }
 
-    fn save_file_dialog(&mut self, _title: &str, _filter: &str) -> Option<PathBuf> {
-        None
+    fn save_file_dialog(&mut self, title: &str, filter: &str) -> Option<PathBuf> {
+        dialogs::save_file(self, title, filter)
     }
 
-    fn pick_directory_dialog(&mut self, _title: &str) -> Option<PathBuf> {
-        None
+    fn pick_directory_dialog(&mut self, title: &str) -> Option<PathBuf> {
+        dialogs::pick_directory(self, title)
     }
 
     fn set_clipboard_text(&mut self, _text: &str) {}

@@ -15,6 +15,8 @@ pub(super) unsafe fn create(
     QAbstractItemView_setSelectionBehavior(table as *mut c_void, 1);
     QAbstractItemView_setSelectionMode(table as *mut c_void, 1);
     QWidget_hide(QTableView_verticalHeader(table) as *mut QWidget);
+    // The Fusion style's 20px section minimum would round an 18px row up to 19.
+    QHeaderView_setMinimumSectionSize(QTableView_verticalHeader(table), 12);
     // qBittorrent draws alternating row backgrounds rather than a grid.
     QTableView_setShowGrid(table, false);
     // Elide at a character boundary, matching qBittorrent's own delegate.

@@ -46,6 +46,11 @@ extern "C" {
     #[link_name = "_ZN11QHeaderView21setDefaultSectionSizeEi"]
     pub fn QHeaderView_setDefaultSectionSize(this: *mut QHeaderView, size: c_int);
 
+    // QHeaderView::setMinimumSectionSize(int) — the style's default minimum
+    // (often 20+) otherwise clamps a requested 18px row up to 19.
+    #[link_name = "_ZN11QHeaderView21setMinimumSectionSizeEi"]
+    pub fn QHeaderView_setMinimumSectionSize(this: *mut QHeaderView, size: c_int);
+
     // QHeaderView::setSortIndicatorShown(bool)
     #[link_name = "_ZN11QHeaderView21setSortIndicatorShownEb"]
     pub fn QHeaderView_setSortIndicatorShown(this: *mut QHeaderView, shown: bool);

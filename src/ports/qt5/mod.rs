@@ -324,13 +324,18 @@ impl Qt5Backend {
         if table_widget.is_null() {
             return;
         }
-        let cells: Vec<(usize, usize)> = self
+        let cells: Vec<((usize, usize), *mut QProgressBar)> = self
             .progress_cells
-            .keys()
-            .filter(|(owner, _, _)| *owner == table)
-            .map(|(_, row, column)| (*row, *column))
+            .iter()
+            .filter(|((owner, _, _), _)| *owner == table)
+            .map(|((_, row, column), bar)| ((*row, *column), *bar))
             .collect();
-        for (row, column) in cells {
+        for ((row, column), bar) in cells {
+            if !bar.is_null() {
+                // Hide first: clearing the cell widget can leave a ghost frame
+                // painted until the viewport's next repaint.
+                QWidget_hide(bar as *mut QWidget);
+            }
             QTableWidget_setCellWidget(
                 table_widget as *mut QTableWidget,
                 row as c_int,
@@ -339,6 +344,10 @@ impl Qt5Backend {
             );
         }
         self.progress_cells.retain(|(owner, _, _), _| *owner != table);
+        let viewport = QAbstractScrollArea_viewport(table_widget as *const c_void);
+        if !viewport.is_null() {
+            QWidget_update(viewport);
+        }
     }
 
     /// Attach one native child widget to a table cell, once the table has enough
@@ -389,6 +398,10 @@ impl Qt5Backend {
             self.detach_cells(id);
             QTableWidget_clearContents(table);
             QTableWidget_setRowCount(table, rows.len() as c_int);
+            let viewport = QAbstractScrollArea_viewport(table as *const c_void);
+            if !viewport.is_null() {
+                QWidget_update(viewport);
+            }
         }
 
         let specs = self.column_specs.get(&id).cloned().unwrap_or_default();
@@ -459,15 +472,25 @@ impl Qt5Backend {
                     let mut icon = self.make_icon(name);
                     set_item_icon(item, &icon);
                     QIcon_destroy(&mut icon as *mut QIcon);
+                } else {
+                    clear_item_data(item, ROLE_DECORATION);
                 }
                 if let Some(fg) = markup.fg {
                     set_item_brush(item, ROLE_FOREGROUND, fg);
+                } else {
+                    // A reused item must not keep the white brush from when it
+                    // was the selected sidebar row.
+                    clear_item_data(item, ROLE_FOREGROUND);
                 }
                 if let Some(bg) = markup.bg {
                     set_item_brush(item, ROLE_BACKGROUND, bg);
+                } else {
+                    clear_item_data(item, ROLE_BACKGROUND);
                 }
                 if markup.bold {
                     set_item_bold(item);
+                } else {
+                    clear_item_data(item, ROLE_FONT);
                 }
             }
             if let Some(row_height) = row_height.or(default_row_height) {
@@ -1543,6 +1566,15 @@ fn parse_alignment(value: Option<&str>) -> c_int {
         Some("center") => ALIGN_HCENTER | ALIGN_VCENTER,
         _ => ALIGN_LEFT | ALIGN_VCENTER,
     }
+}
+
+unsafe fn clear_item_data(item: *mut QTableWidgetItem, role: c_int) {
+    // QVariant(int typeId, const void* copy) is the exported constructor; type
+    // id 0 (UnknownType) makes an invalid variant, which clears the role.
+    let mut variant = MaybeUninit::<QVariant>::uninit();
+    QVariant_initTyped(variant.as_mut_ptr(), 0, std::ptr::null());
+    QTableWidgetItem_setData(item, role, variant.as_ptr());
+    QVariant_destroy(variant.as_mut_ptr());
 }
 
 unsafe fn apply_item_alignment(item: *mut QTableWidgetItem, align: c_int) {

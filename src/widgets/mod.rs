@@ -228,6 +228,7 @@ pub struct ComboBox {
     #[items(tag = "Option", message = Options)] pub options: Vec<String>,
     #[prop(message = FgColor)] pub fgcolor: Scalar<Color>,
     #[prop(message = BgColor)] pub bgcolor: Scalar<Color>,
+    #[callback(change)] pub onchange: Callback,
 }
 
 #[derive(Default, Widget)]

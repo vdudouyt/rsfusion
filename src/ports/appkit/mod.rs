@@ -818,6 +818,19 @@ impl Backend for AppKitBackend {
 
     fn unmask_event(&mut self, _id: EltId, _kind: EventKind) {}
 
+    fn set_window_icon(&mut self, name: &str) {
+        // The icon table is installed by the view macro; an unknown name (or a
+        // headless example) leaves the application icon untouched.
+        let Some(bytes) = crate::icon::icon_bytes(name) else {
+            return;
+        };
+        let data = NSData::with_bytes(bytes);
+        let Some(image) = NSImage::initWithData(self.mtm.alloc(), &data) else {
+            return;
+        };
+        unsafe { self.app.setApplicationIconImage(Some(&image)) };
+    }
+
     fn show_window(&mut self) {
         let Some(&id) = self.window_stack.first() else {
             return;

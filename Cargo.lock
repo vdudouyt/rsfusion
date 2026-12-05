@@ -366,6 +366,7 @@ checksum = "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75"
 name = "widgetlab"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "indextree",
  "objc2",
  "objc2-app-kit",

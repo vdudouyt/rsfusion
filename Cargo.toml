@@ -12,6 +12,7 @@ widgetlab_macros = { path = "widgetlab_macros" }
 # touch the manifest.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
+block2 = "0.6.2"
 objc2-foundation = { version = "0.3.2", features = [
     "NSString",
     "NSArray",
@@ -25,6 +26,7 @@ objc2-foundation = { version = "0.3.2", features = [
     "NSRunLoop",
     "NSURL",
     "NSValue",
+    "block2",
 ] }
 objc2-app-kit = { version = "0.3.2", features = [
     "NSAlert",
@@ -73,6 +75,7 @@ objc2-app-kit = { version = "0.3.2", features = [
     "NSView",
     "NSWindow",
     "NSWorkspace",
+    "block2",
 ] }
 
 [dev-dependencies]

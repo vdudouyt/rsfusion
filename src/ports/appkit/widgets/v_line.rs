@@ -1,28 +1,64 @@
-//! `<VLine>` — a native `NSBox` separator.
+//! `<VLine>` — a vertical hairline separator.
 //!
-//! The same `NSBoxSeparator` control as [`super::h_line`]; only the frame the
-//! layout hands out differs. A separator draws along the longer axis of its
-//! rectangle, and `VLine` gets a narrow, tall one (the backend reports
-//! `(2, 0)` as its hints), so the hairline stands vertical. Qt's `QFrame` with
-//! `VLine`/`Sunken` is the analogue.
+//! `NSBox`'s separator style draws along its width, which is fine for
+//! [`super::h_line`] but wrong here: the layout shares a row's surplus among
+//! every column when nothing in it expands (`layout::distribute`), so a
+//! `VLine` can easily be handed a wide rectangle. A custom view draws the line
+//! down the middle of whatever width it gets, in the native `separatorColor`,
+//! so it stays vertical and appearance-aware.
 //!
-//! There is nothing widget-specific to configure from a prop, so `apply`
-//! leaves every message to the shared handler.
+//! Qt's `QFrame` with `VLine`/`Sunken` is the analogue. There is nothing
+//! widget-specific to configure from a prop, so `apply` leaves every message to
+//! the shared handler.
 
 use super::super::AppKitBackend;
 use crate::tree::EltId;
 use crate::types::{PropKind, PropValue};
 use objc2::rc::Retained;
-use objc2_app_kit::{NSBox, NSBoxType, NSTitlePosition, NSView};
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{NSBezierPath, NSColor, NSView};
+use objc2_foundation::{NSObjectProtocol, NSPoint, NSRect, NSSize};
+
+define_class!(
+    /// The drawing surface of one vertical line.
+    // SAFETY: `NSView` has no subclassing requirements beyond main-thread use,
+    // which the class declares, and it has no `Drop`.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = ()]
+    struct VerticalLineView;
+
+    impl VerticalLineView {
+        #[unsafe(method(drawRect:))]
+        fn draw(&self, _dirty: NSRect) {
+            let bounds = self.bounds();
+            let line = NSRect::new(
+                NSPoint::new((bounds.size.width / 2.0).floor(), 0.0),
+                NSSize::new(1.0, bounds.size.height),
+            );
+            NSColor::separatorColor().setFill();
+            NSBezierPath::fillRect(line);
+        }
+    }
+
+    unsafe impl NSObjectProtocol for VerticalLineView {}
+);
+
+impl VerticalLineView {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(());
+        let view: Retained<Self> = unsafe {
+            msg_send![
+                super(this),
+                initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0))
+            ]
+        };
+        view
+    }
+}
 
 pub(super) fn create(backend: &mut AppKitBackend, _id: EltId, parent: &NSView) -> Retained<NSView> {
-    let line = NSBox::initWithFrame(
-        backend.mtm().alloc(),
-        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0)),
-    );
-    line.setBoxType(NSBoxType::Separator);
-    line.setTitlePosition(NSTitlePosition::NoTitle);
+    let line = VerticalLineView::new(backend.mtm());
     parent.addSubview(&line);
     Retained::into_super(line)
 }

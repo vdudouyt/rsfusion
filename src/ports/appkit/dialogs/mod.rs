@@ -12,9 +12,11 @@
 //! never dismisses a modal loop, so showing one would hang the capture.
 
 mod file;
+mod menu;
 
 use super::in_snapshot_mode;
 use super::AppKitBackend;
+use crate::menu::MenuItem;
 use std::path::PathBuf;
 
 pub(super) fn open_file(backend: &AppKitBackend, title: &str, filter: &str) -> Option<PathBuf> {
@@ -39,4 +41,16 @@ pub(super) fn pick_directory(backend: &AppKitBackend, title: &str) -> Option<Pat
         return None;
     }
     file::pick_directory(backend, title)
+}
+
+pub(super) fn set_clipboard_text(text: &str) {
+    file::set_clipboard_text(text);
+}
+
+pub(super) fn show_context_menu(backend: &AppKitBackend, items: &[MenuItem]) -> Option<usize> {
+    if in_snapshot_mode() {
+        eprintln!("widgetlab: snapshot: context menu skipped");
+        return None;
+    }
+    menu::show(backend, items)
 }

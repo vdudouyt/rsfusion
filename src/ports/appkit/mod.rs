@@ -612,10 +612,12 @@ impl Services for AppKitBackend {
         dialogs::pick_directory(self, title)
     }
 
-    fn set_clipboard_text(&mut self, _text: &str) {}
+    fn set_clipboard_text(&mut self, text: &str) {
+        dialogs::set_clipboard_text(text);
+    }
 
-    fn show_context_menu(&mut self, _items: &[MenuItem]) -> Option<usize> {
-        None
+    fn show_context_menu(&mut self, items: &[MenuItem]) -> Option<usize> {
+        dialogs::show_context_menu(self, items)
     }
 
     fn color_dialog(&mut self, _initial: Color) -> Option<Color> {

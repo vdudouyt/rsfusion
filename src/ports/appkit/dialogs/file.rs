@@ -1,4 +1,4 @@
-//! File and directory panels.
+//! File and directory panels, plus the general pasteboard.
 //!
 //! `NSOpenPanel`/`NSSavePanel` are the native panels; their `runModal` loop is
 //! the direct counterpart of Qt's `QFileDialog::getOpenFileName` family. The
@@ -9,7 +9,9 @@
 use super::super::support::ns_string;
 use super::super::AppKitBackend;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSModalResponseOK, NSOpenPanel, NSSavePanel};
+use objc2_app_kit::{
+    NSModalResponseOK, NSOpenPanel, NSPasteboard, NSPasteboardTypeString, NSSavePanel,
+};
 use objc2_foundation::{NSArray, NSString};
 use std::path::PathBuf;
 
@@ -63,6 +65,14 @@ pub(super) fn pick_directory(backend: &AppKitBackend, title: &str) -> Option<Pat
         .next()
         .and_then(|url| url.path())
         .map(|path| PathBuf::from(path.to_string()))
+}
+
+pub(super) fn set_clipboard_text(text: &str) {
+    let pasteboard = NSPasteboard::generalPasteboard();
+    pasteboard.clearContents();
+    // SAFETY: NSPasteboardTypeString is an AppKit-owned immutable constant.
+    let data_type = unsafe { NSPasteboardTypeString };
+    pasteboard.setString_forType(&ns_string(text), data_type);
 }
 
 /// Set the panel's extension filter, if `filter` contains any `*.ext` token.

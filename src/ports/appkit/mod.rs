@@ -44,6 +44,13 @@ extern "C" {
     /// queue itself.
     static _dispatch_main_q: c_void;
     fn dispatch_async_f(queue: *mut c_void, context: *mut c_void, work: extern "C" fn(*mut c_void));
+    fn dispatch_after_f(
+        when: u64,
+        queue: *mut c_void,
+        context: *mut c_void,
+        work: extern "C" fn(*mut c_void),
+    );
+    fn dispatch_time(when: u64, delta: i64) -> u64;
 }
 
 /// The cross-thread half of `wake()`.
@@ -431,6 +438,21 @@ impl AppKitBackend {
     }
 }
 
+/// One pending screenshot request, owned by the main-queue timer that fires it.
+struct SnapshotRequest {
+    backend: *mut AppKitBackend,
+    path: PathBuf,
+}
+
+/// Takes the capture and stops the loop, so `NSApplication::run` returns and
+/// the process can exit.
+extern "C" fn snapshot_trampoline(context: *mut c_void) {
+    let request = unsafe { Box::from_raw(context as *mut SnapshotRequest) };
+    let backend = unsafe { &mut *request.backend };
+    backend.write_snapshot(&request.path);
+    backend.app.stop(None);
+}
+
 /// Runs on the main queue. Rebuilds the `Arc` the sender leaked into the
 /// dispatch context and hands the wake-up to the backend, if it is still alive.
 extern "C" fn wake_trampoline(context: *mut c_void) {
@@ -802,16 +824,21 @@ impl Backend for AppKitBackend {
     }
 
     fn run_event_loop(&mut self) {
-        // Screenshot harness: `open --args --widgetlab-snapshot <png>` renders
-        // the laid-out window to a PNG and leaves without entering the real
-        // event loop, so a headless CI/SSH box can verify the port visually.
+        // Screenshot harness: `open --args --widgetlab-snapshot <png>` runs the
+        // real event loop for a moment, captures the window and quits. A real
+        // run (rather than a hand-pumped run loop) is what gives AppKit the
+        // display pass a scroll bar's knob needs before it paints.
         if let Some(path) = snapshot_path() {
-            let deadline = NSDate::dateWithTimeIntervalSinceNow(0.35);
-            while NSDate::dateWithTimeIntervalSinceNow(0.0).timeIntervalSinceDate(&deadline) < 0.0 {
-                NSRunLoop::currentRunLoop()
-                    .runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.03));
+            let request = Box::into_raw(Box::new(SnapshotRequest {
+                backend: self as *mut Self,
+                path,
+            })) as *mut c_void;
+            let queue = unsafe { &_dispatch_main_q as *const c_void as *mut c_void };
+            unsafe {
+                let when = dispatch_time(0, 400_000_000);
+                dispatch_after_f(when, queue, request, snapshot_trampoline);
             }
-            self.write_snapshot(&path);
+            self.app.run();
             return;
         }
         if self.quitting {

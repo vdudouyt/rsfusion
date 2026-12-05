@@ -115,6 +115,7 @@ pub(super) fn query(
     match backend.kind_of(id) {
         Some(WidgetKind::ScrollBar) => scroll_bar::query(backend, id, view, what),
         Some(WidgetKind::TextArea) => text_area::query(backend, id, view, what),
+        Some(WidgetKind::Table) => table::query(backend, id, view, what),
         Some(WidgetKind::SelfDrawn) => self_drawn::query(backend, id, view, what),
         Some(WidgetKind::Tree) => Some(match what {
             QueryKind::SizeHint => (200, 150),

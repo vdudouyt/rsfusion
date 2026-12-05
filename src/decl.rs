@@ -1343,6 +1343,14 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
 
     // ── Layout attributes ─────────────────────────────────────────────────
 
+    /// `fixed-align="center"`: centre fixed-size children in their layout cells.
+    /// The default (`fill`) keeps the historical full-cell assignment.
+    pub fn fixed_align(self, value: &str) -> Self {
+        let center = value.trim().eq_ignore_ascii_case("center");
+        self.ui.tree.set_fixed_align_center(self.id, center);
+        self
+    }
+
     pub fn width(mut self, value: i32) -> Self {
         if matches!(self.kind, WidgetKind::Window) {
             self.window_config().width = value;

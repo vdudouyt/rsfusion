@@ -806,6 +806,16 @@ impl Qt5Backend {
                     QPushButton_setDefault(widget as *mut QPushButton, b);
                 }
             }
+            (PropKind::ShowGrid, PropValue::Bool(show)) => {
+                if widget_kind == WidgetKind::Table {
+                    QTableView_setShowGrid(widget as *mut QTableWidget, show);
+                }
+            }
+            (PropKind::WordWrap, PropValue::Bool(wrap)) => {
+                if widget_kind == WidgetKind::Table {
+                    QTableView_setWordWrap(widget as *mut QTableWidget, wrap);
+                }
+            }
             (PropKind::Header, PropValue::Bool(show)) => {
                 if widget_kind == WidgetKind::Table {
                     let header = QTableView_horizontalHeader(widget as *const QTableWidget);
@@ -826,6 +836,9 @@ impl Qt5Backend {
                     let table = widget as *mut QTableWidget;
                     let header = QTableView_verticalHeader(table as *const QTableWidget);
                     if !header.is_null() {
+                        // Only a table that explicitly asks for a row height may
+                        // go below the style's ~19px section minimum.
+                        QHeaderView_setMinimumSectionSize(header, 12);
                         QHeaderView_setDefaultSectionSize(header, height);
                     }
                     // Rows already built get the same treatment; per-row markup

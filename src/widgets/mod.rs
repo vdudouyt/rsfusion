@@ -268,6 +268,10 @@ pub struct Table {
     #[prop] pub sortasc: Scalar<String>,
     #[prop] pub selection: Scalar<String>,
     #[prop(message = Header)] pub header: Scalar<bool>,
+    /// Omit to keep Qt's default grid.
+    #[prop(message = ShowGrid)] pub showgrid: Scalar<bool>,
+    /// Omit to keep Qt's default word wrapping.
+    #[prop(message = WordWrap)] pub wordwrap: Scalar<bool>,
     #[prop(message = RowHeight)] pub rowheight: Scalar<i32>,
     #[prop(message = NoSelection)] pub noselection: Scalar<bool>,
     #[prop(message = FgColor)] pub fgcolor: Scalar<Color>,

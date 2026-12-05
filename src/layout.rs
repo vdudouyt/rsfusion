@@ -379,18 +379,20 @@ fn layout_node(
         // the layout gave it, the way a QLayout aligns a fixed-size item. Without
         // this the whole row's height would be forced on every leaf in it.
         let node = tree.node(child_id);
-        let pinned_hor = !(node.hor_policy_explicit && node.hor_policy == Policy::Expanding);
-        let pinned_vert = !(node.vert_policy_explicit && node.vert_policy == Policy::Expanding);
-        if let Some(fw) = node.fixed_width {
-            if pinned_hor && fw < cw {
-                cx += (cw - fw) / 2;
-                cw = fw;
+        if tree.node(id).fixed_align_center {
+            let pinned_hor = !(node.hor_policy_explicit && node.hor_policy == Policy::Expanding);
+            let pinned_vert = !(node.vert_policy_explicit && node.vert_policy == Policy::Expanding);
+            if let Some(fw) = node.fixed_width {
+                if pinned_hor && fw < cw {
+                    cx += (cw - fw) / 2;
+                    cw = fw;
+                }
             }
-        }
-        if let Some(fh) = node.fixed_height {
-            if pinned_vert && fh < ch {
-                cy += (ch - fh) / 2;
-                ch = fh;
+            if let Some(fh) = node.fixed_height {
+                if pinned_vert && fh < ch {
+                    cy += (ch - fh) / 2;
+                    ch = fh;
+                }
             }
         }
         layout_node(tree, child_id, cx, cy, cw, ch, 0, backend, out);

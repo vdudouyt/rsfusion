@@ -111,6 +111,10 @@ pub enum PropKind {
     Rows,
     Spacing,
     Progress,
+    /// Whether a table draws grid lines (Qt default: on).
+    ShowGrid,
+    /// Whether table cells wrap text (Qt default: on).
+    WordWrap,
     /// Whether a table shows its horizontal header.
     Header,
     /// Default height of each table row, in pixels.

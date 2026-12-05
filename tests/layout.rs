@@ -57,12 +57,27 @@ impl Fixture {
 }
 
 #[test]
-fn a_fixed_size_leaf_centres_in_its_track() {
-    // A 30x24 toolbar button inside a 100x40 row keeps its size and is centred,
-    // the way a Qt layout aligns a fixed-size item. It does not stretch to the
-    // row just because the row is taller.
+fn a_fixed_size_leaf_fills_its_track_by_default() {
+    // Historical/default behaviour: width=/height= pin measurement, but the
+    // containing layout still hands the child the whole cell.
     let mut f = Fixture::new();
     let root = f.container(None, "HStack");
+    let button = f.leaf(root, WidgetKind::Button, "x");
+    f.tree.set_fixed_size(button, Some(30), Some(24));
+
+    let r = f.layout(root, 100, 40);
+
+    assert_eq!((r[&button].x, r[&button].y), (0, 0));
+    assert_eq!((r[&button].width, r[&button].height), (100, 40));
+}
+
+#[test]
+fn a_fixed_size_leaf_centres_when_the_container_opts_in() {
+    // A 30x24 toolbar button inside a 100x40 row keeps its size and is centred,
+    // but only because the containing HStack asked for fixed-align="center".
+    let mut f = Fixture::new();
+    let root = f.container(None, "HStack");
+    f.tree.set_fixed_align_center(root, true);
     let button = f.leaf(root, WidgetKind::Button, "x");
     f.tree.set_fixed_size(button, Some(30), Some(24));
 

@@ -454,6 +454,24 @@ impl Ctx {
                     Ok(quote!(#expr.attr(widgetlab::types::PropKind::Down, #value)))
                 }
             }
+            "showgrid" => {
+                if exact_expr(value).is_some() {
+                    let value = self.prop_source(value)?;
+                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::ShowGrid, #value)))
+                } else {
+                    let value = bool_value(value)?;
+                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::ShowGrid, #value)))
+                }
+            }
+            "wordwrap" => {
+                if exact_expr(value).is_some() {
+                    let value = self.prop_source(value)?;
+                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::WordWrap, #value)))
+                } else {
+                    let value = bool_value(value)?;
+                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::WordWrap, #value)))
+                }
+            }
             "header" => {
                 if exact_expr(value).is_some() {
                     let value = self.prop_source(value)?;
@@ -619,6 +637,10 @@ impl Ctx {
                 let value = int_usize(value)?;
                 Ok(quote!(#expr.colspan(#value)))
             }
+            "fixed-align" => {
+                let value = LitStr::new(value, Span::call_site());
+                Ok(quote!(#expr.fixed_align(#value)))
+            }
             "hstretch" => Ok(quote!(#expr.hstretch())),
             "vstretch" => Ok(quote!(#expr.vstretch())),
             "minwidth" => {
@@ -713,6 +735,7 @@ fn is_layout_attr(key: &str) -> bool {
             | "row"
             | "column"
             | "colspan"
+            | "fixed-align"
             | "minwidth"
             | "minheight"
             | "resizable"

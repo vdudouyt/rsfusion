@@ -119,6 +119,9 @@ pub struct Node {
     pub vert_policy_explicit: bool,
     pub fixed_width: Option<i32>,
     pub fixed_height: Option<i32>,
+    /// `fixed-align="center"` on the containing layout: centre fixed-size
+    /// children in their cells instead of stretching them over the whole cell.
+    pub fixed_align_center: bool,
     pub tag: Option<String>,
     /// Set when this node is a native widget placed into a table cell. The
     /// table viewport owns its geometry, so our layout skips it.
@@ -162,6 +165,7 @@ impl Node {
             vert_policy_explicit: false,
             fixed_width: None,
             fixed_height: None,
+            fixed_align_center: false,
             tag: None,
             table_cell: None,
             callback: None,
@@ -480,6 +484,12 @@ impl WidgetTree {
             let node = node.get_mut();
             node.vert_policy = vert;
             node.vert_policy_explicit = true;
+        }
+    }
+
+    pub fn set_fixed_align_center(&mut self, id: EltId, center: bool) {
+        if let Some(node) = self.arena.get_mut(id.0) {
+            node.get_mut().fixed_align_center = center;
         }
     }
 

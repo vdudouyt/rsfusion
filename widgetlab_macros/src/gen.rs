@@ -170,7 +170,7 @@ impl Ctx {
                 // the view rather than a node in this tree.
                 if matches!(
                     child.name.as_str(),
-                    "Children" | "Shortcuts" | "MenuBar"
+                    "Children" | "Shortcuts" | "MenuBar" | "mpsc"
                 ) {
                     continue;
                 }

@@ -48,6 +48,7 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
     let root = ctx.element(&document)?;
     let shortcuts = shortcut_regs(&document)?;
     let menu_bar = menu_bar_regs(&document)?;
+    let mpscs = mpsc_regs(&document)?;
 
     let field_regs = ctx
         .fields
@@ -85,6 +86,7 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
                 #on_init
                 #(#shortcuts)*
                 #menu_bar
+                #(#mpscs)*
             }
 
             fn take_state(view: Self::View) -> Option<Self::State> {
@@ -422,6 +424,30 @@ fn menu_items_regs(
         }
     }
     Ok(items)
+}
+
+/// `<mpsc name="engine_rx" onmessage="#on_engine"/>` registers the controller
+/// field as the receiver of a widgetlab channel.
+fn mpsc_regs(document: &xml::Element) -> Result<Vec<proc_macro2::TokenStream>, String> {
+    let mut regs = Vec::new();
+    for mpsc in document
+        .children
+        .iter()
+        .filter(|element| element.name == "mpsc")
+    {
+        let name = mpsc
+            .attr("name")
+            .ok_or_else(|| "<mpsc> needs a name".to_string())?;
+        let name = Ident::new(name, Span::call_site());
+        let action = mpsc
+            .attr("onmessage")
+            .ok_or_else(|| "<mpsc> needs an onmessage".to_string())?;
+        let method = method_ident(action)?;
+        regs.push(quote!(
+            .mpsc(|v: &Self| &v.#name, Self::#method)
+        ));
+    }
+    Ok(regs)
 }
 
 fn bool_from_xml(value: &str) -> bool {

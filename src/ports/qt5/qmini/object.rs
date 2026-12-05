@@ -1,5 +1,6 @@
 use super::application::*;
 use super::slots::*;
+use super::strings::*;
 use super::types::*;
 use super::widget::*;
 use std::ffi::c_void;
@@ -18,6 +19,10 @@ extern "C" {
     /// iteration. Safe to call from inside a slot or destructor.
     #[link_name = "_ZN7QObject11deleteLaterEv"]
     pub fn QObject_deleteLater(this: *mut QWidget);
+
+    /// QObject::objectName() const -> QString (by value / sret).
+    #[link_name = "_ZNK7QObject10objectNameEv"]
+    pub fn QObject_objectName(ret: *mut QString, this: *const c_void);
 
     // QObject::connectImpl (public static version)
     // Returns QMetaObject::Connection by value (non-trivial → sret in Itanium ABI).

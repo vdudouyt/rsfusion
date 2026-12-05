@@ -395,6 +395,7 @@ pub struct Declarative<S: 'static> {
     menu_action: Option<Box<dyn Fn(&mut S, &str)>>,
     externals: ExternalFields,
     config: Option<WindowConfig>,
+    on_prepare: Option<Box<dyn Fn(&mut S)>>,
     on_init: Option<Box<dyn Fn(&mut S)>>,
 }
 
@@ -413,6 +414,7 @@ impl<S: 'static> Declarative<S> {
             menu_action: None,
             externals: ExternalFields::default(),
             config: None,
+            on_prepare: None,
             on_init: None,
         }
     }
@@ -436,6 +438,11 @@ impl<S: 'static> Declarative<S> {
             sync_selection: Box::new(move |s, tree, id| get_mut(s).sync_selection(tree, id)),
         });
         self.externals.next = self.externals.next.max(index + 1);
+        self
+    }
+
+    pub fn on_prepare(mut self, f: impl Fn(&mut S) + 'static) -> Self {
+        self.on_prepare = Some(Box::new(f));
         self
     }
 
@@ -544,6 +551,7 @@ impl<S: 'static> Declarative<S> {
             menu_action,
             externals,
             config,
+            on_prepare,
             on_init,
         } = self;
         drop(build);
@@ -557,6 +565,7 @@ impl<S: 'static> Declarative<S> {
         drop(menu_action);
         drop(externals);
         drop(config);
+        drop(on_prepare);
         drop(on_init);
         Rc::try_unwrap(state).ok().map(RefCell::into_inner)
     }
@@ -779,6 +788,12 @@ impl<S: 'static> View for Declarative<S> {
         let state = self.state.borrow();
         for entry in &self.mpscs {
             (entry.unregister)(&state);
+        }
+    }
+
+    fn prepare(&mut self) {
+        if let Some(on_prepare) = &self.on_prepare {
+            on_prepare(&mut self.state.borrow_mut());
         }
     }
 

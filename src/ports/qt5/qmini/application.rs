@@ -45,6 +45,10 @@ extern "C" {
     #[link_name = "_ZN12QApplication4execEv"]
     pub fn QApplication_exec(this: *mut QApplication) -> c_int;
 
+    /// QApplication::style() — static, returns the application-wide QStyle.
+    #[link_name = "_ZN12QApplication5styleEv"]
+    pub fn QApplication_style() -> *mut c_void;
+
     /// QApplication::setWindowIcon(const QIcon&) — static. Sets the default
     /// icon for windows and the taskbar entry.
     #[link_name = "_ZN12QApplication13setWindowIconERK5QIcon"]

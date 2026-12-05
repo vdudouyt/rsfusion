@@ -45,6 +45,9 @@ pub fn current_outcome() -> DialogOutcome {
 /// completion. Returns the view back — carrying whatever the user typed into
 /// it — when accepted, `None` when cancelled.
 pub fn dialog<V: View + 'static>(mut view: V) -> Option<V> {
+    // The parent's backend is still active, so this is the same point in the
+    // lifetime as `runner::run`'s prepare call.
+    view.prepare();
     let mut tree = view.view();
 
     // Save current active tree/view

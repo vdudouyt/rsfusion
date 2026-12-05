@@ -35,3 +35,22 @@ pub use canvas::{Canvas, SelfDrawn};
 pub use mpsc::{channel, Receiver, Sender, Waker};
 pub use ui::{ImageBuffer, ImageData};
 pub use core::{Callback, Children, RowCallback, Scalar, Widget, WidgetInstance};
+
+/// The active style's object name. Valid once a backend exists, such as inside
+/// [`core::View::prepare`].
+pub fn style_name() -> String {
+    crate::ports::with_services(|services| services.style_name())
+}
+
+/// Ask the active backend how large a button with this configuration would be.
+/// Valid once a backend exists, such as inside [`core::View::prepare`].
+pub fn natural_button_size(
+    text: Option<&str>,
+    icon: Option<&str>,
+    icon_size: i32,
+    flat: bool,
+) -> (i32, i32) {
+    crate::ports::with_services(|services| {
+        services.natural_button_size(text, icon, icon_size, flat)
+    })
+}

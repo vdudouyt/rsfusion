@@ -5,6 +5,10 @@ use crate::menu::{Menu, MenuBarEntry};
 use crate::shortcut::Shortcut;
 
 pub trait View {
+    /// Configure the controller before its tree is first built. The backend is
+    /// already active here, so style-dependent metrics can be queried and stored
+    /// in scalars that the first build reads.
+    fn prepare(&mut self) {}
     fn view(&mut self) -> WidgetTree;
 
     fn eval_binding(&self, id: usize) -> Bound { unreachable!("no binding {id}") }

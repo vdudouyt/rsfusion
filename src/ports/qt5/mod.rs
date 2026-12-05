@@ -2062,6 +2062,53 @@ impl Services for Qt5Backend {
         })
     }
 
+    fn style_name(&self) -> String {
+        unsafe {
+            let style = QApplication_style();
+            if style.is_null() {
+                return "unknown".to_string();
+            }
+            let mut name = MaybeUninit::<QString>::uninit();
+            QObject_objectName(name.as_mut_ptr(), style);
+            name.assume_init().to_string_lossy()
+        }
+    }
+
+    fn natural_button_size(
+        &self,
+        text: Option<&str>,
+        icon: Option<&str>,
+        icon_size: i32,
+        flat: bool,
+    ) -> (i32, i32) {
+        unsafe {
+            let button = self.alloc_child::<QPushButton>();
+            let label = QString::from_str(text.unwrap_or(""));
+            QPushButton_init(button, &label, std::ptr::null_mut());
+            if let Some(name) = icon {
+                let mut qicon = self.make_icon(name);
+                QAbstractButton_setIcon(button, &qicon);
+                QIcon_destroy(&mut qicon);
+            }
+            if icon_size > 0 {
+                let size = QSize {
+                    w: icon_size,
+                    h: icon_size,
+                };
+                QAbstractButton_setIconSize(button as *mut c_void, &size);
+            }
+            if flat {
+                QPushButton_setFlat(button, true);
+            }
+            let hint = QPushButton_sizeHint(button as *const c_void);
+            let min = QPushButton_minimumSizeHint(button as *const c_void);
+            let size = (hint.w.max(min.w), hint.h.max(min.h));
+            QPushButton_destroy(button);
+            cpp_operator_delete(button as *mut u8);
+            size
+        }
+    }
+
     fn query(&self, id: EltId, what: crate::types::QueryKind) -> (i32, i32) {
         let kind = self.kinds.get(&id).copied();
         let text = self.get_text_for_widget(id);

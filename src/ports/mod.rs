@@ -34,6 +34,23 @@ pub trait Services {
     fn set_clipboard_text(&mut self, text: &str);
     fn show_context_menu(&mut self, items: &[MenuItem]) -> Option<usize>;
     fn window_handle(&self) -> WindowHandle;
+    /// The active Qt style's object name (`"fusion"`, `"breeze"`, …). Backends
+    /// without a style report `"unknown"`.
+    fn style_name(&self) -> String {
+        "unknown".to_string()
+    }
+    /// The size a button with this text/icon/flat configuration would ask for
+    /// under the active style. Backends without native widgets return a
+    /// conservative default.
+    fn natural_button_size(
+        &self,
+        _text: Option<&str>,
+        _icon: Option<&str>,
+        _icon_size: i32,
+        _flat: bool,
+    ) -> (i32, i32) {
+        (100, 24)
+    }
     /// The client area of the window currently being laid out — the innermost
     /// one, so a modal dialog reports its own. `None` until the window is on
     /// screen and has a real size, in which case the declared size is used.

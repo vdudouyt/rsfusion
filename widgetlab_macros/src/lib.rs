@@ -60,6 +60,13 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
             quote!(.field(#index, |v| &v.#ident, |v| &mut v.#ident))
         });
 
+    let on_prepare = match attr_string(view_attr, "prepare")? {
+        Some(method) => {
+            let method = method_ident(&method)?;
+            quote!(.on_prepare(Self::#method))
+        }
+        None => quote!(),
+    };
     let on_init = match document.attr("oninit") {
         Some(action) => {
             let method = method_ident(action)?;
@@ -83,6 +90,7 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
                     #root;
                 })
                 #(#field_regs)*
+                #on_prepare
                 #on_init
                 #(#shortcuts)*
                 #menu_bar
@@ -325,8 +333,12 @@ fn field_kind(ty: &Type) -> FieldKind {
 fn attr_string(attr: &Attribute, wanted: &str) -> Result<Option<String>, String> {
     let mut found = None;
     attr.parse_nested_meta(|meta| {
+        // Consume every value even when it names another key, otherwise
+        // `parse_nested_meta` stops at the next comma and a second lookup of a
+        // different key in the same attribute fails with `expected ','`.
+        let value = meta.value()?.parse::<LitStr>()?.value();
         if meta.path.is_ident(wanted) {
-            found = Some(meta.value()?.parse::<LitStr>()?.value());
+            found = Some(value);
         }
         Ok(())
     })

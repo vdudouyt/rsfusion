@@ -67,6 +67,10 @@ pub fn run<V: IntoView + 'static, B: Backend + 'static>(view: V, mut backend: B)
     set_active_services(Some(&mut backend as *mut B as *mut dyn Services));
     set_active_window(backend.window_handle());
 
+    // Style-dependent controller values must be settled before the template is
+    // mounted: a bound width/height is read while building the initial tree.
+    view.prepare();
+
     let mut tree = view.view();
 
     if let Some(cfg) = view.window_config() {

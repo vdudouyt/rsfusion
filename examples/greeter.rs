@@ -27,6 +27,5 @@ impl GreeterView {
 
 fn main() {
     let view = GreeterView::default();
-    let backend = widgetlab::ports::qt5::Qt5Backend::new();
-    widgetlab::runner::run(view, backend);
+    widgetlab::runner::run_default(view);
 }

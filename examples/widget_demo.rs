@@ -22,6 +22,5 @@ struct App {}
 
 fn main() {
     let view = App {};
-    let backend = widgetlab::ports::qt5::Qt5Backend::new();
-    widgetlab::runner::run(view, backend);
+    widgetlab::runner::run_default(view);
 }

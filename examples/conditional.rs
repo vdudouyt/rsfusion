@@ -21,6 +21,5 @@ fn main() {
         show: Scalar::new(true),
         visible_label: Scalar::new("yes".into()),
     };
-    let backend = widgetlab::ports::qt5::Qt5Backend::new();
-    widgetlab::runner::run(app, backend);
+    widgetlab::runner::run_default(app);
 }

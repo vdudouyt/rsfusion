@@ -423,6 +423,10 @@ impl Ctx {
                 let text = self.text_source(value)?;
                 Ok(quote!(#expr.leadingicon(#text)))
             }
+            "tooltip" => {
+                let text = self.text_source(value)?;
+                Ok(quote!(#expr.tooltip(#text)))
+            }
             "flat" => {
                 if exact_expr(value).is_some() {
                     let value = self.prop_source(value)?;

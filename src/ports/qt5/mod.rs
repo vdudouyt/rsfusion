@@ -808,6 +808,10 @@ impl Qt5Backend {
                     QProgressBar_setTextVisible(widget as *mut QProgressBar, visible);
                 }
             }
+            (PropKind::Tooltip, PropValue::Text(text)) => {
+                let qs = QString::from_str(&text);
+                QWidget_setToolTip(widget as *mut QWidget, &qs);
+            }
             (PropKind::Align, PropValue::Text(align)) => {
                 if matches!(
                     widget_kind,

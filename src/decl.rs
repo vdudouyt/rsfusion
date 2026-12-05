@@ -1270,6 +1270,10 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
         self.text_attr(PropKind::Align, value)
     }
 
+    pub fn tooltip(self, value: impl Into<TextSource<S>>) -> Self {
+        self.text_attr(PropKind::Tooltip, value)
+    }
+
     pub fn default(self, value: bool) -> Self {
         self.attr(PropKind::Default, value)
     }

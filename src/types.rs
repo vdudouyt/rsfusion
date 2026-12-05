@@ -144,6 +144,8 @@ pub enum PropKind {
     Align,
     /// Whether a progress bar draws its percentage inside itself.
     TextVisible,
+    /// Hover help text.
+    Tooltip,
     Tag,
     Canvas,
 }

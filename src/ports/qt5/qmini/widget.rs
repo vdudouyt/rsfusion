@@ -123,6 +123,10 @@ extern "C" {
     #[link_name = "_ZNK7QWidget14heightForWidthEi"]
     pub fn QWidget_heightForWidth(this: *const QWidget, w: c_int) -> c_int;
 
+    // QWidget::setToolTip(const QString&)
+    #[link_name = "_ZN7QWidget10setToolTipERK7QString"]
+    pub fn QWidget_setToolTip(this: *mut QWidget, tooltip: *const QString);
+
     // QWidget::setWindowIcon(const QIcon&)
     #[link_name = "_ZN7QWidget13setWindowIconERK5QIcon"]
     pub fn QWidget_setWindowIcon(this: *mut QWidget, icon: *const QIcon);

@@ -130,6 +130,7 @@ pub struct Button {
     #[prop(message = IconSize)] pub iconsize: Scalar<i32>,
     /// Show the button pressed, as a detail tab that is currently open does.
     #[prop(message = Down)] pub down: Scalar<bool>,
+    #[prop(message = Tooltip)] pub tooltip: Scalar<String>,
     /// The dialog's accept button — the one Enter activates.
     #[prop(message = Default)] pub default: Scalar<bool>,
     #[callback] pub onclick: Callback,

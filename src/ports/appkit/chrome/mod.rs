@@ -13,6 +13,7 @@
 //! root node, exactly like the Qt5 port.
 
 pub(super) mod menu_bar;
+pub(super) mod shortcuts;
 pub(super) mod tool_bar;
 pub(super) mod tray;
 

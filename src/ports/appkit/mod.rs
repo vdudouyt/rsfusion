@@ -797,7 +797,9 @@ impl Services for AppKitBackend {
         self.app.stopModalWithCode(code);
     }
 
-    fn install_shortcuts(&mut self, _root: EltId, _shortcuts: &[crate::shortcut::Shortcut]) {}
+    fn install_shortcuts(&mut self, root: EltId, shortcuts: &[crate::shortcut::Shortcut]) {
+        chrome::shortcuts::install(self, root, shortcuts);
+    }
 
     fn install_menu_bar(&mut self, root: EltId, entries: &[crate::menu::MenuBarEntry]) {
         chrome::menu_bar::install(self, root, entries);

@@ -77,6 +77,8 @@ pub const LAYOUT_ATTRS: &[&str] = &[
     "column",
     "colspan",
     "fixed-align",
+    "minwidth",
+    "minheight",
 ];
 
 /// Const-callable membership test. `str` equality is not available in const

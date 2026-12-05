@@ -1380,12 +1380,22 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
     }
 
     pub fn minwidth(mut self, value: i32) -> Self {
-        self.window_config().min_width = value;
+        if matches!(self.kind, WidgetKind::Window) {
+            self.window_config().min_width = value;
+        } else {
+            let height = self.ui.tree.node(self.id).min_height;
+            self.ui.tree.set_min_size(self.id, Some(value), height);
+        }
         self
     }
 
     pub fn minheight(mut self, value: i32) -> Self {
-        self.window_config().min_height = value;
+        if matches!(self.kind, WidgetKind::Window) {
+            self.window_config().min_height = value;
+        } else {
+            let width = self.ui.tree.node(self.id).min_width;
+            self.ui.tree.set_min_size(self.id, width, Some(value));
+        }
         self
     }
 

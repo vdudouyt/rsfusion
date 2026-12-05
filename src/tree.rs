@@ -119,8 +119,14 @@ pub struct Node {
     pub vert_policy_explicit: bool,
     pub fixed_width: Option<i32>,
     pub fixed_height: Option<i32>,
-    /// `fixed-align="center"` on the containing layout: centre fixed-size
-    /// children in their cells instead of stretching them over the whole cell.
+    /// Floors for the measured natural size. They do not fix an axis by
+    /// themselves, so a plain fill layout can still grow the child to its track.
+    /// A centred layout may align the child at this measured (floored) size.
+    pub min_width: Option<i32>,
+    pub min_height: Option<i32>,
+    /// `fixed-align="center"` on the containing layout: centre fixed-size and
+    /// minimum-constrained children in their cells instead of stretching them
+    /// over the whole cell.
     pub fixed_align_center: bool,
     pub tag: Option<String>,
     /// Set when this node is a native widget placed into a table cell. The
@@ -165,6 +171,8 @@ impl Node {
             vert_policy_explicit: false,
             fixed_width: None,
             fixed_height: None,
+            min_width: None,
+            min_height: None,
             fixed_align_center: false,
             tag: None,
             table_cell: None,
@@ -497,6 +505,14 @@ impl WidgetTree {
         if let Some(node) = self.arena.get_mut(id.0) {
             if let Some(w) = w { node.get_mut().fixed_width = Some(w); }
             if let Some(h) = h { node.get_mut().fixed_height = Some(h); }
+        }
+    }
+
+    /// Set natural-size floors while preserving the other axis.
+    pub fn set_min_size(&mut self, id: EltId, w: Option<i32>, h: Option<i32>) {
+        if let Some(node) = self.arena.get_mut(id.0) {
+            if let Some(w) = w { node.get_mut().min_width = Some(w); }
+            if let Some(h) = h { node.get_mut().min_height = Some(h); }
         }
     }
 

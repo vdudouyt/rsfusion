@@ -57,14 +57,24 @@ fn measure(tree: &WidgetTree, id: EltId, backend: &dyn Services) -> (i32, i32) {
         // leaf: a 150px detail pane is 150px whether it holds one label or six.
         let node = tree.node(id);
         let (w, h) = natural_size(tree, id, 0, backend);
-        (node.fixed_width.unwrap_or(w), node.fixed_height.unwrap_or(h))
+        (
+            node.fixed_width
+                .unwrap_or_else(|| w.max(node.min_width.unwrap_or(0))),
+            node.fixed_height
+                .unwrap_or_else(|| h.max(node.min_height.unwrap_or(0))),
+        )
     }
 }
 
 fn leaf_size(tree: &WidgetTree, id: EltId, backend: &dyn Services) -> (i32, i32) {
     let node = tree.node(id);
     let (w, h) = backend.query(id, QueryKind::SizeHint);
-    (node.fixed_width.unwrap_or(w), node.fixed_height.unwrap_or(h))
+    (
+        node.fixed_width
+            .unwrap_or_else(|| w.max(node.min_width.unwrap_or(0))),
+        node.fixed_height
+            .unwrap_or_else(|| h.max(node.min_height.unwrap_or(0))),
+    )
 }
 
 /// A widget hidden by an `if=` condition takes no space at all, the way
@@ -382,16 +392,26 @@ fn layout_node(
         if tree.node(id).fixed_align_center {
             let pinned_hor = !(node.hor_policy_explicit && node.hor_policy == Policy::Expanding);
             let pinned_vert = !(node.vert_policy_explicit && node.vert_policy == Policy::Expanding);
-            if let Some(fw) = node.fixed_width {
-                if pinned_hor && fw < cw {
-                    cx += (cw - fw) / 2;
-                    cw = fw;
+            // A fixed size is the obvious target. A minimum-constrained child is
+            // aligned at its measured size (which already includes the floor),
+            // so a style whose natural height is larger than the floor — Breeze
+            // versus Fusion, say — still gets the height it asked for.
+            let pin_w = node
+                .fixed_width
+                .or_else(|| node.min_width.map(|_| size_hints[i].0));
+            let pin_h = node
+                .fixed_height
+                .or_else(|| node.min_height.map(|_| size_hints[i].1));
+            if let Some(w) = pin_w {
+                if pinned_hor && w < cw {
+                    cx += (cw - w) / 2;
+                    cw = w;
                 }
             }
-            if let Some(fh) = node.fixed_height {
-                if pinned_vert && fh < ch {
-                    cy += (ch - fh) / 2;
-                    ch = fh;
+            if let Some(h) = pin_h {
+                if pinned_vert && h < ch {
+                    cy += (ch - h) / 2;
+                    ch = h;
                 }
             }
         }

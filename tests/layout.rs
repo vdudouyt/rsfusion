@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use widgetlab::layout::{column_widths, compute_layout};
+use widgetlab::layout::{column_widths, compute_layout, natural_size};
 use widgetlab::ports::dummy::DummyBackend;
 use widgetlab::ports::Services;
 use widgetlab::tree::{EltId, WidgetKind, WidgetTree};
@@ -85,6 +85,63 @@ fn a_fixed_size_leaf_centres_when_the_container_opts_in() {
 
     assert_eq!((r[&button].x, r[&button].y), (35, 8));
     assert_eq!((r[&button].width, r[&button].height), (30, 24));
+}
+
+#[test]
+fn a_minimum_size_is_a_floor_for_a_zero_sized_leaf() {
+    let mut f = Fixture::new();
+    let root = f.container(None, "HStack");
+    let spacer = f.leaf(root, WidgetKind::Spacer, "");
+    f.tree.set_min_size(spacer, Some(40), Some(30));
+
+    let (w, h) = natural_size(&f.tree, spacer, 0, &f.backend);
+    assert_eq!((w, h), (40, 30));
+
+    let r = f.layout(root, 100, 40);
+    assert!(r[&spacer].width >= 40);
+    assert!(r[&spacer].height >= 30);
+}
+
+#[test]
+fn a_fixed_size_still_wins_over_a_minimum_size() {
+    let mut f = Fixture::new();
+    let root = f.container(None, "HStack");
+    let field = f.leaf(root, WidgetKind::TextField, "x");
+    f.tree.set_min_size(field, Some(160), Some(36));
+    f.tree.set_fixed_size(field, None, Some(24));
+
+    let (w, h) = natural_size(&f.tree, field, 0, &f.backend);
+    assert_eq!((w, h), (160, 24));
+}
+
+#[test]
+fn a_minimum_height_leaf_still_fills_a_taller_track() {
+    let mut f = Fixture::new();
+    let root = f.container(None, "HStack");
+    let field = f.leaf(root, WidgetKind::TextField, "x");
+    f.tree.set_min_size(field, None, Some(30));
+
+    let r = f.layout(root, 100, 40);
+
+    // A minimum is a floor, not a pin: the leaf grows with the track.
+    assert_eq!((r[&field].x, r[&field].y), (0, 0));
+    assert_eq!(r[&field].height, 40);
+}
+
+#[test]
+fn fixed_align_centres_a_minimum_constrained_leaf_at_its_measured_size() {
+    let mut f = Fixture::new();
+    let root = f.container(None, "HStack");
+    f.tree.set_fixed_align_center(root, true);
+    let field = f.leaf(root, WidgetKind::TextField, "x");
+    f.tree.set_min_size(field, None, Some(30));
+
+    let r = f.layout(root, 100, 40);
+
+    // The measured size is already floored at 30; centre mode keeps that size
+    // so a style-provided natural height can be larger than the floor.
+    assert_eq!((r[&field].x, r[&field].y), (0, 5));
+    assert_eq!(r[&field].height, 30);
 }
 
 #[test]

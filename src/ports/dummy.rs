@@ -180,6 +180,17 @@ impl Services for DummyBackend {
     }
 
     fn install_shortcuts(&mut self, _root: EltId, _shortcuts: &[crate::shortcut::Shortcut]) {}
+
+    fn install_menu_bar(
+        &mut self,
+        _root: EltId,
+        _entries: &[crate::menu::MenuBarEntry],
+    ) {
+    }
+
+    fn quit(&mut self) {
+        self.running = false;
+    }
 }
 
 impl Backend for DummyBackend {

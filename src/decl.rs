@@ -34,6 +34,7 @@ use crate::core::attr::ToPropValue;
 use crate::core::collection::Collection;
 use crate::core::scalar::{sync_selection, ApplyPropChange, FromPropValue, Scalar, SyncModel};
 use crate::core::view::View;
+use crate::menu::MenuBarEntry;
 use crate::mpsc::{Receiver, Waker};
 use crate::shortcut::{Key, Modifiers, Shortcut};
 use crate::tree::{ConditionInfo, EltId, WidgetKind, WidgetTree};
@@ -388,6 +389,10 @@ pub struct Declarative<S: 'static> {
     repeats: Vec<RepeatEntry<S>>,
     mpscs: Vec<MpscEntry<S>>,
     shortcuts: Vec<ShortcutEntry<S>>,
+    menu_bar: Vec<MenuBarEntry>,
+    /// Dispatches a native menu action by name. The derive macro wires this to
+    /// the controller's own `handle_menu_action` when a `<MenuBar>` is present.
+    menu_action: Option<Box<dyn Fn(&mut S, &str)>>,
     externals: ExternalFields,
     config: Option<WindowConfig>,
     on_init: Option<Box<dyn Fn(&mut S)>>,
@@ -404,6 +409,8 @@ impl<S: 'static> Declarative<S> {
             repeats: Vec::new(),
             mpscs: Vec::new(),
             shortcuts: Vec::new(),
+            menu_bar: Vec::new(),
+            menu_action: None,
             externals: ExternalFields::default(),
             config: None,
             on_init: None,
@@ -521,6 +528,8 @@ impl<S: 'static> Declarative<S> {
             repeats,
             mpscs,
             shortcuts,
+            menu_bar,
+            menu_action,
             externals,
             config,
             on_init,
@@ -532,6 +541,8 @@ impl<S: 'static> Declarative<S> {
         drop(repeats);
         drop(mpscs);
         drop(shortcuts);
+        drop(menu_bar);
+        drop(menu_action);
         drop(externals);
         drop(config);
         drop(on_init);
@@ -720,6 +731,16 @@ impl<S: 'static> View for Declarative<S> {
         {
             let handler = &entry.handler;
             handler(&mut self.state.borrow_mut());
+        }
+    }
+
+    fn menu_bar(&self) -> Vec<MenuBarEntry> {
+        self.menu_bar.clone()
+    }
+
+    fn handle_menu_action(&mut self, action: &str) {
+        if let Some(handler) = &self.menu_action {
+            handler(&mut self.state.borrow_mut(), action);
         }
     }
 

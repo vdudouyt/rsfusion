@@ -53,6 +53,11 @@ pub trait Services {
     /// Install shortcuts for `root`, parented to the window currently on top
     /// (the main window or the innermost dialog).
     fn install_shortcuts(&mut self, root: EltId, shortcuts: &[Shortcut]);
+    /// Install a native menu bar across the top of the main window. A triggered
+    /// action fires `Event::MenuAction(action)` on `root`.
+    fn install_menu_bar(&mut self, root: EltId, entries: &[crate::menu::MenuBarEntry]);
+    /// Quit the application.
+    fn quit(&mut self);
 }
 
 pub trait Backend: Services {

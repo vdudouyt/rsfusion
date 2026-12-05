@@ -47,6 +47,7 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
     let ctx = Ctx::new(fields);
     let root = ctx.element(&document)?;
     let shortcuts = shortcut_regs(&document)?;
+    let menu_bar = menu_bar_regs(&document)?;
 
     let field_regs = ctx
         .fields
@@ -83,6 +84,7 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
                 #(#field_regs)*
                 #on_init
                 #(#shortcuts)*
+                #menu_bar
             }
 
             fn take_state(view: Self::View) -> Option<Self::State> {
@@ -328,6 +330,74 @@ fn attr_string(attr: &Attribute, wanted: &str) -> Result<Option<String>, String>
     })
     .map_err(|err| err.to_string())?;
     Ok(found)
+}
+
+/// Turn `<MenuBar>` into the builder calls that install a native bar. The menu
+/// entries are read at expansion time because they configure the backend, not a
+/// widget node. `handle_menu_action` is the controller method that receives the
+/// triggered action name.
+fn menu_bar_regs(document: &xml::Element) -> Result<proc_macro2::TokenStream, String> {
+    let Some(bar) = document
+        .children
+        .iter()
+        .find(|element| element.name == "MenuBar")
+    else {
+        return Ok(quote!());
+    };
+
+    let mut menus = Vec::new();
+    for menu in bar.children.iter().filter(|element| element.name == "Menu") {
+        let label = menu
+            .attr("label")
+            .or_else(|| menu.attr("title"))
+            .ok_or_else(|| "<Menu> inside <MenuBar> needs a label".to_string())?;
+        let label = LitStr::new(label, Span::call_site());
+        let mut items = Vec::new();
+        for item in &menu.children {
+            match item.name.as_str() {
+                "Separator" => items.push(quote!(widgetlab::menu::MenuItem::separator())),
+                "MenuItem" => {
+                    let text = item
+                        .attr("label")
+                        .ok_or_else(|| "<MenuItem> needs a label".to_string())?;
+                    let text = LitStr::new(text, Span::call_site());
+                    let action = item.attr("action").unwrap_or("");
+                    let action = LitStr::new(action, Span::call_site());
+                    let mut expr = quote!(widgetlab::menu::MenuItem::new(#text, #action));
+                    if let Some(icon) = item.attr("icon") {
+                        let icon = LitStr::new(icon, Span::call_site());
+                        expr = quote!(#expr.icon(#icon));
+                    }
+                    if let Some(shortcut) = item.attr("shortcut") {
+                        let shortcut = LitStr::new(shortcut, Span::call_site());
+                        expr = quote!(#expr.shortcut(#shortcut));
+                    }
+                    if let Some(checked) = item.attr("checked") {
+                        let checked = bool_from_xml(checked);
+                        expr = quote!(#expr.checked(#checked));
+                    }
+                    items.push(expr);
+                }
+                other => {
+                    return Err(format!(
+                        "unexpected child <{other}> inside <Menu>; expected <MenuItem> or <Separator>"
+                    ))
+                }
+            }
+        }
+        menus.push(quote!(
+            widgetlab::menu::MenuBarEntry::new(#label, vec![#(#items),*])
+        ));
+    }
+
+    Ok(quote! {
+        .menu_bar(vec![#(#menus),*])
+        .on_menu_action(Self::handle_menu_action)
+    })
+}
+
+fn bool_from_xml(value: &str) -> bool {
+    value.trim().is_empty() || matches!(value.trim(), "true" | "1")
 }
 
 fn shortcut_regs(document: &xml::Element) -> Result<Vec<proc_macro2::TokenStream>, String> {

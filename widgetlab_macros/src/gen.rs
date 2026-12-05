@@ -166,7 +166,12 @@ impl Ctx {
         } else {
             let mut statements = Vec::new();
             for child in &element.children {
-                if matches!(child.name.as_str(), "Children" | "Shortcuts") {
+                // Structural declarations: the menu bar becomes `menu_bar()` on
+                // the view rather than a node in this tree.
+                if matches!(
+                    child.name.as_str(),
+                    "Children" | "Shortcuts" | "MenuBar"
+                ) {
                     continue;
                 }
                 statements.push(self.element(child)?);

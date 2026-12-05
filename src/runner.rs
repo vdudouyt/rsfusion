@@ -176,6 +176,15 @@ pub fn run<V: IntoView + 'static, B: Backend + 'static>(view: V, mut backend: B)
         }
     }
 
+    // The menu bar is installed before the window is shown so QMainWindow can
+    // reserve its height in the client area the first layout sees.
+    let menu_bar = view.menu_bar();
+    if !menu_bar.is_empty() {
+        if let Some(root) = tree.root() {
+            backend.install_menu_bar(root, &menu_bar);
+        }
+    }
+
     // Put the window on screen, then lay out against the size it actually got,
     // then hand control to the view's `oninit` — which can now open a dialog
     // over a real window. Only then does the event loop start.
@@ -245,7 +254,17 @@ fn handle_event(view: &mut dyn ViewTrait, tree: &mut WidgetTree, id: EltId, even
         Event::Shortcut(action) => {
             view.handle_shortcut(&action);
         }
+        Event::MenuAction(action) => {
+            view.handle_menu_action(&action);
+        }
     }
+}
+
+/// Ask the backend's application to quit. Menu actions and toolbar buttons that
+/// close the program call this; the port decides whether that is a native
+/// `QCoreApplication::quit` or a headless stop.
+pub fn request_quit() {
+    crate::ports::with_services(|s| s.quit());
 }
 
 /// Writes a user-driven widget change into the model field behind it — the

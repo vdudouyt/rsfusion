@@ -53,6 +53,10 @@ extern "C" {
     #[link_name = "_ZN12QApplicationD2Ev"]
     pub fn QApplication_destroy(this: *mut QApplication);
 
+    /// QCoreApplication::quit() — asks the application event loop to stop.
+    #[link_name = "_ZN16QCoreApplication4quitEv"]
+    pub fn QCoreApplication_quit();
+
     /// QCoreApplication::processEvents(QFlags<QEventLoop::ProcessEventsFlag>)
     /// — single-arg overload that HONORS the WaitForMoreEvents flag (0x04)
     /// and blocks until at least one event arrives. Returns bool (we

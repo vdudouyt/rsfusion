@@ -160,6 +160,9 @@ pub struct Qt5Backend {
     wake_state: Arc<WakeState>,
     root_id: Option<EltId>,
     main_window_registered: bool,
+    /// Set by `quit()`; `run_event_loop` is a hand-rolled `processEvents` loop,
+    /// so QCoreApplication::quit alone would not unwind it.
+    quitting: bool,
 }
 
 impl Qt5Backend {
@@ -198,6 +201,7 @@ impl Qt5Backend {
             wake_state: Arc::new(WakeState::new()),
             root_id: None,
             main_window_registered: false,
+            quitting: false,
         };
         unsafe { backend.init_qt() };
         if !backend.main_window.is_null() {
@@ -1896,6 +1900,69 @@ impl Services for Qt5Backend {
         }
     }
 
+    fn install_menu_bar(&mut self, root: EltId, entries: &[crate::menu::MenuBarEntry]) {
+        if self.main_window.is_null() {
+            return;
+        }
+        unsafe {
+            let bar = self.alloc_child::<QMenuBar>();
+            QMenuBar_init(bar, self.main_window as *mut QWidget);
+            QMainWindow_setMenuBar(
+                self.main_window as *mut QMainWindow,
+                bar,
+            );
+            let self_ptr: *mut Qt5Backend = self;
+            for entry in entries {
+                let title = QString::from_str(&entry.label);
+                let menu = QMenuBar_addMenu(bar, &title);
+                if menu.is_null() {
+                    continue;
+                }
+                for item in &entry.items {
+                    if item.separator {
+                        QMenu_addSeparator(menu);
+                        continue;
+                    }
+                    let text = QString::from_str(&item.label);
+                    let action = QMenu_addAction(menu, &text);
+                    if action.is_null() {
+                        continue;
+                    }
+                    if let Some(name) = &item.icon {
+                        let mut icon = self.make_icon(name);
+                        QAction_setIcon(action, &icon);
+                        QIcon_destroy(&mut icon as *mut QIcon);
+                    }
+                    if let Some(shortcut) = &item.shortcut {
+                        let seq = self.alloc_child::<QKeySequence>();
+                        let seq_text = QString::from_str(shortcut);
+                        QKeySequence_initFromString(seq, &seq_text, 1); // PortableText
+                        QAction_setShortcut(action, seq);
+                        // QAction copied it; nothing parents the value type.
+                        QKeySequence_destroy(seq);
+                        cpp_operator_delete(seq as *mut u8);
+                    }
+                    if let Some(checked) = item.checked {
+                        QAction_setCheckable(action, true);
+                        QAction_setChecked(action, checked);
+                    }
+                    if let Some(name) = &item.action {
+                        let action_name = name.clone();
+                        connect_action_triggered(action, move || {
+                            (&mut *self_ptr)
+                                .fire_event(root, Event::MenuAction(action_name.clone()));
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    fn quit(&mut self) {
+        self.quitting = true;
+        unsafe { QCoreApplication_quit() };
+    }
+
     fn install_shortcuts(&mut self, root: EltId, shortcuts: &[crate::shortcut::Shortcut]) {
         for sc in shortcuts {
             let action = sc.action.clone().unwrap_or_default();
@@ -2063,6 +2130,9 @@ impl Backend for Qt5Backend {
                     if let Some(rid) = self.root_id {
                         self.fire_event(rid, Event::Tick);
                     }
+                }
+                if self.quitting {
+                    break;
                 }
                 if !self.main_window.is_null()
                     && !QWidget_isVisibleTo(self.main_window as *const QWidget, std::ptr::null())

@@ -19,7 +19,7 @@ use std::collections::HashMap;
 
 use super::super::AppKitBackend;
 use crate::tree::{EltId, Event};
-use crate::types::{PropKind, PropValue};
+use crate::types::{PropKind, PropValue, QueryKind};
 use objc2::rc::Retained;
 use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass};
 use objc2_app_kit::{NSScroller, NSScrollerPart, NSScrollerStyle, NSView};
@@ -85,6 +85,10 @@ impl ScrollBarState {
     /// Map one action from the native scroller to a new template value. A knob
     /// drag reports the knob position; the page and line parts report the same
     /// place the Qt scroll bar moves to when its groove is clicked.
+    // The line-step parts and their arrows are deprecated on macOS but still
+    // delivered for legacy scrollers; there is no replacement for a widget that
+    // is a scroll bar rather than part of a scroll view.
+    #[allow(deprecated)]
     fn value_for_part(&self, part: NSScrollerPart, position: f64) -> Option<i64> {
         if part == NSScrollerPart::Knob || part == NSScrollerPart::KnobSlot {
             Some(self.value_at(position))
@@ -172,6 +176,24 @@ impl ScrollBarTarget {
         let this = Self::alloc().set_ivars(ScrollBarTargetIvars::new(backend, id));
         unsafe { msg_send![super(this), init] }
     }
+}
+
+/// The size a scroller of this axis asks for. `NSScroller` reports (0, 0), and
+/// a horizontal bar laid out at the vertical default (20x100) leaves a tall
+/// empty cell, so the module answers for it.
+pub(super) fn query(
+    _backend: &AppKitBackend,
+    id: EltId,
+    _view: &NSView,
+    what: QueryKind,
+) -> Option<(i32, i32)> {
+    let horizontal = with_state(id, |state| state.horizontal);
+    Some(match (what, horizontal) {
+        (QueryKind::SizeHint, true) => (100, 16),
+        (QueryKind::SizeHint, false) => (16, 100),
+        (QueryKind::MinSizeHint, true) => (40, 16),
+        (QueryKind::MinSizeHint, false) => (16, 40),
+    })
 }
 
 pub(super) fn create(backend: &mut AppKitBackend, id: EltId, parent: &NSView) -> Retained<NSView> {
@@ -263,6 +285,9 @@ fn new_scroller(backend: &mut AppKitBackend, id: EltId, horizontal: bool) -> Ret
     // the user scrolls or hovers. A `QScrollBar` is always visible, and so is
     // the widget a template lays out explicitly, so ask for the legacy style.
     scroller.setScrollerStyle(NSScrollerStyle::Legacy);
+    // A standalone `NSScroller` starts out disabled (a scroll view enables the
+    // one it owns), and a disabled scroller draws no knob at all.
+    scroller.setEnabled(true);
 
     let target = ScrollBarTarget::new(backend as *mut AppKitBackend, id);
     unsafe {
@@ -293,6 +318,10 @@ fn rebuild(backend: &mut AppKitBackend, id: EltId, old: &NSScroller, horizontal:
 
 /// Push the side table's position and knob share into the native scroller.
 /// Programmatic writes are muted: they are model updates, not user scrolling.
+// `setFloatValue:knobProportion:` is the only setter that moves the knob rect;
+// the separate `setDoubleValue`/`setKnobProportion` pair is deprecated too and
+// does not. AppKit has no replacement for the one-shot call.
+#[allow(deprecated)]
 fn sync(backend: &mut AppKitBackend, scroller: &NSScroller, id: EltId) {
     let (position, proportion) =
         with_state(id, |state| (state.position(), state.knob_proportion()));

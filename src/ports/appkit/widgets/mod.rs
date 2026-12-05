@@ -51,7 +51,7 @@ mod window;
 
 use super::AppKitBackend;
 use crate::tree::{EltId, WidgetKind};
-use crate::types::{PropKind, PropValue};
+use crate::types::{PropKind, PropValue, QueryKind};
 use objc2::rc::Retained;
 use objc2_app_kit::NSView;
 
@@ -95,6 +95,26 @@ pub(super) fn create(
         WidgetKind::RichTextArea => rich_text_area::create(backend, id, parent),
         WidgetKind::ScrollBar => scroll_bar::create(backend, id, parent),
         WidgetKind::Hyperlink => hyperlink::create(backend, id, parent),
+    }
+}
+
+/// A widget that measures itself better than the generic
+/// `fittingSize`/`intrinsicContentSize` path can. Returning `None` leaves the
+/// measurement to the backend.
+///
+/// This exists for views whose size depends on state the backend cannot see:
+/// a scroll bar's axis lives in its module (an `NSScroller` reports nothing
+/// useful), and the table/tree will need the same hook for their column and
+/// row layout.
+pub(super) fn query(
+    backend: &AppKitBackend,
+    id: EltId,
+    view: &NSView,
+    what: QueryKind,
+) -> Option<(i32, i32)> {
+    match backend.kind_of(id) {
+        Some(WidgetKind::ScrollBar) => scroll_bar::query(backend, id, view, what),
+        _ => None,
     }
 }
 

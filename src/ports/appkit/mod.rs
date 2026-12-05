@@ -492,6 +492,12 @@ impl Services for AppKitBackend {
             return support::fallback_query(kind, what);
         };
 
+        // A widget may know better than AppKit's generic measurement; the
+        // scroll bar's axis, for one, is invisible to the native view.
+        if let Some(size) = widgets::query(self, id, view, what) {
+            return size;
+        }
+
         if kind == Some(WidgetKind::Container) || kind == Some(WidgetKind::Window) {
             return (0, 0);
         }

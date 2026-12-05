@@ -114,6 +114,7 @@ pub(super) fn query(
 ) -> Option<(i32, i32)> {
     match backend.kind_of(id) {
         Some(WidgetKind::ScrollBar) => scroll_bar::query(backend, id, view, what),
+        Some(WidgetKind::TextArea) => text_area::query(backend, id, view, what),
         _ => None,
     }
 }

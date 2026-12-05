@@ -7,10 +7,78 @@ edition = "2021"
 indextree = "4.8.1"
 widgetlab_macros = { path = "widgetlab_macros" }
 
+# AppKit is the macOS port's only native dependency. The feature list is the
+# union the whole port needs, kept here so the widget modules never have to
+# touch the manifest.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", features = [
+    "NSString",
+    "NSArray",
+    "NSData",
+    "NSDate",
+    "NSDictionary",
+    "NSEnumerator",
+    "NSGeometry",
+    "NSNotification",
+    "NSObject",
+    "NSRunLoop",
+    "NSURL",
+    "NSValue",
+] }
+objc2-app-kit = { version = "0.3.2", features = [
+    "NSAlert",
+    "NSAppearance",
+    "NSApplication",
+    "NSBezierPath",
+    "NSBitmapImageRep",
+    "NSBox",
+    "NSButton",
+    "NSColor",
+    "NSColorPanel",
+    "NSComboBox",
+    "NSControl",
+    "NSDatePicker",
+    "NSEvent",
+    "NSFont",
+    "NSFontManager",
+    "NSFontPanel",
+    "NSGraphics",
+    "NSGraphicsContext",
+    "NSImage",
+    "NSLayoutConstraint",
+    "NSMenu",
+    "NSMenuItem",
+    "NSOpenPanel",
+    "NSOutlineView",
+    "NSPasteboard",
+    "NSPopUpButton",
+    "NSProgressIndicator",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSSavePanel",
+    "NSScreen",
+    "NSScrollView",
+    "NSSearchField",
+    "NSSlider",
+    "NSSplitView",
+    "NSStatusBar",
+    "NSStatusItem",
+    "NSTabView",
+    "NSTableView",
+    "NSText",
+    "NSTextField",
+    "NSTextView",
+    "NSToolbar",
+    "NSView",
+    "NSWindow",
+] }
+
 [dev-dependencies]
 
 # Unsafe is confined to the native backend boundary in src/ports/, where the Qt5
-# FFI and the thread-local active view/tree live. Every other target in the
-# package (lib, tests, examples, build script) is checked by this lint.
+# FFI, the AppKit FFI and the thread-local active view/tree live. Every other
+# target in the package (lib, tests, examples, build script) is checked by this
+# lint.
 [lints.rust]
 unsafe_code = "deny"

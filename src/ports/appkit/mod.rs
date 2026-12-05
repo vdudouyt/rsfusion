@@ -1,0 +1,872 @@
+//! AppKit ("Cocoa") native backend for widgetlab.
+//!
+//! The shape is the same as the Qt5 port: every widget is a native `NSView`
+//! and all of them are siblings under the window's content view (a flat
+//! hierarchy — the layout pass hands out window-absolute rectangles), so the
+//! port only has to move native views around. AppKit's coordinate space is
+//! bottom-left, so [`support::ns_rect`] flips `y` against the content view's
+//! height on the way in; nothing above this module knows about that.
+//!
+//! Threading: AppKit is main-thread-only. [`Services::wake`] hops to the main
+//! queue with `dispatch_async_f`, and native callbacks (target/action, text
+//! field and window delegates) re-enter the installed event handler through a
+//! raw pointer, exactly like the Qt5 port, so a modal
+//! `runModalForWindow:` loop can keep dispatching while the outer call is
+//! still on the stack.
+//!
+//! Retina: layout is in points, as AppKit and Qt both define them, so none of
+//! the geometry below is scaled. `backingScaleFactor` only matters to code
+//! that allocates its own pixel buffers — see [`crate::canvas`] consumers.
+
+mod support;
+mod targets;
+mod widgets;
+
+use crate::menu::MenuItem;
+use crate::ports::{Backend, MsgBoxKind, Services};
+use crate::tree::{EltId, Event, EventKind, InboundUpdate, OutboundUpdate, WidgetKind};
+use crate::types::*;
+
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{MainThreadMarker, Message};
+use objc2_app_kit::*;
+use objc2_foundation::*;
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+extern "C" {
+    /// The main dispatch queue. `dispatch_get_main_queue()` is an inline C
+    /// function in `<dispatch/dispatch.h>`, so the symbol it stands for is the
+    /// queue itself.
+    static _dispatch_main_q: c_void;
+    fn dispatch_async_f(queue: *mut c_void, context: *mut c_void, work: extern "C" fn(*mut c_void));
+}
+
+/// The cross-thread half of `wake()`.
+///
+/// `backend` is an `Option<usize>` rather than a raw pointer so the waker can
+/// be `Send + Sync`. It is cleared in `Drop`, which is what stops a queued
+/// wake-up from touching a backend that is already gone.
+struct WakeState {
+    pending: AtomicBool,
+    backend: Mutex<usize>,
+}
+
+/// One open window: the native window, the content view its widgets are
+/// parented to, and whether it has been put on screen yet. Before that the
+/// layout falls back to the declared size.
+struct WindowEntry {
+    window: Retained<NSWindow>,
+    content: Retained<NSView>,
+    on_screen: bool,
+}
+
+pub struct AppKitBackend {
+    app: Retained<NSApplication>,
+    mtm: MainThreadMarker,
+    main_window: Retained<NSWindow>,
+    main_content: Retained<NSView>,
+    main_registered: bool,
+    windows: HashMap<EltId, WindowEntry>,
+    /// Window nodes from the main window outwards, one entry per open dialog.
+    /// New widgets are parented to the top entry, and `exec_modal`/`end_modal`
+    /// act on it, so nested dialogs unwind in order.
+    window_stack: Vec<EltId>,
+    widgets: HashMap<EltId, Retained<NSView>>,
+    kinds: HashMap<EltId, WidgetKind>,
+    /// Last text sent to each widget. An unchanged `setStringValue` moves the
+    /// caret to the end, so text fields compare against this before writing.
+    texts: HashMap<EltId, String>,
+    /// Native target/delegate objects, kept alive for as long as the widget
+    /// exists: `target` and `delegate` are weak properties.
+    targets: HashMap<EltId, Vec<Retained<AnyObject>>>,
+    /// The node each retained target belongs to, keyed by its address. Native
+    /// callbacks only get the object, not the element id.
+    object_ids: HashMap<usize, EltId>,
+    event_handler: Option<Box<dyn FnMut(&mut AppKitBackend, EltId, Event)>>,
+    pending_outbound: Vec<OutboundUpdate>,
+    /// Set while a programmatic text write runs, so the field's delegate does
+    /// not report the echo back as a user edit.
+    suppress_echo: bool,
+    wake_state: Arc<WakeState>,
+    root_id: Option<EltId>,
+    quitting: bool,
+}
+
+impl AppKitBackend {
+    pub fn new() -> Self {
+        let mtm =
+            MainThreadMarker::new().expect("the AppKit backend must be created on the main thread");
+        let app = NSApplication::sharedApplication(mtm);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                mtm.alloc(),
+                NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(400.0, 300.0)),
+                NSWindowStyleMask::Titled
+                    | NSWindowStyleMask::Closable
+                    | NSWindowStyleMask::Miniaturizable
+                    | NSWindowStyleMask::Resizable,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        unsafe { window.setReleasedWhenClosed(false) };
+        let content = window.contentView().expect("NSWindow has a content view");
+
+        Self {
+            app,
+            mtm,
+            main_window: window,
+            main_content: content,
+            main_registered: false,
+            windows: HashMap::new(),
+            window_stack: Vec::new(),
+            widgets: HashMap::new(),
+            kinds: HashMap::new(),
+            texts: HashMap::new(),
+            targets: HashMap::new(),
+            object_ids: HashMap::new(),
+            event_handler: None,
+            pending_outbound: Vec::new(),
+            suppress_echo: false,
+            wake_state: Arc::new(WakeState {
+                pending: AtomicBool::new(false),
+                backend: Mutex::new(0),
+            }),
+            root_id: None,
+            quitting: false,
+        }
+    }
+
+    pub(crate) fn mtm(&self) -> MainThreadMarker {
+        self.mtm
+    }
+
+    pub(crate) fn kind_of(&self, id: EltId) -> Option<WidgetKind> {
+        self.kinds.get(&id).copied()
+    }
+
+    /// True while a programmatic text write runs. A text field's delegate uses
+    /// this to ignore the change notification the write itself produces.
+    pub(crate) fn is_echoing(&self) -> bool {
+        self.suppress_echo
+    }
+
+    /// Keep a native target or delegate alive for `id` and teach the callback
+    /// dispatcher which node it belongs to.
+    pub(crate) fn retain_target<T: Message>(&mut self, id: EltId, obj: Retained<T>) {
+        let ptr = Retained::as_ptr(&obj) as usize;
+        self.object_ids.insert(ptr, id);
+        let any: Retained<AnyObject> = unsafe { Retained::cast_unchecked(obj) };
+        self.targets.entry(id).or_default().push(any);
+    }
+
+    /// The node a retained target belongs to, for callbacks that only carry
+    /// the native object.
+    pub(crate) fn id_of_target(&self, object: usize) -> Option<EltId> {
+        self.object_ids.get(&object).copied()
+    }
+
+    /// Invoke the installed event handler.
+    ///
+    /// The handler is owned by `self` yet needs `&mut self` to push updates
+    /// back, so it is called through a raw pointer rather than moved out. This
+    /// has to stay re-entrant: `runModalForWindow:` dispatches every click and
+    /// keystroke of the dialog from inside this call, and taking the handler
+    /// out would silently drop them.
+    pub fn fire_event(&mut self, id: EltId, event: Event) {
+        let Some(handler) = self.event_handler.as_mut() else {
+            return;
+        };
+        let handler: *mut Box<dyn FnMut(&mut AppKitBackend, EltId, Event)> = handler;
+        unsafe { (*handler)(self, id, event) };
+    }
+
+    /// Fire `event` on the node whose native target `object` is.
+    pub fn fire_target_event(&mut self, object: usize, event: Event) {
+        if let Some(id) = self.id_of_target(object) {
+            self.fire_event(id, event);
+        }
+    }
+
+    fn native_parent(&self) -> Option<Retained<NSView>> {
+        self.window_stack
+            .last()
+            .and_then(|id| self.windows.get(id))
+            .map(|entry| entry.content.clone())
+    }
+
+    /// The height of the innermost window's content view, used to flip the
+    /// top-left coordinates the layout emits into AppKit's bottom-left space.
+    fn content_height(&self) -> f64 {
+        self.window_stack
+            .last()
+            .and_then(|id| self.windows.get(id))
+            .map(|entry| entry.content.bounds().size.height)
+            .unwrap_or(0.0)
+    }
+
+    fn create_window(&mut self, id: EltId) {
+        if self.main_registered {
+            let window = unsafe {
+                NSWindow::initWithContentRect_styleMask_backing_defer(
+                    self.mtm.alloc(),
+                    NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(320.0, 200.0)),
+                    NSWindowStyleMask::Titled | NSWindowStyleMask::Resizable,
+                    NSBackingStoreType::Buffered,
+                    false,
+                )
+            };
+            unsafe { window.setReleasedWhenClosed(false) };
+            // Deliberately not shown here: the dialog's children arrive in
+            // later updates, and `exec_modal` is what puts it on screen.
+            window.center();
+            let content = window.contentView().expect("dialog has a content view");
+            self.windows.insert(
+                id,
+                WindowEntry {
+                    window: window.clone(),
+                    content: content.clone(),
+                    on_screen: false,
+                },
+            );
+            self.window_stack.push(id);
+            self.kinds.insert(id, WidgetKind::Window);
+            self.widgets.insert(id, content);
+            self.attach_window_delegate(id, &window);
+        } else {
+            self.main_registered = true;
+            self.windows.insert(
+                id,
+                WindowEntry {
+                    window: self.main_window.clone(),
+                    content: self.main_content.clone(),
+                    on_screen: false,
+                },
+            );
+            self.window_stack.push(id);
+            self.kinds.insert(id, WidgetKind::Window);
+            self.widgets.insert(id, self.main_content.clone());
+            let window = self.main_window.clone();
+            self.attach_window_delegate(id, &window);
+        }
+    }
+
+    fn attach_window_delegate(&mut self, id: EltId, window: &NSWindow) {
+        let delegate = targets::WindowDelegate::new(self.mtm, self as *mut Self, id);
+        window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        self.retain_target(id, delegate);
+    }
+
+    fn create_widget(&mut self, id: EltId, _parent: Option<EltId>, kind: WidgetKind) {
+        if kind == WidgetKind::Window {
+            widgets::create_window(self, id);
+            return;
+        }
+        let Some(parent) = self.native_parent() else {
+            return;
+        };
+        let view = widgets::create(self, id, &parent, kind);
+        self.widgets.insert(id, view);
+        self.kinds.insert(id, kind);
+    }
+
+    fn destroy_widget(&mut self, id: EltId) {
+        let was_window = self.kinds.get(&id) == Some(&WidgetKind::Window);
+        if was_window {
+            if let Some(entry) = self.windows.remove(&id) {
+                entry.window.close();
+            }
+            self.window_stack.retain(|&entry| entry != id);
+        }
+        if let Some(view) = self.widgets.remove(&id) {
+            view.removeFromSuperview();
+        }
+        self.kinds.remove(&id);
+        self.texts.remove(&id);
+        if let Some(objects) = self.targets.remove(&id) {
+            for object in objects {
+                let ptr = Retained::as_ptr(&object) as usize;
+                self.object_ids.remove(&ptr);
+            }
+        }
+    }
+
+    fn apply_prop(&mut self, id: EltId, prop: PropKind, value: PropValue) {
+        let Some(kind) = self.kinds.get(&id).copied() else {
+            return;
+        };
+        let Some(view) = self.widgets.get(&id).cloned() else {
+            return;
+        };
+
+        // Each widget module consumes the props whose meaning is specific to
+        // it; the shared match below covers the vocabulary every view shares.
+        if widgets::apply(self, id, &view, prop, &value) {
+            return;
+        }
+
+        match (&prop, &value) {
+            (PropKind::Text, PropValue::Text(text)) => {
+                let unchanged = self.texts.get(&id) == Some(text);
+                self.texts.insert(id, text.clone());
+                match kind {
+                    WidgetKind::Button | WidgetKind::RadioButton | WidgetKind::CheckBox => {
+                        if let Some(button) = view.downcast_ref::<NSButton>() {
+                            button.setTitle(&support::ns_string(text));
+                        }
+                    }
+                    WidgetKind::Text | WidgetKind::Hyperlink | WidgetKind::Image => {
+                        if let Some(label) = view.downcast_ref::<NSTextField>() {
+                            label.setStringValue(&support::ns_string(text));
+                        }
+                    }
+                    WidgetKind::TextField => {
+                        // Writing the same text back into an editor would move
+                        // the caret to the end mid-typing.
+                        if unchanged {
+                            return;
+                        }
+                        if let Some(field) = view.downcast_ref::<NSTextField>() {
+                            self.suppress_echo = true;
+                            field.setStringValue(&support::ns_string(text));
+                            self.suppress_echo = false;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            (PropKind::Title, PropValue::Text(title)) => {
+                if kind == WidgetKind::Window {
+                    if let Some(entry) = self.windows.get(&id) {
+                        entry.window.setTitle(&support::ns_string(title));
+                    }
+                }
+            }
+            (PropKind::Geometry, PropValue::Rect(rect)) => {
+                if kind == WidgetKind::Window {
+                    if let Some(entry) = self.windows.get(&id) {
+                        entry.window.setContentSize(NSSize::new(
+                            rect.width.max(0) as f64,
+                            rect.height.max(0) as f64,
+                        ));
+                    }
+                } else {
+                    let frame = support::ns_rect(*rect, self.content_height());
+                    view.setFrame(frame);
+                }
+            }
+            (PropKind::MinimumSize, PropValue::Rect(rect)) => {
+                if kind == WidgetKind::Window {
+                    if let Some(entry) = self.windows.get(&id) {
+                        entry.window.setContentMinSize(NSSize::new(
+                            rect.width.max(0) as f64,
+                            rect.height.max(0) as f64,
+                        ));
+                    }
+                }
+            }
+            (PropKind::Enabled, PropValue::Bool(enabled)) => {
+                if let Some(control) = view.downcast_ref::<NSControl>() {
+                    control.setEnabled(*enabled);
+                }
+            }
+            (PropKind::Visible, PropValue::Bool(visible)) => {
+                view.setHidden(!visible);
+            }
+            (PropKind::Tooltip, PropValue::Text(text)) => {
+                view.setToolTip(Some(&support::ns_string(text)));
+            }
+            (PropKind::Placeholder, PropValue::Text(text)) => {
+                if let Some(field) = view.downcast_ref::<NSTextField>() {
+                    field.setPlaceholderString(Some(&support::ns_string(text)));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn window_id_of(&self, ptr: usize) -> Option<EltId> {
+        self.windows
+            .iter()
+            .find(|(_, entry)| Retained::as_ptr(&entry.window) as usize == ptr)
+            .map(|(id, _)| *id)
+    }
+
+    /// `windowDidResize:` — the layout re-runs on any event, so all this has to
+    /// do is tell the runner that the client area changed.
+    pub(crate) fn on_window_resize(&mut self, window: usize) {
+        if let Some(id) = self.window_id_of(window) {
+            self.fire_event(id, Event::Resized);
+        }
+    }
+
+    /// `windowWillClose:` — closing the main window quits, like `QApplication`
+    /// does when its last window goes away.
+    pub(crate) fn on_window_close(&mut self, window: usize) {
+        if let Some(id) = self.window_id_of(window) {
+            if self.window_stack.first() == Some(&id) {
+                self.quit();
+            }
+        }
+    }
+
+    fn on_wake(&mut self) {
+        if let Some(root) = self.root_id {
+            self.fire_event(root, Event::Tick);
+        }
+    }
+
+    fn post_wake(&self) {
+        let state = Arc::clone(&self.wake_state);
+        let context = Arc::into_raw(state) as *mut c_void;
+        let queue = unsafe { &_dispatch_main_q as *const c_void as *mut c_void };
+        unsafe { dispatch_async_f(queue, context, wake_trampoline) };
+    }
+}
+
+/// Runs on the main queue. Rebuilds the `Arc` the sender leaked into the
+/// dispatch context and hands the wake-up to the backend, if it is still alive.
+extern "C" fn wake_trampoline(context: *mut c_void) {
+    let state = unsafe { Arc::from_raw(context as *const WakeState) };
+    state.pending.store(false, Ordering::SeqCst);
+    let backend = *state.backend.lock().expect("wake mutex poisoned");
+    if backend != 0 {
+        unsafe { (*(backend as *mut AppKitBackend)).on_wake() };
+    }
+}
+
+impl Drop for AppKitBackend {
+    fn drop(&mut self) {
+        *self.wake_state.backend.lock().expect("wake mutex poisoned") = 0;
+    }
+}
+
+impl Default for AppKitBackend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Services for AppKitBackend {
+    fn push_updates(&mut self, updates: Vec<InboundUpdate>) {
+        for update in updates {
+            match update {
+                InboundUpdate::Create { id, parent, kind } => {
+                    if self.root_id.is_none() {
+                        self.root_id = Some(id);
+                    }
+                    self.create_widget(id, parent, kind);
+                }
+                InboundUpdate::Destroy { id } => self.destroy_widget(id),
+                InboundUpdate::SetProp {
+                    id,
+                    prop: (kind, value),
+                } => self.apply_prop(id, kind, value),
+                InboundUpdate::SetCell { .. } => {
+                    // Native widgets embedded in table cells arrive with the
+                    // table implementation; the view-less backend ignores them.
+                }
+            }
+        }
+    }
+
+    fn pull_updates(&mut self) -> Vec<OutboundUpdate> {
+        std::mem::take(&mut self.pending_outbound)
+    }
+
+    fn process_events(&mut self) {
+        // `NSApplication::run` owns the loop. This single-step entry point is
+        // only meaningful to backends that poll; there is nothing to do here.
+    }
+
+    fn query(&self, id: EltId, what: QueryKind) -> (i32, i32) {
+        let kind = self.kinds.get(&id).copied();
+        let Some(view) = self.widgets.get(&id) else {
+            return support::fallback_query(kind, what);
+        };
+
+        if kind == Some(WidgetKind::Container) || kind == Some(WidgetKind::Window) {
+            return (0, 0);
+        }
+
+        let fitting = view.fittingSize();
+        let intrinsic = view.intrinsicContentSize();
+        let (mut width, mut height) = match what {
+            QueryKind::SizeHint => (fitting.width, fitting.height),
+            QueryKind::MinSizeHint => (intrinsic.width, intrinsic.height),
+        };
+        // AppKit uses -1 for "no opinion on this axis".
+        if width < 0.0 {
+            width = fitting.width;
+        }
+        if height < 0.0 {
+            height = fitting.height;
+        }
+
+        match kind {
+            Some(
+                WidgetKind::TextField
+                | WidgetKind::SpinBox
+                | WidgetKind::DoubleSpinBox
+                | WidgetKind::DatePicker
+                | WidgetKind::TimePicker,
+            ) => {
+                // An editable field reports no width at all: its fitting size
+                // is (0, line height). Qt's hint is a fixed 150; keep that as
+                // the size hint and a narrower floor for squeezing layouts.
+                width = match what {
+                    QueryKind::SizeHint => fitting.width.max(150.0),
+                    QueryKind::MinSizeHint => 50.0,
+                };
+                if height <= 0.0 {
+                    height = 22.0;
+                }
+            }
+            Some(WidgetKind::Spacer) => return (0, 0),
+            Some(WidgetKind::HLine) => return (0, 2),
+            Some(WidgetKind::VLine) => return (2, 0),
+            _ => {}
+        }
+
+        if width <= 0.0 && height <= 0.0 {
+            return support::fallback_query(kind, what);
+        }
+        (width.round() as i32, height.round() as i32)
+    }
+
+    fn msgbox(&mut self, kind: MsgBoxKind, title: &str, msg: &str) {
+        if in_snapshot_mode() {
+            eprintln!("widgetlab: snapshot: msgbox {title}: {msg}");
+            return;
+        }
+        let alert = NSAlert::new(self.mtm);
+        alert.setMessageText(&support::ns_string(title));
+        alert.setInformativeText(&support::ns_string(msg));
+        alert.addButtonWithTitle(&support::ns_string("OK"));
+        alert.setAlertStyle(match kind {
+            MsgBoxKind::Info => NSAlertStyle::Informational,
+            MsgBoxKind::Warning => NSAlertStyle::Warning,
+            MsgBoxKind::Error => NSAlertStyle::Critical,
+        });
+        alert.runModal();
+    }
+
+    fn confirm(&mut self, title: &str, msg: &str) -> bool {
+        if in_snapshot_mode() {
+            eprintln!("widgetlab: snapshot: confirm {title}: {msg}");
+            return false;
+        }
+        let alert = NSAlert::new(self.mtm);
+        alert.setMessageText(&support::ns_string(title));
+        alert.setInformativeText(&support::ns_string(msg));
+        alert.addButtonWithTitle(&support::ns_string("OK"));
+        alert.addButtonWithTitle(&support::ns_string("Cancel"));
+        alert.runModal() == NSAlertFirstButtonReturn
+    }
+
+    fn open_file_dialog(&mut self, _title: &str, _filter: &str) -> Option<PathBuf> {
+        None
+    }
+
+    fn save_file_dialog(&mut self, _title: &str, _filter: &str) -> Option<PathBuf> {
+        None
+    }
+
+    fn pick_directory_dialog(&mut self, _title: &str) -> Option<PathBuf> {
+        None
+    }
+
+    fn set_clipboard_text(&mut self, _text: &str) {}
+
+    fn show_context_menu(&mut self, _items: &[MenuItem]) -> Option<usize> {
+        None
+    }
+
+    fn color_dialog(&mut self, _initial: Color) -> Option<Color> {
+        None
+    }
+
+    fn font_dialog(&mut self, _initial: Font) -> Option<Font> {
+        None
+    }
+
+    fn input_text(
+        &mut self,
+        _title: &str,
+        _label: &str,
+        _initial: &str,
+        _password: bool,
+    ) -> Option<String> {
+        None
+    }
+
+    fn input_int(
+        &mut self,
+        _title: &str,
+        _label: &str,
+        _initial: i64,
+        _min: i64,
+        _max: i64,
+        _step: i64,
+    ) -> Option<i64> {
+        None
+    }
+
+    fn input_double(
+        &mut self,
+        _title: &str,
+        _label: &str,
+        _initial: f64,
+        _min: f64,
+        _max: f64,
+        _decimals: i32,
+    ) -> Option<f64> {
+        None
+    }
+
+    fn input_item(
+        &mut self,
+        _title: &str,
+        _label: &str,
+        _items: &[String],
+        _current: usize,
+        _editable: bool,
+    ) -> Option<usize> {
+        None
+    }
+
+    fn progress_dialog_open(
+        &mut self,
+        _title: &str,
+        _label: &str,
+        _min: i64,
+        _max: i64,
+        _cancelable: bool,
+    ) -> u64 {
+        0
+    }
+
+    fn progress_dialog_set_value(&mut self, _id: u64, _value: i64, _label: &str) {}
+
+    fn progress_dialog_cancelled(&self, _id: u64) -> bool {
+        false
+    }
+
+    fn progress_dialog_close(&mut self, _id: u64) -> bool {
+        false
+    }
+
+    fn window_handle(&self) -> WindowHandle {
+        WindowHandle(Retained::as_ptr(&self.main_window) as usize)
+    }
+
+    fn style_name(&self) -> String {
+        let name = self.app.effectiveAppearance().name().to_string();
+        if name.contains("Dark") {
+            "dark-aqua".to_string()
+        } else {
+            "aqua".to_string()
+        }
+    }
+
+    fn natural_button_size(
+        &self,
+        text: Option<&str>,
+        _icon: Option<&str>,
+        _icon_size: i32,
+        _flat: bool,
+    ) -> (i32, i32) {
+        let button = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &support::ns_string(text.unwrap_or("")),
+                None,
+                None,
+                self.mtm,
+            )
+        };
+        let size = button.fittingSize();
+        (size.width.round() as i32, size.height.round() as i32)
+    }
+
+    fn content_size(&self) -> Option<(i32, i32)> {
+        let entry = self
+            .window_stack
+            .last()
+            .and_then(|id| self.windows.get(id))?;
+        if !entry.on_screen {
+            return None;
+        }
+        let size = entry.content.bounds().size;
+        let (width, height) = (size.width.round() as i32, size.height.round() as i32);
+        (width > 0 && height > 0).then_some((width, height))
+    }
+
+    fn wake(&self) {
+        if self.wake_state.pending.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.post_wake();
+    }
+
+    fn waker(&self) -> crate::mpsc::Waker {
+        let state = Arc::clone(&self.wake_state);
+        crate::mpsc::Waker::new(move || {
+            // Coalesce a burst of sends into one main-queue hop: the single
+            // Tick that follows drains the whole channel.
+            if state.pending.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let context = Arc::into_raw(Arc::clone(&state)) as *mut c_void;
+            let queue = unsafe { &_dispatch_main_q as *const c_void as *mut c_void };
+            unsafe { dispatch_async_f(queue, context, wake_trampoline) };
+        })
+    }
+
+    fn exec_modal(&mut self, id: EltId) -> bool {
+        let Some(entry) = self.windows.get_mut(&id) else {
+            return false;
+        };
+        if in_snapshot_mode() {
+            // A modal loop would never be dismissed by the harness; leave the
+            // dialog unshown so the run can still be captured and exit.
+            eprintln!("widgetlab: snapshot: exec_modal skipped");
+            return false;
+        }
+        // From here on the real size is the one to lay out in: a re-layout
+        // during the modal loop must not fall back to the declared size.
+        entry.on_screen = true;
+        let window = entry.window.clone();
+        window.makeKeyAndOrderFront(None);
+        self.app.runModalForWindow(&window) == NSModalResponseOK
+    }
+
+    fn end_modal(&mut self, accept: bool) {
+        let code = if accept {
+            NSModalResponseOK
+        } else {
+            NSModalResponseCancel
+        };
+        self.app.stopModalWithCode(code);
+    }
+
+    fn install_shortcuts(&mut self, _root: EltId, _shortcuts: &[crate::shortcut::Shortcut]) {}
+
+    fn install_menu_bar(&mut self, _root: EltId, _entries: &[crate::menu::MenuBarEntry]) {}
+
+    fn install_tool_bar(&mut self, _root: EltId, _config: &crate::toolbar::ToolBarConfig) {}
+
+    fn install_tray_icon(&mut self, _root: EltId, _config: &crate::tray::TrayIconConfig) {}
+
+    fn quit(&mut self) {
+        self.quitting = true;
+        self.app.stop(None);
+    }
+}
+
+impl Backend for AppKitBackend {
+    fn set_event_handler<F>(&mut self, f: F)
+    where
+        F: FnMut(&mut AppKitBackend, EltId, Event) + 'static,
+    {
+        // This runs inside `runner::run`, after the backend has come to rest
+        // in its final stack slot, so the address is safe to hand to native
+        // callbacks and to the waker.
+        *self.wake_state.backend.lock().expect("wake mutex poisoned") = self as *mut Self as usize;
+        self.event_handler = Some(Box::new(f));
+    }
+
+    fn unmask_event(&mut self, _id: EltId, _kind: EventKind) {}
+
+    fn show_window(&mut self) {
+        let Some(&id) = self.window_stack.first() else {
+            return;
+        };
+        if let Some(entry) = self.windows.get_mut(&id) {
+            entry.on_screen = true;
+            entry.window.makeKeyAndOrderFront(None);
+        }
+        self.app.activate();
+    }
+
+    fn run_event_loop(&mut self) {
+        // Screenshot harness: `open --args --widgetlab-snapshot <png>` renders
+        // the laid-out window to a PNG and leaves without entering the real
+        // event loop, so a headless CI/SSH box can verify the port visually.
+        if let Some(path) = snapshot_path() {
+            let deadline = NSDate::dateWithTimeIntervalSinceNow(0.35);
+            while NSDate::dateWithTimeIntervalSinceNow(0.0).timeIntervalSinceDate(&deadline) < 0.0 {
+                NSRunLoop::currentRunLoop()
+                    .runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.03));
+            }
+            self.write_snapshot(&path);
+            return;
+        }
+        if self.quitting {
+            return;
+        }
+        self.app.run();
+    }
+}
+
+impl AppKitBackend {
+    fn write_snapshot(&self, path: &std::path::Path) {
+        let Some(entry) = self.window_stack.last().and_then(|id| self.windows.get(id)) else {
+            eprintln!("widgetlab: snapshot: no window");
+            return;
+        };
+        let view = &entry.content;
+        let rect = view.bounds();
+        let Some(rep) = view.bitmapImageRepForCachingDisplayInRect(rect) else {
+            eprintln!("widgetlab: snapshot: no bitmap representation");
+            return;
+        };
+        view.cacheDisplayInRect_toBitmapImageRep(rect, &rep);
+        let properties: Retained<NSDictionary<NSBitmapImageRepPropertyKey, AnyObject>> =
+            NSDictionary::new();
+        let data = unsafe {
+            rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &properties)
+        };
+        let Some(data) = data else {
+            eprintln!("widgetlab: snapshot: PNG encoding failed");
+            return;
+        };
+        let wrote = data.writeToFile_atomically(&support::ns_string(&path.to_string_lossy()), true);
+        eprintln!(
+            "widgetlab: snapshot {} ({} bytes, {} widgets, content {}x{}) wrote={}",
+            path.display(),
+            data.length(),
+            self.widgets.len(),
+            rect.size.width,
+            rect.size.height,
+            wrote
+        );
+    }
+}
+
+/// Whether this run is the screenshot harness.
+fn in_snapshot_mode() -> bool {
+    snapshot_path().is_some()
+}
+
+/// `--widgetlab-snapshot <path>` / `--widgetlab-snapshot=<path>` on the command
+/// line. Read directly because the harness passes it through LaunchServices,
+/// which does not forward the caller's environment.
+fn snapshot_path() -> Option<PathBuf> {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if let Some(path) = arg.strip_prefix("--widgetlab-snapshot=") {
+            return Some(PathBuf::from(path));
+        }
+        if arg == "--widgetlab-snapshot" {
+            return args.next().map(PathBuf::from);
+        }
+    }
+    None
+}

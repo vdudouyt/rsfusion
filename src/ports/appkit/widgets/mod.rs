@@ -1,0 +1,139 @@
+//! Widget construction for the AppKit port.
+//!
+//! One `WidgetKind` lives in one file, mirroring the Qt5 port. Each module
+//! builds a single native view and returns it; this file owns the dispatch
+//! table. `apply` lets a module consume the props whose meaning is specific to
+//! its widget — return `true` once handled, `false` to fall through to the
+//! shared vocabulary in [`super::AppKitBackend::apply_prop`].
+//!
+//! The contract a widget module implements:
+//!
+//! ```ignore
+//! fn create(backend: &mut AppKitBackend, id: EltId, parent: &NSView) -> Retained<NSView>;
+//! fn apply(backend: &mut AppKitBackend, id: EltId, view: &NSView,
+//!          prop: PropKind, value: &PropValue) -> bool;
+//! ```
+//!
+//! New files must be registered in both matches below. Nothing else in the
+//! backend needs to change, which is what lets the widgets be written in
+//! parallel.
+
+mod button;
+mod check_box;
+mod combo_box;
+mod container;
+mod date_picker;
+mod double_spin_box;
+mod group_box;
+mod h_line;
+mod hyperlink;
+mod image;
+mod list_box;
+mod placeholder;
+mod progress_bar;
+mod radio_button;
+mod rich_text_area;
+mod scroll_bar;
+mod self_drawn;
+mod slider;
+mod spacer;
+mod spin_box;
+mod splitter;
+mod tab_bar;
+mod table;
+mod text;
+mod text_area;
+mod text_field;
+mod time_picker;
+mod tree;
+mod v_line;
+mod window;
+
+use super::AppKitBackend;
+use crate::tree::{EltId, WidgetKind};
+use crate::types::{PropKind, PropValue};
+use objc2::rc::Retained;
+use objc2_app_kit::NSView;
+
+pub(super) fn create_window(backend: &mut AppKitBackend, id: EltId) {
+    window::create(backend, id);
+}
+
+pub(super) fn create(
+    backend: &mut AppKitBackend,
+    id: EltId,
+    parent: &NSView,
+    kind: WidgetKind,
+) -> Retained<NSView> {
+    match kind {
+        WidgetKind::Window => unreachable!("windows are created by the backend"),
+        WidgetKind::Container => container::create(backend, id, parent),
+        WidgetKind::Button => button::create(backend, id, parent),
+        WidgetKind::Text => text::create(backend, id, parent),
+        WidgetKind::TextField => text_field::create(backend, id, parent),
+        WidgetKind::TextArea => text_area::create(backend, id, parent),
+        WidgetKind::Table => table::create(backend, id, parent),
+        WidgetKind::ComboBox => combo_box::create(backend, id, parent),
+        WidgetKind::ListBox => list_box::create(backend, id, parent),
+        WidgetKind::CheckBox => check_box::create(backend, id, parent),
+        WidgetKind::RadioButton => radio_button::create(backend, id, parent),
+        WidgetKind::ProgressBar => progress_bar::create(backend, id, parent),
+        WidgetKind::TabBar => tab_bar::create(backend, id, parent),
+        WidgetKind::Image => image::create(backend, id, parent),
+        WidgetKind::Slider => slider::create(backend, id, parent),
+        WidgetKind::SpinBox => spin_box::create(backend, id, parent),
+        WidgetKind::DoubleSpinBox => double_spin_box::create(backend, id, parent),
+        WidgetKind::DatePicker => date_picker::create(backend, id, parent),
+        WidgetKind::TimePicker => time_picker::create(backend, id, parent),
+        WidgetKind::HLine => h_line::create(backend, id, parent),
+        WidgetKind::VLine => v_line::create(backend, id, parent),
+        WidgetKind::Spacer => spacer::create(backend, id, parent),
+        WidgetKind::GroupBox => group_box::create(backend, id, parent),
+        WidgetKind::SelfDrawn => self_drawn::create(backend, id, parent),
+        WidgetKind::Splitter => splitter::create(backend, id, parent),
+        WidgetKind::Tree => tree::create(backend, id, parent),
+        WidgetKind::RichTextArea => rich_text_area::create(backend, id, parent),
+        WidgetKind::ScrollBar => scroll_bar::create(backend, id, parent),
+        WidgetKind::Hyperlink => hyperlink::create(backend, id, parent),
+    }
+}
+
+pub(super) fn apply(
+    backend: &mut AppKitBackend,
+    id: EltId,
+    view: &NSView,
+    prop: PropKind,
+    value: &PropValue,
+) -> bool {
+    match backend.kind_of(id) {
+        Some(WidgetKind::Button) => button::apply(backend, id, view, prop, value),
+        Some(WidgetKind::Text) => text::apply(backend, id, view, prop, value),
+        Some(WidgetKind::TextField) => text_field::apply(backend, id, view, prop, value),
+        Some(WidgetKind::Container) => container::apply(backend, id, view, prop, value),
+        Some(WidgetKind::CheckBox) => check_box::apply(backend, id, view, prop, value),
+        Some(WidgetKind::RadioButton) => radio_button::apply(backend, id, view, prop, value),
+        Some(WidgetKind::ComboBox) => combo_box::apply(backend, id, view, prop, value),
+        Some(WidgetKind::ListBox) => list_box::apply(backend, id, view, prop, value),
+        Some(WidgetKind::Slider) => slider::apply(backend, id, view, prop, value),
+        Some(WidgetKind::ProgressBar) => progress_bar::apply(backend, id, view, prop, value),
+        Some(WidgetKind::SpinBox) => spin_box::apply(backend, id, view, prop, value),
+        Some(WidgetKind::DoubleSpinBox) => double_spin_box::apply(backend, id, view, prop, value),
+        Some(WidgetKind::DatePicker) => date_picker::apply(backend, id, view, prop, value),
+        Some(WidgetKind::TimePicker) => time_picker::apply(backend, id, view, prop, value),
+        Some(WidgetKind::TabBar) => tab_bar::apply(backend, id, view, prop, value),
+        Some(WidgetKind::Table) => table::apply(backend, id, view, prop, value),
+        Some(WidgetKind::Tree) => tree::apply(backend, id, view, prop, value),
+        Some(WidgetKind::Splitter) => splitter::apply(backend, id, view, prop, value),
+        Some(WidgetKind::TextArea) => text_area::apply(backend, id, view, prop, value),
+        Some(WidgetKind::RichTextArea) => rich_text_area::apply(backend, id, view, prop, value),
+        Some(WidgetKind::ScrollBar) => scroll_bar::apply(backend, id, view, prop, value),
+        Some(WidgetKind::Image) => image::apply(backend, id, view, prop, value),
+        Some(WidgetKind::GroupBox) => group_box::apply(backend, id, view, prop, value),
+        Some(WidgetKind::Spacer) => spacer::apply(backend, id, view, prop, value),
+        Some(WidgetKind::HLine) => h_line::apply(backend, id, view, prop, value),
+        Some(WidgetKind::VLine) => v_line::apply(backend, id, view, prop, value),
+        Some(WidgetKind::SelfDrawn) => self_drawn::apply(backend, id, view, prop, value),
+        Some(WidgetKind::Hyperlink) => hyperlink::apply(backend, id, view, prop, value),
+        Some(WidgetKind::Window) | None => false,
+    }
+}

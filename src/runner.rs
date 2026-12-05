@@ -39,11 +39,20 @@ pub fn run_update_pass_public(view: &mut dyn ViewTrait, tree: &mut WidgetTree) {
 
 /// Run with the platform's normal backend.
 ///
-/// With Qt5 available this is exactly `run(view, Qt5Backend::new())`. A build
-/// without the Qt headers (and therefore without a linkable Qt backend) falls
-/// back to the headless [`DummyBackend`](crate::ports::dummy::DummyBackend), so
-/// examples still type-check and start; they simply have no window to show.
-#[cfg(widgetlab_qt5)]
+/// On Linux with Qt5 available this is `run(view, Qt5Backend::new())`; on macOS
+/// it is the AppKit backend. A build without either (and every target that is
+/// neither) falls back to the headless
+/// [`DummyBackend`](crate::ports::dummy::DummyBackend), so examples still
+/// type-check and start; they simply have no window to show.
+#[cfg(target_os = "macos")]
+pub fn run_default<V: IntoView + 'static>(view: V) {
+    run(view, crate::ports::appkit::AppKitBackend::new());
+}
+
+/// Run with the platform's normal backend.
+///
+/// With Qt5 available this is exactly `run(view, Qt5Backend::new())`.
+#[cfg(all(not(target_os = "macos"), widgetlab_qt5))]
 pub fn run_default<V: IntoView + 'static>(view: V) {
     run(view, crate::ports::qt5::Qt5Backend::new());
 }
@@ -52,9 +61,9 @@ pub fn run_default<V: IntoView + 'static>(view: V) {
 ///
 /// See the Qt-enabled variant above; this is the headless fallback used when the
 /// build script could not find Qt5.
-#[cfg(not(widgetlab_qt5))]
+#[cfg(all(not(target_os = "macos"), not(widgetlab_qt5)))]
 pub fn run_default<V: IntoView + 'static>(view: V) {
-    eprintln!("widgetlab: Qt5 not found; running with the headless backend");
+    eprintln!("widgetlab: no native backend for this build; running with the headless backend");
     run(view, crate::ports::dummy::DummyBackend::new());
 }
 

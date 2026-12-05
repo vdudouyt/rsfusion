@@ -10,6 +10,8 @@ use std::cell::Cell;
 use std::path::PathBuf;
 
 pub mod active;
+#[cfg(target_os = "macos")]
+pub mod appkit;
 pub mod dummy;
 #[cfg(all(target_os = "linux", widgetlab_qt5))]
 pub mod qt5;

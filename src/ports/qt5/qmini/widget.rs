@@ -110,6 +110,10 @@ extern "C" {
     #[link_name = "_ZN7QWidget4hideEv"]
     pub fn QWidget_hide(this: *mut QWidget);
 
+    // QWidget::setEnabled(bool)
+    #[link_name = "_ZN7QWidget10setEnabledEb"]
+    pub fn QWidget_setEnabled(this: *mut QWidget, enabled: bool);
+
     // QWidget::setMinimumSize(int, int)
     #[link_name = "_ZN7QWidget14setMinimumSizeEii"]
     pub fn QWidget_setMinimumSize(this: *mut QWidget, w: c_int, h: c_int);

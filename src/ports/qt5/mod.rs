@@ -417,6 +417,7 @@ impl Qt5Backend {
                 if let Some(progress) = markup.progress {
                     if let Some(&bar) = self.progress_cells.get(&key) {
                         apply_progress_value(bar, progress);
+                        QWidget_setEnabled(bar as *mut QWidget, !markup.disabled);
                     } else {
                         let taken =
                             QTableWidget_takeItem(table, r as c_int, c as c_int);
@@ -429,6 +430,7 @@ impl Qt5Backend {
                         QProgressBar_setRange(bar, 0, 1000);
                         QProgressBar_setTextVisible(bar, true);
                         apply_progress_value(bar, progress);
+                        QWidget_setEnabled(bar as *mut QWidget, !markup.disabled);
                         // Clicks belong to the row, not the bar.
                         QWidget_setAttribute(bar as *mut QWidget, 51, true);
                         QTableWidget_setCellWidget(
@@ -742,9 +744,8 @@ impl Qt5Backend {
                 }
                 _ => {}
             },
-            (PropKind::Enabled, PropValue::Bool(_)) => {
-                // QWidget::setEnabled has no FFI binding in qmini; accepted but
-                // not applied to the native widget.
+            (PropKind::Enabled, PropValue::Bool(enabled)) => {
+                QWidget_setEnabled(widget as *mut QWidget, enabled);
             }
             (PropKind::Visible, PropValue::Bool(b)) => {
                 if b {
@@ -1499,6 +1500,8 @@ struct CellMarkup {
     align: Option<c_int>,
     /// Tenths of a percent, as the progress bar's 0..1000 range.
     progress: Option<i32>,
+    /// Draw the progress bar disabled/grey (paused or errored torrents).
+    disabled: bool,
     /// Explicit height for this row (filter-sidebar section gaps).
     rowheight: Option<i32>,
     text: String,
@@ -1536,6 +1539,7 @@ fn parse_cell_markup(raw: &str) -> CellMarkup {
             "progress" => {
                 markup.progress = value.parse::<i32>().ok().map(|v| v.clamp(0, 1000))
             }
+            "disabled" => markup.disabled = value == "1" || value == "true",
             "rowheight" => {
                 markup.rowheight = value.parse::<i32>().ok().filter(|v| *v > 0)
             }
@@ -2322,7 +2326,7 @@ mod tests {
     #[test]
     fn a_cell_prefix_is_split_into_its_parts() {
         let markup = parse_cell_markup(
-            "\u{1}icon=/tmp/x.png;fg=#2da44e;bg=#f7f7f7;bold=1;align=right;progress=123;rowheight=31\u{2}hello",
+            "\u{1}icon=/tmp/x.png;fg=#2da44e;bg=#f7f7f7;bold=1;align=right;progress=123;disabled=1;rowheight=31\u{2}hello",
         );
         assert_eq!(markup.icon.as_deref(), Some("/tmp/x.png"));
         assert_eq!(markup.fg, Some(crate::types::Color::Custom(0x2d, 0xa4, 0x4e)));
@@ -2330,6 +2334,7 @@ mod tests {
         assert!(markup.bold);
         assert_eq!(markup.align, Some(ALIGN_RIGHT | ALIGN_VCENTER));
         assert_eq!(markup.progress, Some(123));
+        assert!(markup.disabled);
         assert_eq!(markup.rowheight, Some(31));
         assert_eq!(markup.text, "hello");
     }

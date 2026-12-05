@@ -620,12 +620,12 @@ impl Services for AppKitBackend {
         dialogs::show_context_menu(self, items)
     }
 
-    fn color_dialog(&mut self, _initial: Color) -> Option<Color> {
-        None
+    fn color_dialog(&mut self, initial: Color) -> Option<Color> {
+        dialogs::color_dialog(self, initial)
     }
 
-    fn font_dialog(&mut self, _initial: Font) -> Option<Font> {
-        None
+    fn font_dialog(&mut self, initial: Font) -> Option<Font> {
+        dialogs::font_dialog(self, initial)
     }
 
     fn input_text(

@@ -6,21 +6,18 @@
 //! underline attributes, which is what QA1487 says an `NSTextField` needs.
 //!
 //! Clicking is handled by the field's delegate's
-//! `textView:clickedOnLink:atIndex:`. `NSWorkspace` is not enabled as an
-//! `objc2-app-kit` feature in `Cargo.toml`, so `openURL:` is reached through a
-//! runtime class lookup rather than the generated binding; the manifest stays
-//! untouched.
+//! `textView:clickedOnLink:atIndex:`, which hands the URL to `NSWorkspace`.
 
 use super::super::{support, AppKitBackend};
 use crate::tree::EltId;
 use crate::types::{PropKind, PropValue};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, Bool, ProtocolObject};
+use objc2::runtime::{AnyObject, Bool, ProtocolObject};
 use objc2::{define_class, msg_send, AnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSColor, NSControlTextEditingDelegate, NSForegroundColorAttributeName, NSLinkAttributeName,
     NSTextDelegate, NSTextField, NSTextFieldDelegate, NSTextView, NSTextViewDelegate,
-    NSUnderlineStyleAttributeName, NSView,
+    NSUnderlineStyleAttributeName, NSView, NSWorkspace,
 };
 use objc2_foundation::{
     NSAttributedString, NSMutableAttributedString, NSNumber, NSObject, NSObjectProtocol, NSRange,
@@ -163,26 +160,12 @@ fn link_string(link: &AnyObject) -> Option<String> {
     None
 }
 
-/// `[[NSWorkspace sharedWorkspace] openURL:]` without the crate feature.
-///
-/// `NSWorkspace` is not in the manifest's `objc2-app-kit` feature list, and the
-/// manifest is shared by every widget module. The class is still present in
-/// AppKit, so a dynamic lookup keeps the click working without touching it.
+/// `[[NSWorkspace sharedWorkspace] openURL:]`.
 fn open_url(text: &str) -> bool {
     let Some(url) = NSURL::URLWithString(&support::ns_string(text)) else {
         return false;
     };
-    unsafe {
-        let Some(class) = AnyClass::get(c"NSWorkspace") else {
-            return false;
-        };
-        let workspace: *mut AnyObject = msg_send![class, sharedWorkspace];
-        if workspace.is_null() {
-            return false;
-        }
-        let opened: bool = msg_send![workspace, openURL: &*url];
-        opened
-    }
+    NSWorkspace::sharedWorkspace().openURL(&url)
 }
 
 /// The attributed-string API takes its attribute values untyped.

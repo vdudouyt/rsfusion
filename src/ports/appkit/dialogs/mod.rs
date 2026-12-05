@@ -16,6 +16,7 @@ mod file;
 mod font;
 mod input;
 mod menu;
+mod progress;
 
 use super::in_snapshot_mode;
 use super::AppKitBackend;
@@ -134,4 +135,35 @@ pub(super) fn input_item(
         return None;
     }
     input::item(backend, title, label, items, current, editable)
+}
+
+pub(super) fn progress_open(
+    backend: &AppKitBackend,
+    title: &str,
+    label: &str,
+    min: i64,
+    max: i64,
+    cancelable: bool,
+) -> u64 {
+    if in_snapshot_mode() {
+        eprintln!("widgetlab: snapshot: progress dialog skipped");
+        return 0;
+    }
+    progress::open(backend, title, label, min, max, cancelable)
+}
+
+pub(super) fn progress_set_value(id: u64, value: i64, label: &str) {
+    progress::set_value(id, value, label);
+}
+
+pub(super) fn progress_cancelled(id: u64) -> bool {
+    progress::cancelled(id)
+}
+
+pub(super) fn progress_close(id: u64) -> bool {
+    progress::close(id)
+}
+
+pub(super) fn close_progress_dialogs() {
+    progress::close_all();
 }

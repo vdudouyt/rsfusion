@@ -675,23 +675,25 @@ impl Services for AppKitBackend {
 
     fn progress_dialog_open(
         &mut self,
-        _title: &str,
-        _label: &str,
-        _min: i64,
-        _max: i64,
-        _cancelable: bool,
+        title: &str,
+        label: &str,
+        min: i64,
+        max: i64,
+        cancelable: bool,
     ) -> u64 {
-        0
+        dialogs::progress_open(self, title, label, min, max, cancelable)
     }
 
-    fn progress_dialog_set_value(&mut self, _id: u64, _value: i64, _label: &str) {}
-
-    fn progress_dialog_cancelled(&self, _id: u64) -> bool {
-        false
+    fn progress_dialog_set_value(&mut self, id: u64, value: i64, label: &str) {
+        dialogs::progress_set_value(id, value, label);
     }
 
-    fn progress_dialog_close(&mut self, _id: u64) -> bool {
-        false
+    fn progress_dialog_cancelled(&self, id: u64) -> bool {
+        dialogs::progress_cancelled(id)
+    }
+
+    fn progress_dialog_close(&mut self, id: u64) -> bool {
+        dialogs::progress_close(id)
     }
 
     fn window_handle(&self) -> WindowHandle {
@@ -796,6 +798,7 @@ impl Services for AppKitBackend {
     fn install_tray_icon(&mut self, _root: EltId, _config: &crate::tray::TrayIconConfig) {}
 
     fn quit(&mut self) {
+        dialogs::close_progress_dialogs();
         self.quitting = true;
         self.app.stop(None);
     }

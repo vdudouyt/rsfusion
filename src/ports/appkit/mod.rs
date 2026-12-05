@@ -807,9 +807,15 @@ impl Services for AppKitBackend {
         chrome::tool_bar::install(self, root, config);
     }
 
-    fn install_tray_icon(&mut self, _root: EltId, _config: &crate::tray::TrayIconConfig) {}
+    fn install_tray_icon(&mut self, root: EltId, config: &crate::tray::TrayIconConfig) {
+        chrome::tray::install(self, root, config);
+    }
 
     fn quit(&mut self) {
+        // Status items belong to the system status bar, not to a window, so
+        // they have to be taken down by hand. Menus, toolbars, targets and the
+        // key monitor are left for process teardown; see `chrome::shutdown`.
+        chrome::shutdown();
         dialogs::close_progress_dialogs();
         self.quitting = true;
         self.app.stop(None);

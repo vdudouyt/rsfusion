@@ -14,6 +14,7 @@
 
 pub(super) mod menu_bar;
 pub(super) mod tool_bar;
+pub(super) mod tray;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;

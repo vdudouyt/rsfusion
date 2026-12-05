@@ -76,6 +76,16 @@ fn to_qrect(r: Rect) -> QRect {
     }
 }
 
+/// One table column as the template declared it. `width == 0` means the column
+/// has no fixed width; `align` is a Qt alignment flag (always including the
+/// vertical centre bit).
+#[derive(Clone, Copy, Debug)]
+struct ColumnSpec {
+    weight: i32,
+    width: i32,
+    align: c_int,
+}
+
 /// One open window: the widget its children are parented to, and whether it is
 /// on screen yet. Before that its size is Qt's placeholder default, so layout
 /// must use the declared size instead of asking for the real one.
@@ -111,10 +121,14 @@ pub struct Qt5Backend {
     /// it — so a selection applied when it was asked for would land on an empty
     /// field and select nothing.
     sel_ranges: HashMap<EltId, SelRange>,
-    /// Each table's per-column weights, kept because the widths they stand for have
-    /// to be recomputed against a width that changes long after the columns were
+    /// Each table's column specs, kept because the widths they stand for have to
+    /// be recomputed against a width that changes long after the columns were
     /// declared — on a resize, and on a refill that summons a vertical scrollbar.
-    column_weights: HashMap<EltId, Vec<i32>>,
+    column_specs: HashMap<EltId, Vec<ColumnSpec>>,
+    /// Native progress-bar cell widgets, keyed by (table, row, column). Kept so
+    /// a repeated `Rows` update mutates the bar in place rather than replacing
+    /// it, which flickers and drops the hover state.
+    progress_cells: HashMap<(EltId, usize, usize), *mut QProgressBar>,
     /// Text fields that already carry their leading-icon action. `addAction`
     /// has no "replace" spelling, so a repeated prop would stack magnifiers.
     leading_icons: HashSet<EltId>,
@@ -164,7 +178,8 @@ impl Qt5Backend {
             colors: HashMap::new(),
             selections: HashMap::new(),
             sel_ranges: HashMap::new(),
-            column_weights: HashMap::new(),
+            column_specs: HashMap::new(),
+            progress_cells: HashMap::new(),
             leading_icons: HashSet::new(),
             table_viewports: Vec::new(),
             table_cells: HashMap::new(),
@@ -259,12 +274,38 @@ impl Qt5Backend {
     /// Re-divide `id`'s width among its columns, if it is a table that has weights
     /// for them yet. Safe to call for any id at any time; see `apply_column_widths`.
     unsafe fn refit_columns(&mut self, id: EltId) {
-        let (Some(&widget), Some(weights)) =
-            (self.widgets.get(&id), self.column_weights.get(&id))
+        let (Some(&widget), Some(specs)) =
+            (self.widgets.get(&id), self.column_specs.get(&id))
         else {
             return;
         };
-        apply_column_widths(widget as *mut QTableWidget, weights);
+        apply_column_widths(widget as *mut QTableWidget, specs);
+    }
+
+    /// Drop every native progress bar belonging to `table`, handing the cells
+    /// back to the item model. Used when the row/column grid is rebuilt.
+    unsafe fn clear_progress_cells(&mut self, table: EltId) {
+        let Some(&table_widget) = self.widgets.get(&table) else {
+            return;
+        };
+        if table_widget.is_null() {
+            return;
+        }
+        let cells: Vec<(usize, usize)> = self
+            .progress_cells
+            .keys()
+            .filter(|(owner, _, _)| *owner == table)
+            .map(|(_, row, column)| (*row, *column))
+            .collect();
+        for (row, column) in cells {
+            QTableWidget_setCellWidget(
+                table_widget as *mut QTableWidget,
+                row as c_int,
+                column as c_int,
+                std::ptr::null_mut(),
+            );
+        }
+        self.progress_cells.retain(|(owner, _, _), _| *owner != table);
     }
 
     /// Attach one native child widget to a table cell, once the table has enough
@@ -293,6 +334,113 @@ impl Qt5Backend {
                 );
             }
         }
+    }
+
+    /// Apply a table's `Rows` payload. When the row count is unchanged the
+    /// existing items (and progress bars) are mutated in place, so a 1 Hz update
+    /// neither resets the selection/scroll position nor flickers. A changed row
+    /// count rebuilds the grid, which necessarily drops that state; the caller's
+    /// last selection is repainted afterwards.
+    unsafe fn update_table_rows(&mut self, id: EltId, rows: &[Vec<String>]) {
+        let Some(&widget) = self.widgets.get(&id) else {
+            return;
+        };
+        let table = widget as *mut QTableWidget;
+        let old_rows = QTableWidget_rowCount(table) as usize;
+        let resized = old_rows != rows.len();
+        let was_suppressed = self.suppress_echo;
+        self.suppress_echo = true;
+
+        if resized {
+            self.clear_progress_cells(id);
+            self.detach_cells(id);
+            QTableWidget_clearContents(table);
+            QTableWidget_setRowCount(table, rows.len() as c_int);
+        }
+
+        let specs = self.column_specs.get(&id).cloned().unwrap_or_default();
+        for (r, row) in rows.iter().enumerate() {
+            for (c, raw) in row.iter().enumerate() {
+                let markup = parse_cell_markup(raw);
+                let key = (id, r, c);
+                if let Some(progress) = markup.progress {
+                    if let Some(&bar) = self.progress_cells.get(&key) {
+                        apply_progress_value(bar, progress);
+                    } else {
+                        let taken =
+                            QTableWidget_takeItem(table, r as c_int, c as c_int);
+                        if !taken.is_null() {
+                            QTableWidgetItem_destroy(taken);
+                            cpp_operator_delete(taken as *mut u8);
+                        }
+                        let bar = self.alloc_child::<QProgressBar>();
+                        QProgressBar_init(bar, widget as *mut QWidget);
+                        QProgressBar_setRange(bar, 0, 1000);
+                        QProgressBar_setTextVisible(bar, true);
+                        apply_progress_value(bar, progress);
+                        // Clicks belong to the row, not the bar.
+                        QWidget_setAttribute(bar as *mut QWidget, 51, true);
+                        QTableWidget_setCellWidget(
+                            table, r as c_int, c as c_int, bar as *mut QWidget,
+                        );
+                        self.progress_cells.insert(key, bar);
+                    }
+                    continue;
+                }
+
+                if self.progress_cells.remove(&key).is_some() {
+                    QTableWidget_setCellWidget(
+                        table,
+                        r as c_int,
+                        c as c_int,
+                        std::ptr::null_mut(),
+                    );
+                }
+
+                let item = QTableWidget_item(table, r as c_int, c as c_int);
+                if item.is_null() {
+                    let fresh = self.alloc_child::<QTableWidgetItem>();
+                    let qs = QString::from_str(&markup.text);
+                    QTableWidgetItem_init(fresh, &qs, 0);
+                    QTableWidget_setItem(table, r as c_int, c as c_int, fresh);
+                } else {
+                    set_item_text(item, &markup.text);
+                }
+                // A freshly created item is a local we already own; re-read so
+                // both paths apply the same decorations.
+                let item = QTableWidget_item(table, r as c_int, c as c_int);
+                if item.is_null() {
+                    continue;
+                }
+                let align = markup
+                    .align
+                    .or_else(|| specs.get(c).map(|spec| spec.align))
+                    .unwrap_or(ALIGN_LEFT);
+                apply_item_alignment(item, align);
+                if let Some(name) = &markup.icon {
+                    let mut icon = self.make_icon(name);
+                    set_item_icon(item, &icon);
+                    QIcon_destroy(&mut icon as *mut QIcon);
+                }
+                if let Some(fg) = markup.fg {
+                    set_item_brush(item, ROLE_FOREGROUND, fg);
+                }
+                if let Some(bg) = markup.bg {
+                    set_item_brush(item, ROLE_BACKGROUND, bg);
+                }
+                if markup.bold {
+                    set_item_bold(item);
+                }
+            }
+        }
+
+        if resized {
+            if let Some(selected) = self.selections.get(&id).cloned() {
+                paint_selection(table, &selected);
+            }
+        }
+        self.reattach_cells(id);
+        self.suppress_echo = was_suppressed;
     }
 
     fn reattach_cells(&mut self, table: EltId) {
@@ -588,6 +736,38 @@ impl Qt5Backend {
                     QPushButton_setDefault(widget as *mut QPushButton, b);
                 }
             }
+            (PropKind::Header, PropValue::Bool(show)) => {
+                if widget_kind == WidgetKind::Table {
+                    let header = QTableView_horizontalHeader(widget as *const QTableWidget);
+                    if header.is_null() {
+                        return;
+                    }
+                    if show {
+                        QWidget_show(header as *mut QWidget);
+                    } else {
+                        QWidget_hide(header as *mut QWidget);
+                    }
+                }
+            }
+            (PropKind::RowHeight, PropValue::Int(height)) => {
+                if widget_kind == WidgetKind::Table {
+                    let header = QTableView_verticalHeader(widget as *const QTableWidget);
+                    if !header.is_null() {
+                        QHeaderView_setDefaultSectionSize(
+                            header,
+                            height.clamp(0, i32::MAX as i64) as c_int,
+                        );
+                    }
+                }
+            }
+            (PropKind::NoSelection, PropValue::Bool(no_selection)) => {
+                if widget_kind == WidgetKind::Table {
+                    QAbstractItemView_setSelectionMode(
+                        widget as *mut c_void,
+                        if no_selection { 0 } else { 1 },
+                    );
+                }
+            }
             (PropKind::Progress, PropValue::Int(v)) => {
                 if widget_kind == WidgetKind::ProgressBar {
                     let (lo, hi) = self.ranges.get(&id).copied().unwrap_or((0, 100));
@@ -658,48 +838,39 @@ impl Qt5Backend {
             // weight is the column's share of the width and has nowhere else to ride.
             (PropKind::Tabs, PropValue::Rows(columns)) => {
                 if widget_kind == WidgetKind::Table {
+                    self.clear_progress_cells(id);
                     self.detach_cells(id);
                     let table = widget as *mut QTableWidget;
                     QTableWidget_setColumnCount(table, columns.len() as c_int);
+                    let mut specs = Vec::with_capacity(columns.len());
                     for (i, col) in columns.iter().enumerate() {
                         let item = self.alloc_child::<QTableWidgetItem>();
                         let qs = QString::from_str(col.first().map_or("", String::as_str));
                         QTableWidgetItem_init(item, &qs, 0);
+                        let spec = ColumnSpec {
+                            weight: col
+                                .get(1)
+                                .and_then(|w| w.trim().parse().ok())
+                                .unwrap_or(1),
+                            width: col
+                                .get(2)
+                                .and_then(|w| w.trim().parse().ok())
+                                .filter(|w| *w > 0)
+                                .unwrap_or(0),
+                            align: parse_alignment(col.get(3).map(String::as_str)),
+                        };
+                        apply_item_alignment(item, spec.align);
                         QTableWidget_setHorizontalHeaderItem(table, i as c_int, item);
+                        specs.push(spec);
                     }
-                    let weights: Vec<i32> = columns
-                        .iter()
-                        .map(|col| col.get(1).and_then(|w| w.parse().ok()).unwrap_or(1))
-                        .collect();
-                    self.column_weights.insert(id, weights);
+                    self.column_specs.insert(id, specs);
                     self.refit_columns(id);
                     self.reattach_cells(id);
                 }
             }
             (PropKind::Rows, PropValue::Rows(rows)) => {
                 if widget_kind == WidgetKind::Table {
-                    self.detach_cells(id);
-                    let table = widget as *mut QTableWidget;
-                    // Emptying and refilling the table drops the selection, and Qt
-                    // says so through `itemSelectionChanged` — an echo that would
-                    // write the leftover current row back over the model that just
-                    // asked for these rows.
-                    self.suppress_echo = true;
-                    QTableWidget_clearContents(table);
-                    QTableWidget_setRowCount(table, rows.len() as c_int);
-                    for (r, row) in rows.iter().enumerate() {
-                        for (c, cell) in row.iter().enumerate() {
-                            let item = self.alloc_child::<QTableWidgetItem>();
-                            let qs = QString::from_str(cell);
-                            QTableWidgetItem_init(item, &qs, 0);
-                            QTableWidget_setItem(table, r as c_int, c as c_int, item);
-                        }
-                    }
-                    if let Some(selected) = self.selections.get(&id) {
-                        paint_selection(table, selected);
-                    }
-                    self.suppress_echo = false;
-                    self.reattach_cells(id);
+                    self.update_table_rows(id, &rows);
                 }
             }
             (PropKind::Min, PropValue::Int(v)) => {
@@ -1054,20 +1225,26 @@ unsafe fn paint_selection(table: *mut QTableWidget, rows: &[usize]) {
     }
 }
 
-/// Re-divide the table's width among its columns by `weights`.
+/// Re-divide the table's width among its columns.
 ///
 /// The width divided is the viewport's, not the table's: the viewport is what is left
 /// once the frame and the vertical scrollbar have taken theirs, and it is the only
 /// number the columns can add up to without one of them being cut off. The table's
 /// own width overstates it by a scrollbar exactly when the rows overflow.
 ///
+/// Two modes. With no fixed widths the declared weights divide all of the width, as
+/// before. As soon as one column pins a width, the columns are sized exactly; if
+/// they still fit, the last one takes the leftover, and if they do not, their widths
+/// are left alone and the horizontal scrollbar is allowed — qBittorrent's transfer
+/// list behaves this way at its minimum window size.
+///
 /// Called from everything that can move either side of that division, so it has to be
-/// safe at any time and in any order: it does nothing until there are columns, weights
+/// safe at any time and in any order: it does nothing until there are columns, specs
 /// for them, and a viewport with a real width — before the window is on screen there
 /// is none, and the resize that gives it one calls back here.
-unsafe fn apply_column_widths(table: *mut QTableWidget, weights: &[i32]) {
+unsafe fn apply_column_widths(table: *mut QTableWidget, specs: &[ColumnSpec]) {
     let count = QTableWidget_columnCount(table) as usize;
-    if count == 0 || weights.len() != count {
+    if count == 0 || specs.len() != count {
         return;
     }
     let viewport = QAbstractScrollArea_viewport(table as *const c_void);
@@ -1079,12 +1256,221 @@ unsafe fn apply_column_widths(table: *mut QTableWidget, weights: &[i32]) {
     if usable <= 0 {
         return;
     }
-    for (c, w) in crate::layout::column_widths(weights, usable)
-        .into_iter()
-        .enumerate()
-    {
-        QTableView_setColumnWidth(table, c as c_int, w);
+
+    let has_fixed = specs.iter().any(|spec| spec.width > 0);
+    if !has_fixed {
+        QAbstractScrollArea_setHorizontalScrollBarPolicy(table as *mut c_void, 1);
+        let weights: Vec<i32> = specs.iter().map(|spec| spec.weight).collect();
+        for (c, w) in crate::layout::column_widths(&weights, usable)
+            .into_iter()
+            .enumerate()
+        {
+            QTableView_setColumnWidth(table, c as c_int, w);
+        }
+        return;
     }
+
+    let mut widths: Vec<i32> = specs.iter().map(|spec| spec.width.max(0)).collect();
+    let fixed_total: i32 = widths.iter().sum();
+    let flexible: Vec<usize> = specs
+        .iter()
+        .enumerate()
+        .filter(|(_, spec)| spec.width <= 0)
+        .map(|(i, _)| i)
+        .collect();
+
+    if !flexible.is_empty() {
+        // Columns without a width share whatever the fixed ones left over.
+        let remaining = (usable - fixed_total).max(0);
+        if remaining > 0 {
+            let weights: Vec<i32> = flexible.iter().map(|&i| specs[i].weight).collect();
+            for (slot, w) in crate::layout::column_widths(&weights, remaining)
+                .into_iter()
+                .enumerate()
+            {
+                widths[flexible[slot]] = w;
+            }
+        } else {
+            for &i in &flexible {
+                widths[i] = 100;
+            }
+        }
+    }
+
+    let total: i32 = widths.iter().sum();
+    if total <= usable {
+        // The last column takes the remainder, exactly like qBittorrent's
+        // stretch-last-section-off table with a wider window.
+        if let Some(last) = widths.len().checked_sub(1) {
+            widths[last] += usable - total;
+        }
+        QAbstractScrollArea_setHorizontalScrollBarPolicy(table as *mut c_void, 1);
+    } else {
+        QAbstractScrollArea_setHorizontalScrollBarPolicy(table as *mut c_void, 0);
+    }
+    for (c, w) in widths.into_iter().enumerate() {
+        QTableView_setColumnWidth(table, c as c_int, w.max(1));
+    }
+}
+
+const ALIGN_LEFT: c_int = 0x0001;
+const ALIGN_RIGHT: c_int = 0x0002;
+const ALIGN_HCENTER: c_int = 0x0004;
+const ALIGN_VCENTER: c_int = 0x0080;
+
+const ROLE_DISPLAY: c_int = 0;
+const ROLE_DECORATION: c_int = 1;
+const ROLE_FONT: c_int = 6;
+const ROLE_TEXT_ALIGNMENT: c_int = 7;
+const ROLE_BACKGROUND: c_int = 8;
+const ROLE_FOREGROUND: c_int = 9;
+
+const QMETATYPE_FONT: c_int = 64;
+const QMETATYPE_BRUSH: c_int = 66;
+const QMETATYPE_ICON: c_int = 69;
+const QFONT_WEIGHT_BOLD: c_int = 75;
+
+/// A cell string's optional decoration prefix:
+/// `\u{1}icon=…;fg=#rrggbb;bg=#rrggbb;bold=1;align=right;progress=123\u{2}text`.
+#[derive(Default)]
+struct CellMarkup {
+    icon: Option<String>,
+    fg: Option<crate::types::Color>,
+    bg: Option<crate::types::Color>,
+    bold: bool,
+    align: Option<c_int>,
+    /// Tenths of a percent, as the progress bar's 0..1000 range.
+    progress: Option<i32>,
+    text: String,
+}
+
+fn parse_cell_markup(raw: &str) -> CellMarkup {
+    let Some(rest) = raw.strip_prefix('\u{1}') else {
+        return CellMarkup {
+            text: raw.to_string(),
+            ..CellMarkup::default()
+        };
+    };
+    let Some(end) = rest.find('\u{2}') else {
+        // An opening marker without its closing one is literal text.
+        return CellMarkup {
+            text: raw.to_string(),
+            ..CellMarkup::default()
+        };
+    };
+    let mut markup = CellMarkup {
+        text: rest[end + 1..].to_string(),
+        ..CellMarkup::default()
+    };
+    for pair in rest[..end].split(';') {
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim() {
+            "icon" => markup.icon = Some(value.to_string()),
+            "fg" => markup.fg = parse_hex_color(value),
+            "bg" => markup.bg = parse_hex_color(value),
+            "bold" => markup.bold = value == "1" || value == "true",
+            "align" => markup.align = Some(parse_alignment(Some(value))),
+            "progress" => {
+                markup.progress = value.parse::<i32>().ok().map(|v| v.clamp(0, 1000))
+            }
+            _ => {}
+        }
+    }
+    markup
+}
+
+/// `#rrggbb`, or `#aarrggbb` (the alpha is ignored: item brushes are opaque).
+fn parse_hex_color(value: &str) -> Option<crate::types::Color> {
+    let hex = value.strip_prefix('#')?;
+    let hex = if hex.len() == 8 { &hex[2..] } else { hex };
+    if hex.len() != 6 {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some(crate::types::Color::Custom(
+        byte(0)?,
+        byte(2)?,
+        byte(4)?,
+    ))
+}
+
+fn parse_alignment(value: Option<&str>) -> c_int {
+    match value.map(str::trim) {
+        Some("right") => ALIGN_RIGHT | ALIGN_VCENTER,
+        Some("center") => ALIGN_HCENTER | ALIGN_VCENTER,
+        _ => ALIGN_LEFT | ALIGN_VCENTER,
+    }
+}
+
+unsafe fn apply_item_alignment(item: *mut QTableWidgetItem, align: c_int) {
+    let mut variant = MaybeUninit::<QVariant>::uninit();
+    QVariant_initInt(variant.as_mut_ptr(), align);
+    QTableWidgetItem_setData(item, ROLE_TEXT_ALIGNMENT, variant.as_ptr());
+    QVariant_destroy(variant.as_mut_ptr());
+}
+
+unsafe fn set_item_text(item: *mut QTableWidgetItem, text: &str) {
+    let qs = QString::from_str(text);
+    let mut variant = MaybeUninit::<QVariant>::uninit();
+    QVariant_initString(variant.as_mut_ptr(), &qs);
+    QTableWidgetItem_setData(item, ROLE_DISPLAY, variant.as_ptr());
+    QVariant_destroy(variant.as_mut_ptr());
+}
+
+unsafe fn set_item_icon(item: *mut QTableWidgetItem, icon: &QIcon) {
+    let mut variant = MaybeUninit::<QVariant>::uninit();
+    QVariant_initTyped(
+        variant.as_mut_ptr(),
+        QMETATYPE_ICON,
+        icon as *const QIcon as *const c_void,
+    );
+    QTableWidgetItem_setData(item, ROLE_DECORATION, variant.as_ptr());
+    QVariant_destroy(variant.as_mut_ptr());
+}
+
+unsafe fn set_item_brush(
+    item: *mut QTableWidgetItem,
+    role: c_int,
+    color: crate::types::Color,
+) {
+    let qcolor = color_to_qcolor(color);
+    let mut brush = MaybeUninit::<QBrush>::uninit();
+    QBrush_initColor(brush.as_mut_ptr(), &qcolor, 1);
+    let mut variant = MaybeUninit::<QVariant>::uninit();
+    QVariant_initTyped(
+        variant.as_mut_ptr(),
+        QMETATYPE_BRUSH,
+        brush.as_ptr() as *const c_void,
+    );
+    QTableWidgetItem_setData(item, role, variant.as_ptr());
+    QVariant_destroy(variant.as_mut_ptr());
+    QBrush_destroy(brush.as_mut_ptr());
+}
+
+unsafe fn set_item_bold(item: *mut QTableWidgetItem) {
+    let mut font = MaybeUninit::<QFont>::uninit();
+    QApplication_font(font.as_mut_ptr());
+    let mut font = font.assume_init();
+    QFont_setWeight(&mut font, QFONT_WEIGHT_BOLD);
+    let mut variant = MaybeUninit::<QVariant>::uninit();
+    QVariant_initTyped(
+        variant.as_mut_ptr(),
+        QMETATYPE_FONT,
+        &font as *const QFont as *const c_void,
+    );
+    QTableWidgetItem_setData(item, ROLE_FONT, variant.as_ptr());
+    QVariant_destroy(variant.as_mut_ptr());
+    QFont_destroy(&mut font);
+}
+
+unsafe fn apply_progress_value(bar: *mut QProgressBar, value: i32) {
+    QProgressBar_setValue(bar, value);
+    let text = format!("{:.1}%", value as f64 / 10.0);
+    let qs = QString::from_str(&text);
+    QProgressBar_setFormat(bar, &qs);
 }
 
 unsafe fn apply_range(widget: *mut c_void, kind: WidgetKind, lo: c_int, hi: c_int) {
@@ -1197,7 +1583,8 @@ impl Services for Qt5Backend {
                     self.colors.remove(&id);
                     self.selections.remove(&id);
                     self.sel_ranges.remove(&id);
-                    self.column_weights.remove(&id);
+                    self.column_specs.remove(&id);
+                    self.progress_cells.retain(|(owner, _, _), _| *owner != id);
                     self.leading_icons.remove(&id);
                     self.table_viewports.retain(|&(_, e)| e != id);
                     self.canvases.remove(&id);

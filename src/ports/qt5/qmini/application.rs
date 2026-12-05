@@ -27,6 +27,11 @@ extern "C" {
     #[link_name = "_ZN12QApplication4fontEv"]
     pub fn QApplication_font(ret: *mut QFont);
 
+    // QFont::setWeight(int) — QFont::setBold is header-inline and calls this;
+    // Weight::Bold is 75.
+    #[link_name = "_ZN5QFont9setWeightEi"]
+    pub fn QFont_setWeight(this: *mut QFont, weight: c_int);
+
     // QApplication
     #[link_name = "_ZN12QApplicationC1ERiPPci"]
     pub fn QApplication_init(

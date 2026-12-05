@@ -51,6 +51,12 @@ pub struct QBrush {
 pub struct QPalette {
     _opaque: [u8; SIZEOF_QPALETTE],
 }
+/// QVariant — opaque value type used to push display data at a table item's
+/// roles (text, icon, brushes, font, alignment).
+#[repr(C)]
+pub struct QVariant {
+    _opaque: [u8; SIZEOF_QVARIANT],
+}
 
 // QPainter / QPen — opaque value types for the self-drawn widget canvas,
 // sized by the build probe. The painter is begun on a QImage (a QPaintDevice)

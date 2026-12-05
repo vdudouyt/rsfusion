@@ -191,6 +191,16 @@ extern "C" {
     #[link_name = "_ZN12QTableWidget9insertRowEi"]
     pub fn QTableWidget_insertRow(this: *mut QTableWidget, row: c_int);
 
+    // QTableWidget::takeItem(int row, int column) -> QTableWidgetItem* — removes
+    // and returns the item without deleting it, so replacing a text cell with a
+    // cell widget can free the item on our side.
+    #[link_name = "_ZN12QTableWidget8takeItemEii"]
+    pub fn QTableWidget_takeItem(
+        this: *mut QTableWidget,
+        row: c_int,
+        column: c_int,
+    ) -> *mut QTableWidgetItem;
+
     // QTableWidget::setCellWidget(int row, int col, QWidget*)
     #[link_name = "_ZN12QTableWidget13setCellWidgetEiiP7QWidget"]
     pub fn QTableWidget_setCellWidget(
@@ -268,6 +278,11 @@ extern "C" {
     #[link_name = "_ZNK10QTableView14verticalHeaderEv"]
     pub fn QTableView_verticalHeader(this: *const QTableWidget) -> *mut QHeaderView;
 
+    // QTableView::setShowGrid(bool) — qBittorrent's transfer/filter lists draw
+    // their own row backgrounds, not a grid.
+    #[link_name = "_ZN10QTableView11setShowGridEb"]
+    pub fn QTableView_setShowGrid(this: *mut QTableWidget, show: bool);
+
     // QTableView::setColumnWidth(int column, int width)
     #[link_name = "_ZN10QTableView14setColumnWidthEii"]
     pub fn QTableView_setColumnWidth(this: *mut QTableWidget, column: c_int, width: c_int);
@@ -302,6 +317,29 @@ extern "C" {
         text: *const QString,
         item_type: c_int,
     );
+
+    #[link_name = "_ZN16QTableWidgetItemD1Ev"]
+    pub fn QTableWidgetItem_destroy(this: *mut QTableWidgetItem);
+
+    // QTableWidgetItem::setData(int role, const QVariant& value). The individual
+    // setters (setText, setIcon, …) are header-inline and export no symbol; they
+    // all forward to this one.
+    #[link_name = "_ZN16QTableWidgetItem7setDataEiRK8QVariant"]
+    pub fn QTableWidgetItem_setData(
+        this: *mut QTableWidgetItem,
+        role: c_int,
+        value: *const QVariant,
+    );
+
+    // ---- QVariant ----
+    #[link_name = "_ZN8QVariantC1ERK7QString"]
+    pub fn QVariant_initString(this: *mut QVariant, value: *const QString);
+    #[link_name = "_ZN8QVariantC1Ei"]
+    pub fn QVariant_initInt(this: *mut QVariant, value: c_int);
+    #[link_name = "_ZN8QVariantC1EiPKv"]
+    pub fn QVariant_initTyped(this: *mut QVariant, type_id: c_int, value: *const c_void);
+    #[link_name = "_ZN8QVariantD1Ev"]
+    pub fn QVariant_destroy(this: *mut QVariant);
 
     // ---- QAbstractItemView (base class methods) ----
     // setEditTriggers(EditTriggers) — pass 0 for NoEditTriggers (read-only)

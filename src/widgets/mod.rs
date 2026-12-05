@@ -262,6 +262,9 @@ pub struct Table {
     #[prop] pub sortcol: Scalar<String>,
     #[prop] pub sortasc: Scalar<String>,
     #[prop] pub selection: Scalar<String>,
+    #[prop(message = Header)] pub header: Scalar<bool>,
+    #[prop(message = RowHeight)] pub rowheight: Scalar<i32>,
+    #[prop(message = NoSelection)] pub noselection: Scalar<bool>,
     #[prop(message = FgColor)] pub fgcolor: Scalar<Color>,
     #[prop(message = BgColor)] pub bgcolor: Scalar<Color>,
     /// `<Menu id="…">` shown on right-click.
@@ -315,7 +318,13 @@ pub struct Dialog {
 /// counts as 1, which makes an undecorated table divide itself evenly.
 pub struct Column {
     #[prop] pub name: Scalar<String>,
+    /// Share of the free width when no column pins a `width=`.
     #[prop] pub weight: Scalar<i32>,
+    /// A fixed pixel width. When any column has one, all columns are sized
+    /// explicitly and the last takes the leftover if the table is wider.
+    #[prop] pub width: Scalar<i32>,
+    /// `left`, `right` or `center` — applied to the header and its cells.
+    #[prop] pub align: Scalar<String>,
 }
 
 #[derive(Default, Widget)]

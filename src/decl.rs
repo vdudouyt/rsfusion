@@ -1267,11 +1267,32 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
         self
     }
 
-    pub fn column(mut self, name: impl Into<TextSource<S>>, weight: Option<i32>) -> Self {
-        self.items.push(vec![
+    pub fn column(self, name: impl Into<TextSource<S>>, weight: Option<i32>) -> Self {
+        self.column_with(name, weight, None, None)
+    }
+
+    /// A column carrying the optional fixed width and alignment the `<Column>`
+    /// attributes add. The wire payload is still `Vec<Vec<String>>`: the extra
+    /// two cells are empty (or the values) when the template says nothing, so a
+    /// port that only knows the old `[name, weight]` shape reads it unchanged.
+    pub fn column_with(
+        mut self,
+        name: impl Into<TextSource<S>>,
+        weight: Option<i32>,
+        width: Option<i32>,
+        align: Option<&str>,
+    ) -> Self {
+        let mut row = vec![
             name.into(),
             TextSource::literal(weight.unwrap_or(1).to_string()),
-        ]);
+        ];
+        if width.is_some() || align.is_some() {
+            row.push(TextSource::literal(
+                width.map(|w| w.to_string()).unwrap_or_default(),
+            ));
+            row.push(TextSource::literal(align.unwrap_or("").to_string()));
+        }
+        self.items.push(row);
         self
     }
 

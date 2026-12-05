@@ -41,6 +41,11 @@ extern "C" {
     #[link_name = "_ZN11QHeaderView21setStretchLastSectionEb"]
     pub fn QHeaderView_setStretchLastSection(this: *mut QHeaderView, stretch: bool);
 
+    // QHeaderView::setDefaultSectionSize(int) — the row height for a vertical
+    // header, which is how QTableView sizes its rows.
+    #[link_name = "_ZN11QHeaderView21setDefaultSectionSizeEi"]
+    pub fn QHeaderView_setDefaultSectionSize(this: *mut QHeaderView, size: c_int);
+
     // QHeaderView::setSortIndicatorShown(bool)
     #[link_name = "_ZN11QHeaderView21setSortIndicatorShownEb"]
     pub fn QHeaderView_setSortIndicatorShown(this: *mut QHeaderView, shown: bool);

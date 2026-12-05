@@ -315,7 +315,24 @@ impl Ctx {
                     }
                     None => quote!(None),
                 };
-                Ok(quote!(#expr.column(#name, #weight)))
+                let width = match child.attr("width") {
+                    Some(raw) => {
+                        let value: i32 = raw
+                            .trim()
+                            .parse()
+                            .map_err(|_| format!("invalid column width `{raw}`"))?;
+                        quote!(Some(#value))
+                    }
+                    None => quote!(None),
+                };
+                let align = match child.attr("align") {
+                    Some(raw) => {
+                        let value = LitStr::new(raw, Span::call_site());
+                        quote!(Some(#value))
+                    }
+                    None => quote!(None),
+                };
+                Ok(quote!(#expr.column_with(#name, #weight, #width, #align)))
             }
             other => Err(format!("unsupported item child <{other}>")),
         }

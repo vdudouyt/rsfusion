@@ -111,6 +111,13 @@ pub enum PropKind {
     Rows,
     Spacing,
     Progress,
+    /// Whether a table shows its horizontal header.
+    Header,
+    /// Default height of each table row, in pixels.
+    RowHeight,
+    /// Turn off Qt's highlight selection so the view can paint selected rows
+    /// itself (the filters sidebar does this).
+    NoSelection,
     Options,
     Tabs,
     /// The selected tab index of a `TabBar` or `TabBox` page host.

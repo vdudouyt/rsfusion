@@ -41,6 +41,7 @@ pub const SIZEOF_QFONTMETRICS: usize = 8;
 pub const SIZEOF_QCOLOR: usize = 16;
 pub const SIZEOF_QBRUSH: usize = 8;
 pub const SIZEOF_QPALETTE: usize = 16;
+pub const SIZEOF_QVARIANT: usize = 16;
 pub const SIZEOF_QPAINTER: usize = 8;
 pub const SIZEOF_QPEN: usize = 8;
 pub const SIZEOF_QOBJECT: usize = 16;
@@ -197,6 +198,7 @@ fn build_qt5_sizes() {
 #include <QColor>
 #include <QBrush>
 #include <QPalette>
+#include <QVariant>
 #include <QObject>
 #include <QPainter>
 #include <QPen>
@@ -253,6 +255,7 @@ int main() {
     printf("pub const SIZEOF_QCOLOR: usize = %zu;\n", sizeof(QColor));
     printf("pub const SIZEOF_QBRUSH: usize = %zu;\n", sizeof(QBrush));
     printf("pub const SIZEOF_QPALETTE: usize = %zu;\n", sizeof(QPalette));
+    printf("pub const SIZEOF_QVARIANT: usize = %zu;\n", sizeof(QVariant));
     printf("pub const SIZEOF_QPAINTER: usize = %zu;\n", sizeof(QPainter));
     printf("pub const SIZEOF_QPEN: usize = %zu;\n", sizeof(QPen));
     printf("pub const SIZEOF_QOBJECT: usize = %zu;\n", sizeof(QObject));

@@ -1,3 +1,4 @@
+use super::strings::*;
 use super::types::*;
 use super::widget::*;
 use std::ffi::c_void;
@@ -29,4 +30,12 @@ extern "C" {
     // QProgressBar::setValue(int)
     #[link_name = "_ZN12QProgressBar8setValueEi"]
     pub fn QProgressBar_setValue(this: *mut QProgressBar, value: c_int);
+
+    // QProgressBar::setFormat(const QString&) — the text drawn inside the bar.
+    #[link_name = "_ZN12QProgressBar9setFormatERK7QString"]
+    pub fn QProgressBar_setFormat(this: *mut QProgressBar, format: *const QString);
+
+    // QProgressBar::setTextVisible(bool)
+    #[link_name = "_ZN12QProgressBar14setTextVisibleEb"]
+    pub fn QProgressBar_setTextVisible(this: *mut QProgressBar, visible: bool);
 }

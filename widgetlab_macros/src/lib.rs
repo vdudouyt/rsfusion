@@ -5,8 +5,7 @@ use gen::{Ctx, FieldInfo, FieldKind};
 use proc_macro::TokenStream;
 use proc_macro2::{Ident, Span};
 use quote::{format_ident, quote};
-use std::fs;
-use std::io;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use syn::{parse_macro_input, Attribute, Data, DeriveInput, Fields, LitStr, Meta, Type};
 
@@ -45,6 +44,15 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
     let (file, contents) = read_view(&path)?;
     let document = xml::parse(&contents)?;
 
+    let icons = view_icon_paths(&document)?;
+    let icon_provider = icon_provider_regs(&name, &icons, &file)?;
+    let icon_provider_reg = if icons.is_empty() {
+        quote!()
+    } else {
+        let provider = format_ident!("__widgetlab_view_icons_{}", name);
+        quote!(.icon_provider(#provider))
+    };
+
     let fields = view_fields(&input)?;
     let ctx = Ctx::new(fields);
     let root = ctx.element(&document)?;
@@ -82,6 +90,7 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
 
     Ok(quote! {
         const _: &str = include_str!(#file);
+        #icon_provider
 
         impl #impl_generics widgetlab::runner::IntoView for #name #ty_generics #where_clause {
             type View = widgetlab::decl::Declarative<#name #ty_generics>;
@@ -92,6 +101,7 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
                     #root;
                 })
                 #(#field_regs)*
+                #icon_provider_reg
                 #on_prepare
                 #on_init
                 #(#shortcuts)*
@@ -506,6 +516,106 @@ fn method_ident(action: &str) -> Result<Ident, String> {
     Ok(Ident::new(name, Span::call_site()))
 }
 
+/// Everything the view XML names as a file icon: static `icon=`/`leadingicon=`
+/// attributes plus explicit `<Icons><Icon path="…"/></Icons>` entries for icons
+/// that Rust builds dynamically.
+fn view_icon_paths(document: &xml::Element) -> Result<BTreeSet<String>, String> {
+    let mut paths = BTreeSet::new();
+    collect_icon_paths(document, &mut paths)?;
+    Ok(paths)
+}
+
+fn collect_icon_paths(element: &xml::Element, paths: &mut BTreeSet<String>) -> Result<(), String> {
+    for (key, value) in &element.attrs {
+        if matches!(key.as_str(), "icon" | "leadingicon") && is_file_icon(value) {
+            paths.insert(value.trim().to_string());
+        }
+    }
+
+    if element.name == "Icons" {
+        for icon in &element.children {
+            if icon.name != "Icon" {
+                continue;
+            }
+            let path = icon
+                .attr("path")
+                .ok_or_else(|| "<Icon> inside <Icons> needs a path=… attribute".to_string())?;
+            if !is_file_icon(path) {
+                return Err(format!("<Icon path=\"{path}\"> is not a file path"));
+            }
+            paths.insert(path.trim().to_string());
+        }
+    }
+
+    for child in &element.children {
+        collect_icon_paths(child, paths)?;
+    }
+    Ok(())
+}
+
+fn is_file_icon(value: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty() || value.contains("{{") {
+        return false;
+    }
+    if value.contains('/') {
+        return true;
+    }
+    let Some((_, ext)) = value.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "svg" | "ico" | "jpg" | "jpeg" | "bmp" | "gif" | "webp"
+    )
+}
+
+fn icon_provider_regs(
+    view: &Ident,
+    paths: &BTreeSet<String>,
+    file: &Path,
+) -> Result<proc_macro2::TokenStream, String> {
+    if paths.is_empty() {
+        return Ok(quote!());
+    }
+    let manifest = std::env::var("CARGO_MANIFEST_DIR")
+        .map_err(|_| "CARGO_MANIFEST_DIR is not set while reading view icons".to_string())?;
+    let base = PathBuf::from(manifest);
+    let mut entries = Vec::with_capacity(paths.len());
+    for key in paths {
+        let raw = PathBuf::from(key);
+        let resolved = if raw.is_absolute() { raw } else { base.join(&raw) };
+        let canonical = std::fs::canonicalize(&resolved).map_err(|_| {
+            format!(
+                "icon path `{key}` in `{}` does not exist (resolved to `{}`)",
+                file.display(),
+                resolved.display()
+            )
+        })?;
+        if !canonical.is_file() {
+            return Err(format!(
+                "icon path `{key}` in `{}` is not a file (resolved to `{}`)",
+                file.display(),
+                resolved.display()
+            ));
+        }
+        let key = LitStr::new(key, Span::call_site());
+        let path = LitStr::new(&canonical.to_string_lossy(), Span::call_site());
+        entries.push(quote!((#key, include_bytes!(#path))));
+    }
+    let provider = format_ident!("__widgetlab_view_icons_{}", view);
+    Ok(quote! {
+        #[allow(non_snake_case)]
+        fn #provider(name: &str) -> Option<&'static [u8]> {
+            static __WIDGETLAB_VIEW_ICONS: &[(&str, &[u8])] = &[#(#entries),*];
+            __WIDGETLAB_VIEW_ICONS
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, bytes)| *bytes)
+        }
+    })
+}
+
 fn read_view(path: &str) -> Result<(PathBuf, String), String> {
     let manifest = std::env::var("CARGO_MANIFEST_DIR")
         .map_err(|_| "CARGO_MANIFEST_DIR is not set".to_string())?;
@@ -519,97 +629,4 @@ fn compile_error(message: String) -> TokenStream {
     syn::Error::new(Span::call_site(), message)
         .to_compile_error()
         .into()
-}
-
-/// Embed every file below the directory named by a string literal and install
-/// the result as widgetlab's in-memory icon provider.
-///
-/// Relative paths resolve against the calling crate's manifest directory.
-/// Keys are relative to the supplied directory, with `/` separators.
-#[proc_macro]
-pub fn embed_icons(input: TokenStream) -> TokenStream {
-    let dir = match syn::parse::<LitStr>(input) {
-        Ok(dir) => dir,
-        Err(err) => return err.to_compile_error().into(),
-    };
-    match expand_embed_icons(&dir) {
-        Ok(tokens) => tokens.into(),
-        Err(err) => err.to_compile_error().into(),
-    }
-}
-
-fn expand_embed_icons(dir: &LitStr) -> syn::Result<proc_macro2::TokenStream> {
-    let given = PathBuf::from(dir.value());
-    let root = if given.is_absolute() {
-        given
-    } else {
-        let manifest = std::env::var("CARGO_MANIFEST_DIR").map_err(|_| {
-            syn::Error::new(
-                dir.span(),
-                "embed_icons!: CARGO_MANIFEST_DIR is not set",
-            )
-        })?;
-        PathBuf::from(manifest).join(given)
-    };
-    let root = fs::canonicalize(&root).map_err(|err| {
-        syn::Error::new(
-            dir.span(),
-            format!(
-                "embed_icons!: cannot read directory `{}`: {err}",
-                root.display()
-            ),
-        )
-    })?;
-    if !root.is_dir() {
-        return Err(syn::Error::new(
-            dir.span(),
-            format!("embed_icons!: `{}` is not a directory", root.display()),
-        ));
-    }
-
-    let mut files = Vec::new();
-    walk(&root, &root, &mut files).map_err(|err| {
-        syn::Error::new(
-            dir.span(),
-            format!("embed_icons!: cannot walk `{}`: {err}", root.display()),
-        )
-    })?;
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-
-    let entries = files.iter().map(|(key, path)| {
-        let key = LitStr::new(key, Span::call_site());
-        let path = LitStr::new(&path.to_string_lossy(), Span::call_site());
-        quote!((#key, include_bytes!(#path)))
-    });
-
-    Ok(quote! {{
-        static __WIDGETLAB_EMBEDDED_ICONS: &[(&str, &[u8])] = &[#(#entries),*];
-        fn __widgetlab_embedded_icon(name: &str) -> Option<&'static [u8]> {
-            __WIDGETLAB_EMBEDDED_ICONS
-                .iter()
-                .find(|(key, _)| *key == name)
-                .map(|(_, bytes)| *bytes)
-        }
-        ::widgetlab::set_icon_bytes_provider(__widgetlab_embedded_icon);
-    }})
-}
-
-fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> io::Result<()> {
-    let mut entries = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
-        let path = entry.path();
-        let file_type = entry.file_type()?;
-        if file_type.is_dir() {
-            walk(root, &path, out)?;
-        } else if file_type.is_file() {
-            let key = path
-                .strip_prefix(root)
-                .expect("walked path is below its root")
-                .to_string_lossy()
-                .replace('\\', "/");
-            out.push((key, path));
-        }
-    }
-    Ok(())
 }

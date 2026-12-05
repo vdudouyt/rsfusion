@@ -395,6 +395,7 @@ pub struct Declarative<S: 'static> {
     menu_action: Option<Box<dyn Fn(&mut S, &str)>>,
     externals: ExternalFields,
     config: Option<WindowConfig>,
+    icon_provider: Option<fn(&str) -> Option<&'static [u8]>>,
     on_prepare: Option<Box<dyn Fn(&mut S)>>,
     on_init: Option<Box<dyn Fn(&mut S)>>,
 }
@@ -414,6 +415,7 @@ impl<S: 'static> Declarative<S> {
             menu_action: None,
             externals: ExternalFields::default(),
             config: None,
+            icon_provider: None,
             on_prepare: None,
             on_init: None,
         }
@@ -438,6 +440,13 @@ impl<S: 'static> Declarative<S> {
             sync_selection: Box::new(move |s, tree, id| get_mut(s).sync_selection(tree, id)),
         });
         self.externals.next = self.externals.next.max(index + 1);
+        self
+    }
+
+    /// Install the RAM icon provider discovered in the view XML. The runner
+    /// calls this before the controller's own prepare hook.
+    pub fn icon_provider(mut self, provider: fn(&str) -> Option<&'static [u8]>) -> Self {
+        self.icon_provider = Some(provider);
         self
     }
 
@@ -551,6 +560,7 @@ impl<S: 'static> Declarative<S> {
             menu_action,
             externals,
             config,
+            icon_provider: _,
             on_prepare,
             on_init,
         } = self;
@@ -792,6 +802,9 @@ impl<S: 'static> View for Declarative<S> {
     }
 
     fn prepare(&mut self) {
+        if let Some(provider) = self.icon_provider {
+            crate::icon::set_icon_bytes_provider(provider);
+        }
         if let Some(on_prepare) = &self.on_prepare {
             on_prepare(&mut self.state.borrow_mut());
         }

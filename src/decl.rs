@@ -1258,7 +1258,15 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
         self.attr(PropKind::BgColor, value)
     }
 
-    pub fn icon(self, value: impl Into<TextSource<S>>) -> Self {
+    pub fn icon(mut self, value: impl Into<TextSource<S>>) -> Self {
+        let value = value.into();
+        // A window's icon is a native-window property, applied by the runner
+        // before the window is shown. Widgets still carry the icon prop.
+        if matches!(self.kind, WidgetKind::Window) {
+            if let TextSource::Literal(text) = &value {
+                self.window_config().icon = Some(text.clone());
+            }
+        }
         self.text_attr(PropKind::Icon, value)
     }
 

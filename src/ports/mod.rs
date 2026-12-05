@@ -69,6 +69,9 @@ pub trait Backend: Services {
     /// `run_event_loop` so a view's `oninit` can run against a window that is
     /// already visible, before any event is dispatched.
     fn show_window(&mut self);
+    /// Apply the view's `icon=` to the native window and application. The
+    /// default is a no-op, so headless backends and examples need no change.
+    fn set_window_icon(&mut self, _name: &str) {}
     fn run_event_loop(&mut self);
 }
 

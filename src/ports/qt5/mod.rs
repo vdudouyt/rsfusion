@@ -617,12 +617,15 @@ impl Qt5Backend {
         self.font_metrics as *const QFontMetrics
     }
 
-    /// An icon from an absolute file path when the name looks like one, falling
-    /// back to the freedesktop theme. The caller owns the result and destroys it
-    /// after Qt has copied it into the target widget.
+    /// An icon from a file path when the name looks like one, falling back to
+    /// the freedesktop theme. A relative file path is resolved against the
+    /// configured [`crate::icon`] root; an absolute path is used as-is. The
+    /// caller owns the result and destroys it after Qt has copied it into the
+    /// target widget.
     unsafe fn make_icon(&self, name: &str) -> QIcon {
-        let qs = QString::from_str(name);
         if name.contains('/') || name.ends_with(".png") {
+            let resolved = crate::icon::resolve_path(name);
+            let qs = QString::from_str(&resolved.to_string_lossy());
             let mut file_icon = MaybeUninit::<QIcon>::uninit();
             QIcon_initFile(file_icon.as_mut_ptr(), &qs);
             let file_icon = file_icon.assume_init();
@@ -632,6 +635,8 @@ impl Qt5Backend {
             let mut file_icon = file_icon;
             QIcon_destroy(&mut file_icon);
         }
+        // A bare name is a theme name, not a path. Keep the old fallback.
+        let qs = QString::from_str(name);
         let mut themed = MaybeUninit::<QIcon>::uninit();
         QIcon_fromTheme(themed.as_mut_ptr(), &qs);
         themed.assume_init()
@@ -2256,6 +2261,18 @@ impl Backend for Qt5Backend {
     }
 
     fn unmask_event(&mut self, _id: EltId, _kind: EventKind) {}
+
+    fn set_window_icon(&mut self, name: &str) {
+        unsafe {
+            if self.main_window.is_null() {
+                return;
+            }
+            let mut icon = self.make_icon(name);
+            QWidget_setWindowIcon(self.main_window as *mut QWidget, &icon);
+            QApplication_setWindowIcon(&icon);
+            QIcon_destroy(&mut icon);
+        }
+    }
 
     fn show_window(&mut self) {
         unsafe {

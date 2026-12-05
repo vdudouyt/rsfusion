@@ -1,3 +1,4 @@
+use super::image::QIcon;
 use super::strings::*;
 use super::types::*;
 use super::widget::*;
@@ -43,6 +44,11 @@ extern "C" {
 
     #[link_name = "_ZN12QApplication4execEv"]
     pub fn QApplication_exec(this: *mut QApplication) -> c_int;
+
+    /// QApplication::setWindowIcon(const QIcon&) — static. Sets the default
+    /// icon for windows and the taskbar entry.
+    #[link_name = "_ZN12QApplication13setWindowIconERK5QIcon"]
+    pub fn QApplication_setWindowIcon(icon: *const QIcon);
 
     // QApplication::focusWidget() -> QWidget* — the widget with keyboard focus
     // (null if none). Used to suppress plain-key shortcuts while a text input

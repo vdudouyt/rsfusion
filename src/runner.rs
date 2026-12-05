@@ -185,6 +185,14 @@ pub fn run<V: IntoView + 'static, B: Backend + 'static>(view: V, mut backend: B)
         }
     }
 
+    // Apply the declared window icon before the window is mapped, so the
+    // window manager and taskbar see it from the first frame.
+    if let Some(cfg) = view.window_config() {
+        if let Some(icon) = cfg.icon.as_deref() {
+            backend.set_window_icon(icon);
+        }
+    }
+
     // Put the window on screen, then lay out against the size it actually got,
     // then hand control to the view's `oninit` — which can now open a dialog
     // over a real window. Only then does the event loop start.

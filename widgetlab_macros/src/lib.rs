@@ -52,6 +52,9 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
     let root = ctx.element(&document)?;
     let shortcuts = shortcut_regs(&document)?;
     let menu_bar = menu_bar_regs(&document)?;
+    let tool_bar = tool_bar_regs(&document)?;
+    let tray_icon = tray_icon_regs(&document)?;
+    let action_handler = action_handler_reg(&document);
     let mpscs = mpsc_regs(&document)?;
 
     let field_regs = ctx
@@ -99,6 +102,9 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
                 #on_init
                 #(#shortcuts)*
                 #menu_bar
+                #tool_bar
+                #tray_icon
+                #action_handler
                 #(#mpscs)*
             }
 
@@ -379,8 +385,21 @@ fn menu_bar_regs(document: &xml::Element) -> Result<proc_macro2::TokenStream, St
 
     Ok(quote! {
         .menu_bar(vec![#(#menus),*])
-        .on_menu_action(Self::handle_menu_action)
     })
+}
+
+/// Any structural chrome that can trigger `Event::MenuAction` needs the
+/// controller's `handle_menu_action` installed. That is true for a menu bar, a
+/// toolbar or a tray icon, even when no menu bar is present.
+fn action_handler_reg(document: &xml::Element) -> proc_macro2::TokenStream {
+    let has_actions = document.children.iter().any(|element| {
+        matches!(element.name.as_str(), "MenuBar" | "ToolBar" | "TrayIcon")
+    });
+    if has_actions {
+        quote!(.on_menu_action(Self::handle_menu_action))
+    } else {
+        quote!()
+    }
 }
 
 /// One menu level: `<MenuItem>`, `<Separator>`, or a nested `<Menu>`.
@@ -402,6 +421,10 @@ fn menu_items_regs(
                 if let Some(icon) = item.attr("icon") {
                     let icon = LitStr::new(icon, Span::call_site());
                     expr = quote!(#expr.icon(#icon));
+                }
+                if let Some(tooltip) = item.attr("tooltip") {
+                    let tooltip = LitStr::new(tooltip, Span::call_site());
+                    expr = quote!(#expr.tooltip(#tooltip));
                 }
                 if let Some(shortcut) = item.attr("shortcut") {
                     let shortcut = LitStr::new(shortcut, Span::call_site());
@@ -427,6 +450,10 @@ fn menu_items_regs(
                     let icon = LitStr::new(icon, Span::call_site());
                     expr = quote!(#expr.icon(#icon));
                 }
+                if let Some(tooltip) = item.attr("tooltip") {
+                    let tooltip = LitStr::new(tooltip, Span::call_site());
+                    expr = quote!(#expr.tooltip(#tooltip));
+                }
                 if let Some(shortcut) = item.attr("shortcut") {
                     let shortcut = LitStr::new(shortcut, Span::call_site());
                     expr = quote!(#expr.shortcut(#shortcut));
@@ -441,6 +468,63 @@ fn menu_items_regs(
         }
     }
     Ok(items)
+}
+
+/// `<ToolBar label="…"><MenuItem …/></ToolBar>` at the root of a view. Like the
+/// menu bar, it configures the backend rather than creating a node.
+fn tool_bar_regs(document: &xml::Element) -> Result<proc_macro2::TokenStream, String> {
+    let Some(bar) = document
+        .children
+        .iter()
+        .find(|element| element.name == "ToolBar")
+    else {
+        return Ok(quote!());
+    };
+
+    let label = bar
+        .attr("label")
+        .or_else(|| bar.attr("title"))
+        .unwrap_or("Toolbar");
+    let label = LitStr::new(label, Span::call_site());
+    let items = menu_items_regs(&bar.children)?;
+
+    let mut config = quote!(widgetlab::toolbar::ToolBarConfig::new(#label, vec![#(#items),*]));
+    if let Some(icon) = bar.attr("icon") {
+        let icon = LitStr::new(icon, Span::call_site());
+        config = quote!({ let mut c = #config; c.icon = Some(#icon.to_string()); c });
+    }
+    if let Some(position) = bar.attr("position") {
+        let position = LitStr::new(position, Span::call_site());
+        config = quote!({ let mut c = #config; c.position = #position.to_string(); c });
+    }
+    if bar.attr("hidden").map(bool_from_xml).unwrap_or(false) {
+        config = quote!({ let mut c = #config; c.hidden = true; c });
+    }
+    Ok(quote!(.with_tool_bar(#config)))
+}
+
+/// `<TrayIcon icon="…" tooltip="…"><MenuItem …/></TrayIcon>` at the root.
+fn tray_icon_regs(document: &xml::Element) -> Result<proc_macro2::TokenStream, String> {
+    let Some(tray) = document
+        .children
+        .iter()
+        .find(|element| element.name == "TrayIcon")
+    else {
+        return Ok(quote!());
+    };
+
+    let icon = tray.attr("icon").unwrap_or("");
+    let tooltip = tray.attr("tooltip").unwrap_or("");
+    let icon = LitStr::new(icon, Span::call_site());
+    let tooltip = LitStr::new(tooltip, Span::call_site());
+    let items = menu_items_regs(&tray.children)?;
+    let mut config = quote!(
+        widgetlab::tray::TrayIconConfig::new(#icon, #tooltip, vec![#(#items),*])
+    );
+    if !tray.attr("visible").map(bool_from_xml).unwrap_or(true) {
+        config = quote!({ let mut c = #config; c.visible = false; c });
+    }
+    Ok(quote!(.with_tray_icon(#config)))
 }
 
 /// `<mpsc name="engine_rx" onmessage="#on_engine"/>` registers the controller

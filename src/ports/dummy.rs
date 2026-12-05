@@ -1,7 +1,7 @@
+use crate::menu::MenuItem;
+use crate::ports::{Backend, MsgBoxKind, Services};
 use crate::tree::{EltId, Event, EventKind, InboundUpdate, OutboundUpdate, WidgetKind};
 use crate::types::*;
-use crate::ports::{Backend, MsgBoxKind, Services};
-use crate::menu::MenuItem;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -62,14 +62,21 @@ impl Services for DummyBackend {
     fn push_updates(&mut self, updates: Vec<InboundUpdate>) {
         for u in updates {
             match u {
-                InboundUpdate::Create { id, parent: _, kind } => {
+                InboundUpdate::Create {
+                    id,
+                    parent: _,
+                    kind,
+                } => {
                     self.nodes.insert(id, kind);
                 }
                 InboundUpdate::Destroy { id } => {
                     self.nodes.remove(&id);
                     self.prop_store.remove(&id);
                 }
-                InboundUpdate::SetProp { id, prop: (kind, value) } => {
+                InboundUpdate::SetProp {
+                    id,
+                    prop: (kind, value),
+                } => {
                     let props = self.prop_store.entry(id).or_default();
                     if let Some(e) = props.iter_mut().find(|(k, _)| *k == kind) {
                         e.1 = value;
@@ -107,17 +114,25 @@ impl Services for DummyBackend {
 
     fn query(&self, id: EltId, what: crate::types::QueryKind) -> (i32, i32) {
         let kind = self.nodes.get(&id).copied();
-        let text = self.prop_store.get(&id)
-            .and_then(|props| props.iter().find(|(k, _)| *k == crate::types::PropKind::Text))
+        let text = self
+            .prop_store
+            .get(&id)
+            .and_then(|props| {
+                props
+                    .iter()
+                    .find(|(k, _)| *k == crate::types::PropKind::Text)
+            })
             .and_then(|(_, v)| match v {
                 crate::types::PropValue::Text(s) => Some(s.as_str()),
                 _ => None,
-            }).unwrap_or("");
+            })
+            .unwrap_or("");
         match what {
             crate::types::QueryKind::SizeHint => match kind {
                 Some(crate::tree::WidgetKind::Button) => (text.len() as i32 * 7 + 20, 28),
                 Some(crate::tree::WidgetKind::TextField) => (120, 24),
                 Some(crate::tree::WidgetKind::Table) => (200, 150),
+                Some(crate::tree::WidgetKind::ScrollBar) => (20, 100),
                 Some(crate::tree::WidgetKind::Spacer) => (0, 0),
                 Some(crate::tree::WidgetKind::HLine) => (0, 2),
                 Some(crate::tree::WidgetKind::VLine) => (2, 0),
@@ -125,6 +140,7 @@ impl Services for DummyBackend {
             },
             crate::types::QueryKind::MinSizeHint => match kind {
                 Some(crate::tree::WidgetKind::Table) => (80, 60),
+                Some(crate::tree::WidgetKind::ScrollBar) => (16, 60),
                 Some(crate::tree::WidgetKind::Spacer) => (0, 0),
                 Some(crate::tree::WidgetKind::HLine) => (0, 2),
                 Some(crate::tree::WidgetKind::VLine) => (2, 0),
@@ -169,6 +185,90 @@ impl Services for DummyBackend {
         None
     }
 
+    fn color_dialog(&mut self, _initial: crate::types::Color) -> Option<crate::types::Color> {
+        println!("[color_dialog]");
+        None
+    }
+
+    fn font_dialog(&mut self, _initial: crate::types::Font) -> Option<crate::types::Font> {
+        println!("[font_dialog]");
+        None
+    }
+
+    fn input_text(
+        &mut self,
+        title: &str,
+        label: &str,
+        _initial: &str,
+        _password: bool,
+    ) -> Option<String> {
+        println!("[input_text] {}: {}", title, label);
+        None
+    }
+
+    fn input_int(
+        &mut self,
+        title: &str,
+        label: &str,
+        _initial: i64,
+        _min: i64,
+        _max: i64,
+        _step: i64,
+    ) -> Option<i64> {
+        println!("[input_int] {}: {}", title, label);
+        None
+    }
+
+    fn input_double(
+        &mut self,
+        title: &str,
+        label: &str,
+        _initial: f64,
+        _min: f64,
+        _max: f64,
+        _decimals: i32,
+    ) -> Option<f64> {
+        println!("[input_double] {}: {}", title, label);
+        None
+    }
+
+    fn input_item(
+        &mut self,
+        title: &str,
+        label: &str,
+        items: &[String],
+        _current: usize,
+        _editable: bool,
+    ) -> Option<usize> {
+        println!("[input_item] {}: {} ({} items)", title, label, items.len());
+        None
+    }
+
+    fn progress_dialog_open(
+        &mut self,
+        title: &str,
+        label: &str,
+        _min: i64,
+        _max: i64,
+        _cancelable: bool,
+    ) -> u64 {
+        println!("[progress_dialog_open] {}: {}", title, label);
+        0
+    }
+
+    fn progress_dialog_set_value(&mut self, id: u64, value: i64, label: &str) {
+        println!("[progress_dialog_set_value] {id}: {value} {label}");
+    }
+
+    fn progress_dialog_cancelled(&self, _id: u64) -> bool {
+        false
+    }
+
+    fn progress_dialog_close(&mut self, id: u64) -> bool {
+        println!("[progress_dialog_close] {id}");
+        false
+    }
+
     fn window_handle(&self) -> WindowHandle {
         WindowHandle::NULL
     }
@@ -181,12 +281,11 @@ impl Services for DummyBackend {
 
     fn install_shortcuts(&mut self, _root: EltId, _shortcuts: &[crate::shortcut::Shortcut]) {}
 
-    fn install_menu_bar(
-        &mut self,
-        _root: EltId,
-        _entries: &[crate::menu::MenuBarEntry],
-    ) {
-    }
+    fn install_menu_bar(&mut self, _root: EltId, _entries: &[crate::menu::MenuBarEntry]) {}
+
+    fn install_tool_bar(&mut self, _root: EltId, _config: &crate::toolbar::ToolBarConfig) {}
+
+    fn install_tray_icon(&mut self, _root: EltId, _config: &crate::tray::TrayIconConfig) {}
 
     fn quit(&mut self) {
         self.running = false;

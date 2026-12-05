@@ -32,6 +32,19 @@ pub const SIZEOF_QPIXMAP: usize = 8;
 pub const SIZEOF_QICON: usize = 8;
 pub const SIZEOF_QMENU: usize = 48;
 pub const SIZEOF_QMENUBAR: usize = 48;
+pub const SIZEOF_QTOOLBAR: usize = 48;
+pub const SIZEOF_QSYSTEMTRAYICON: usize = 16;
+pub const SIZEOF_QSPLITTER: usize = 48;
+pub const SIZEOF_QTREEWIDGET: usize = 64;
+pub const SIZEOF_QTREEWIDGETITEM: usize = 64;
+pub const SIZEOF_QTEXTEDIT: usize = 48;
+pub const SIZEOF_QDOUBLESPINBOX: usize = 48;
+pub const SIZEOF_QSCROLLBAR: usize = 48;
+pub const SIZEOF_QTIMEEDIT: usize = 48;
+pub const SIZEOF_QCOLORDIALOG: usize = 48;
+pub const SIZEOF_QFONTDIALOG: usize = 48;
+pub const SIZEOF_QINPUTDIALOG: usize = 48;
+pub const SIZEOF_QPROGRESSDIALOG: usize = 48;
 pub const SIZEOF_QSHORTCUT: usize = 16;
 pub const SIZEOF_QKEYSEQUENCE: usize = 8;
 pub const SIZEOF_QEVENT: usize = 24;
@@ -189,6 +202,19 @@ fn build_qt5_sizes() {
 #include <QIcon>
 #include <QMenu>
 #include <QMenuBar>
+#include <QToolBar>
+#include <QSystemTrayIcon>
+#include <QSplitter>
+#include <QTreeWidget>
+#include <QTreeWidgetItem>
+#include <QTextEdit>
+#include <QDoubleSpinBox>
+#include <QScrollBar>
+#include <QTimeEdit>
+#include <QColorDialog>
+#include <QFontDialog>
+#include <QInputDialog>
+#include <QProgressDialog>
 #include <QShortcut>
 #include <QKeySequence>
 #include <QEvent>
@@ -246,6 +272,19 @@ int main() {
     printf("pub const SIZEOF_QICON: usize = %zu;\n", sizeof(QIcon));
     printf("pub const SIZEOF_QMENU: usize = %zu;\n", sizeof(QMenu));
     printf("pub const SIZEOF_QMENUBAR: usize = %zu;\n", sizeof(QMenuBar));
+    printf("pub const SIZEOF_QTOOLBAR: usize = %zu;\n", sizeof(QToolBar));
+    printf("pub const SIZEOF_QSYSTEMTRAYICON: usize = %zu;\n", sizeof(QSystemTrayIcon));
+    printf("pub const SIZEOF_QSPLITTER: usize = %zu;\n", sizeof(QSplitter));
+    printf("pub const SIZEOF_QTREEWIDGET: usize = %zu;\n", sizeof(QTreeWidget));
+    printf("pub const SIZEOF_QTREEWIDGETITEM: usize = %zu;\n", sizeof(QTreeWidgetItem));
+    printf("pub const SIZEOF_QTEXTEDIT: usize = %zu;\n", sizeof(QTextEdit));
+    printf("pub const SIZEOF_QDOUBLESPINBOX: usize = %zu;\n", sizeof(QDoubleSpinBox));
+    printf("pub const SIZEOF_QSCROLLBAR: usize = %zu;\n", sizeof(QScrollBar));
+    printf("pub const SIZEOF_QTIMEEDIT: usize = %zu;\n", sizeof(QTimeEdit));
+    printf("pub const SIZEOF_QCOLORDIALOG: usize = %zu;\n", sizeof(QColorDialog));
+    printf("pub const SIZEOF_QFONTDIALOG: usize = %zu;\n", sizeof(QFontDialog));
+    printf("pub const SIZEOF_QINPUTDIALOG: usize = %zu;\n", sizeof(QInputDialog));
+    printf("pub const SIZEOF_QPROGRESSDIALOG: usize = %zu;\n", sizeof(QProgressDialog));
     printf("pub const SIZEOF_QSHORTCUT: usize = %zu;\n", sizeof(QShortcut));
     printf("pub const SIZEOF_QKEYSEQUENCE: usize = %zu;\n", sizeof(QKeySequence));
     printf("pub const SIZEOF_QEVENT: usize = %zu;\n", sizeof(QEvent));

@@ -7,14 +7,18 @@
 //! textChanged, toggled, …) call back through a raw `*mut Qt5Backend` pointer
 //! into the installed event handler using the take/call/put pattern.
 
+mod menu_bar;
+mod native_dialogs;
 pub mod qmini;
+mod tool_bar;
+mod tray_icon;
 mod widgets;
 
-use qmini::*;
 use crate::menu::MenuItem;
 use crate::ports::{Backend, MsgBoxKind, Services};
 use crate::tree::{EltId, Event, EventKind, InboundUpdate, OutboundUpdate, WidgetKind};
 use crate::types::*;
+use qmini::*;
 use std::alloc::Layout;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -290,8 +294,7 @@ impl Qt5Backend {
     /// Re-divide `id`'s width among its columns, if it is a table that has weights
     /// for them yet. Safe to call for any id at any time; see `apply_column_widths`.
     unsafe fn refit_columns(&mut self, id: EltId) {
-        let (Some(&widget), Some(specs)) =
-            (self.widgets.get(&id), self.column_specs.get(&id))
+        let (Some(&widget), Some(specs)) = (self.widgets.get(&id), self.column_specs.get(&id))
         else {
             return;
         };
@@ -311,8 +314,7 @@ impl Qt5Backend {
             }
         }
         apply_column_widths(table, specs);
-        self.table_refits
-            .insert(id, (usable, specs.clone()));
+        self.table_refits.insert(id, (usable, specs.clone()));
     }
 
     /// Drop every native progress bar belonging to `table`, handing the cells
@@ -343,7 +345,8 @@ impl Qt5Backend {
                 std::ptr::null_mut(),
             );
         }
-        self.progress_cells.retain(|(owner, _, _), _| *owner != table);
+        self.progress_cells
+            .retain(|(owner, _, _), _| *owner != table);
         let viewport = QAbstractScrollArea_viewport(table_widget as *const c_void);
         if !viewport.is_null() {
             QWidget_update(viewport);
@@ -419,8 +422,7 @@ impl Qt5Backend {
                         apply_progress_value(bar, progress);
                         QWidget_setEnabled(bar as *mut QWidget, !markup.disabled);
                     } else {
-                        let taken =
-                            QTableWidget_takeItem(table, r as c_int, c as c_int);
+                        let taken = QTableWidget_takeItem(table, r as c_int, c as c_int);
                         if !taken.is_null() {
                             QTableWidgetItem_destroy(taken);
                             cpp_operator_delete(taken as *mut u8);
@@ -434,7 +436,10 @@ impl Qt5Backend {
                         // Clicks belong to the row, not the bar.
                         QWidget_setAttribute(bar as *mut QWidget, 51, true);
                         QTableWidget_setCellWidget(
-                            table, r as c_int, c as c_int, bar as *mut QWidget,
+                            table,
+                            r as c_int,
+                            c as c_int,
+                            bar as *mut QWidget,
                         );
                         self.progress_cells.insert(key, bar);
                     }
@@ -442,12 +447,7 @@ impl Qt5Backend {
                 }
 
                 if self.progress_cells.remove(&key).is_some() {
-                    QTableWidget_setCellWidget(
-                        table,
-                        r as c_int,
-                        c as c_int,
-                        std::ptr::null_mut(),
-                    );
+                    QTableWidget_setCellWidget(table, r as c_int, c as c_int, std::ptr::null_mut());
                 }
 
                 let item = QTableWidget_item(table, r as c_int, c as c_int);
@@ -678,6 +678,19 @@ impl Qt5Backend {
 
         self.widgets.insert(id, widget);
         self.kinds.insert(id, kind);
+
+        // A QSplitter does not adopt widgets just because they were parented to
+        // it; `addWidget` is what inserts a native pane. Do that for every
+        // direct logical child, including a nested splitter.
+        if let Some(parent) = parent {
+            if self.kinds.get(&parent) == Some(&WidgetKind::Splitter) {
+                if let (Some(&splitter), Some(&child)) =
+                    (self.widgets.get(&parent), self.widgets.get(&id))
+                {
+                    widgets::splitter::add_child(splitter, child);
+                }
+            }
+        }
     }
 
     unsafe fn apply_prop(&mut self, id: EltId, kind: PropKind, value: PropValue) {
@@ -687,6 +700,26 @@ impl Qt5Backend {
         let Some(&widget) = self.widgets.get(&id) else {
             return;
         };
+
+        // Each new widget owns the props whose meaning is specific to it. A
+        // module returns `true` once it has consumed the message; the shared
+        // match below then only has to cover the vocabulary that predates them.
+        let handled = match widget_kind {
+            WidgetKind::Splitter => widgets::splitter::apply(self, id, widget, kind, &value),
+            WidgetKind::Tree => widgets::tree::apply(self, id, widget, kind, &value),
+            WidgetKind::RichTextArea => {
+                widgets::rich_text_area::apply(self, id, widget, kind, &value)
+            }
+            WidgetKind::DoubleSpinBox => {
+                widgets::double_spin_box::apply(self, id, widget, kind, &value)
+            }
+            WidgetKind::ScrollBar => widgets::scroll_bar::apply(self, id, widget, kind, &value),
+            WidgetKind::TimePicker => widgets::time_picker::apply(self, id, widget, kind, &value),
+            _ => false,
+        };
+        if handled {
+            return;
+        }
 
         match (kind, value) {
             (PropKind::Text, PropValue::Text(s)) => {
@@ -913,10 +946,7 @@ impl Qt5Backend {
                     widget_kind,
                     WidgetKind::Text | WidgetKind::Image | WidgetKind::Hyperlink
                 ) {
-                    QLabel_setAlignment(
-                        widget as *mut QLabel,
-                        parse_alignment(Some(&align)),
-                    );
+                    QLabel_setAlignment(widget as *mut QLabel, parse_alignment(Some(&align)));
                 }
             }
             (PropKind::Options, PropValue::Options(opts)) => {
@@ -990,10 +1020,7 @@ impl Qt5Backend {
                         let qs = QString::from_str(col.first().map_or("", String::as_str));
                         QTableWidgetItem_init(item, &qs, 0);
                         let spec = ColumnSpec {
-                            weight: col
-                                .get(1)
-                                .and_then(|w| w.trim().parse().ok())
-                                .unwrap_or(1),
+                            weight: col.get(1).and_then(|w| w.trim().parse().ok()).unwrap_or(1),
                             width: col
                                 .get(2)
                                 .and_then(|w| w.trim().parse().ok())
@@ -1134,64 +1161,6 @@ impl Qt5Backend {
 }
 
 impl Qt5Backend {
-    /// Fill `menu` from `items`, recursing into submenus. Actions are fired on
-    /// `root`; a submenu's own action only opens the child menu.
-    unsafe fn populate_menu(&mut self, menu: *mut QMenu, items: &[MenuItem], root: EltId) {
-        let self_ptr: *mut Qt5Backend = self;
-        for item in items {
-            if item.separator {
-                QMenu_addSeparator(menu);
-                continue;
-            }
-            if !item.children.is_empty() {
-                let text = QString::from_str(&item.label);
-                let submenu = QMenu_addMenu(menu, &text);
-                if !submenu.is_null() {
-                    if let Some(name) = &item.icon {
-                        let action = QMenu_menuAction(submenu);
-                        if !action.is_null() {
-                            let mut icon = self.make_icon(name);
-                            QAction_setIcon(action, &icon);
-                            QIcon_destroy(&mut icon as *mut QIcon);
-                        }
-                    }
-                    (&mut *self_ptr).populate_menu(submenu, &item.children, root);
-                }
-                continue;
-            }
-            let text = QString::from_str(&item.label);
-            let action = QMenu_addAction(menu, &text);
-            if action.is_null() {
-                continue;
-            }
-            if let Some(name) = &item.icon {
-                let mut icon = self.make_icon(name);
-                QAction_setIcon(action, &icon);
-                QIcon_destroy(&mut icon as *mut QIcon);
-            }
-            if let Some(shortcut) = &item.shortcut {
-                let seq = self.alloc_child::<QKeySequence>();
-                let seq_text = QString::from_str(shortcut);
-                QKeySequence_initFromString(seq, &seq_text, 1); // PortableText
-                QAction_setShortcut(action, seq);
-                // QAction copied it; nothing parents the value type.
-                QKeySequence_destroy(seq);
-                cpp_operator_delete(seq as *mut u8);
-            }
-            if let Some(checked) = item.checked {
-                QAction_setCheckable(action, true);
-                QAction_setChecked(action, checked);
-            }
-            if let Some(name) = &item.action {
-                let action_name = name.clone();
-                connect_action_triggered(action, move || {
-                    (&mut *self_ptr)
-                        .fire_event(root, Event::MenuAction(action_name.clone()));
-                });
-            }
-        }
-    }
-
     unsafe fn paint_self_drawn(&self, id: EltId, widget: *mut c_void) {
         let Some((w, h, commands)) = self.canvases.get(&id) else {
             return;
@@ -1577,13 +1546,9 @@ fn parse_cell_markup(raw: &str) -> CellMarkup {
             "bg" => markup.bg = parse_hex_color(value),
             "bold" => markup.bold = value == "1" || value == "true",
             "align" => markup.align = Some(parse_alignment(Some(value))),
-            "progress" => {
-                markup.progress = value.parse::<i32>().ok().map(|v| v.clamp(0, 1000))
-            }
+            "progress" => markup.progress = value.parse::<i32>().ok().map(|v| v.clamp(0, 1000)),
             "disabled" => markup.disabled = value == "1" || value == "true",
-            "rowheight" => {
-                markup.rowheight = value.parse::<i32>().ok().filter(|v| *v > 0)
-            }
+            "rowheight" => markup.rowheight = value.parse::<i32>().ok().filter(|v| *v > 0),
             _ => {}
         }
     }
@@ -1598,11 +1563,7 @@ fn parse_hex_color(value: &str) -> Option<crate::types::Color> {
         return None;
     }
     let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
-    Some(crate::types::Color::Custom(
-        byte(0)?,
-        byte(2)?,
-        byte(4)?,
-    ))
+    Some(crate::types::Color::Custom(byte(0)?, byte(2)?, byte(4)?))
 }
 
 fn parse_alignment(value: Option<&str>) -> c_int {
@@ -1648,11 +1609,7 @@ unsafe fn set_item_icon(item: *mut QTableWidgetItem, icon: &QIcon) {
     QVariant_destroy(variant.as_mut_ptr());
 }
 
-unsafe fn set_item_brush(
-    item: *mut QTableWidgetItem,
-    role: c_int,
-    color: crate::types::Color,
-) {
+unsafe fn set_item_brush(item: *mut QTableWidgetItem, role: c_int, color: crate::types::Color) {
     let qcolor = color_to_qcolor(color);
     let mut brush = MaybeUninit::<QBrush>::uninit();
     QBrush_initColor(brush.as_mut_ptr(), &qcolor, 1);
@@ -1803,7 +1760,8 @@ impl Services for Qt5Backend {
                     self.column_specs.remove(&id);
                     self.table_refits.remove(&id);
                     self.table_row_heights.remove(&id);
-                    self.row_height_overrides.retain(|(owner, _), _| *owner != id);
+                    self.row_height_overrides
+                        .retain(|(owner, _), _| *owner != id);
                     self.progress_cells.retain(|(owner, _, _), _| *owner != id);
                     self.leading_icons.remove(&id);
                     self.table_viewports.retain(|&(_, e)| e != id);
@@ -2004,6 +1962,82 @@ impl Services for Qt5Backend {
         }
     }
 
+    fn color_dialog(&mut self, initial: crate::types::Color) -> Option<crate::types::Color> {
+        native_dialogs::color(self, initial)
+    }
+
+    fn font_dialog(&mut self, initial: crate::types::Font) -> Option<crate::types::Font> {
+        native_dialogs::font(self, initial)
+    }
+
+    fn input_text(
+        &mut self,
+        title: &str,
+        label: &str,
+        initial: &str,
+        password: bool,
+    ) -> Option<String> {
+        native_dialogs::input_text(self, title, label, initial, password)
+    }
+
+    fn input_int(
+        &mut self,
+        title: &str,
+        label: &str,
+        initial: i64,
+        min: i64,
+        max: i64,
+        step: i64,
+    ) -> Option<i64> {
+        native_dialogs::input_int(self, title, label, initial, min, max, step)
+    }
+
+    fn input_double(
+        &mut self,
+        title: &str,
+        label: &str,
+        initial: f64,
+        min: f64,
+        max: f64,
+        decimals: i32,
+    ) -> Option<f64> {
+        native_dialogs::input_double(self, title, label, initial, min, max, decimals)
+    }
+
+    fn input_item(
+        &mut self,
+        title: &str,
+        label: &str,
+        items: &[String],
+        current: usize,
+        editable: bool,
+    ) -> Option<usize> {
+        native_dialogs::input_item(self, title, label, items, current, editable)
+    }
+
+    fn progress_dialog_open(
+        &mut self,
+        title: &str,
+        label: &str,
+        min: i64,
+        max: i64,
+        cancelable: bool,
+    ) -> u64 {
+        native_dialogs::progress_open(self, title, label, min, max, cancelable)
+    }
+
+    fn progress_dialog_set_value(&mut self, id: u64, value: i64, label: &str) {
+        native_dialogs::progress_set_value(self, id, value, label)
+    }
+
+    fn progress_dialog_cancelled(&self, id: u64) -> bool {
+        native_dialogs::progress_cancelled(self, id)
+    }
+
+    fn progress_dialog_close(&mut self, id: u64) -> bool {
+        native_dialogs::progress_close(self, id)
+    }
+
     fn window_handle(&self) -> WindowHandle {
         WindowHandle(self.main_window as usize)
     }
@@ -2123,15 +2157,20 @@ impl Services for Qt5Backend {
                         let h = QFontMetrics_lineSpacing(fm) + 8;
                         (w, h)
                     }
-                    Some(WidgetKind::TextField | WidgetKind::SpinBox | WidgetKind::DatePicker) => {
-                        (150, QFontMetrics_lineSpacing(fm) + 12)
-                    }
+                    Some(
+                        WidgetKind::TextField
+                        | WidgetKind::SpinBox
+                        | WidgetKind::DoubleSpinBox
+                        | WidgetKind::DatePicker
+                        | WidgetKind::TimePicker,
+                    ) => (150, QFontMetrics_lineSpacing(fm) + 12),
                     Some(WidgetKind::Table | WidgetKind::ListBox) => (200, 150),
                     Some(WidgetKind::Spacer) => (0, 0),
                     Some(WidgetKind::HLine) => (0, 2),
                     Some(WidgetKind::VLine) => (2, 0),
                     Some(WidgetKind::ProgressBar) => (100, 20),
                     Some(WidgetKind::Slider) => (150, 20),
+                    Some(WidgetKind::ScrollBar) => (20, 100),
                     Some(WidgetKind::CheckBox | WidgetKind::RadioButton) => {
                         let qs = QString::from_str(&text);
                         let w = QFontMetrics_horizontalAdvance(fm, &qs, -1) + 20;
@@ -2154,6 +2193,7 @@ impl Services for Qt5Backend {
                     }
                     Some(WidgetKind::TextField) => (50, QFontMetrics_lineSpacing(fm) + 12),
                     Some(WidgetKind::Table | WidgetKind::ListBox) => (80, 60),
+                    Some(WidgetKind::ScrollBar) => (16, 60),
                     Some(WidgetKind::Spacer) => (0, 0),
                     Some(WidgetKind::HLine) => (0, 2),
                     Some(WidgetKind::VLine) => (2, 0),
@@ -2164,34 +2204,20 @@ impl Services for Qt5Backend {
     }
 
     fn install_menu_bar(&mut self, root: EltId, entries: &[crate::menu::MenuBarEntry]) {
-        if self.main_window.is_null() {
-            return;
-        }
-        unsafe {
-            let bar = self.alloc_child::<QMenuBar>();
-            QMenuBar_init(bar, self.main_window as *mut QWidget);
-            QMainWindow_setMenuBar(
-                self.main_window as *mut QMainWindow,
-                bar,
-            );
-            let self_ptr: *mut Qt5Backend = self;
-            for entry in entries {
-                let title = QString::from_str(&entry.label);
-                let menu = QMenuBar_addMenu(bar, &title);
-                if menu.is_null() {
-                    continue;
-                }
-                // Popup geometry is left to the native style: a stylesheet
-                // narrow enough for the reference either clips the longest
-                // shortcut or pulls every shortcut away from the right edge.
-                (&mut *self_ptr).populate_menu(menu, &entry.items, root);
-            }
-        }
+        unsafe { menu_bar::install(self, root, entries) }
     }
 
     fn quit(&mut self) {
         self.quitting = true;
         unsafe { QCoreApplication_quit() };
+    }
+
+    fn install_tool_bar(&mut self, root: EltId, config: &crate::toolbar::ToolBarConfig) {
+        tool_bar::install(self, root, config);
+    }
+
+    fn install_tray_icon(&mut self, root: EltId, config: &crate::tray::TrayIconConfig) {
+        tray_icon::install(self, root, config);
     }
 
     fn install_shortcuts(&mut self, root: EltId, shortcuts: &[crate::shortcut::Shortcut]) {
@@ -2259,12 +2285,14 @@ unsafe fn native_hint(
         WidgetKind::Table | WidgetKind::ListBox | WidgetKind::TextArea => {
             Some(QAbstractScrollArea_sizeHint(w))
         }
+        WidgetKind::Tree | WidgetKind::RichTextArea => Some(QAbstractScrollArea_sizeHint(w)),
         WidgetKind::ComboBox => Some(QComboBox_sizeHint(w)),
         WidgetKind::CheckBox => Some(QCheckBox_sizeHint(w)),
         WidgetKind::RadioButton => Some(QRadioButton_sizeHint(w)),
         WidgetKind::ProgressBar => Some(QProgressBar_sizeHint(w)),
         WidgetKind::Slider => Some(QSlider_sizeHint(w)),
         WidgetKind::SpinBox => Some(QAbstractSpinBox_sizeHint(w)),
+        WidgetKind::DoubleSpinBox | WidgetKind::TimePicker => Some(QAbstractSpinBox_sizeHint(w)),
         WidgetKind::DatePicker => Some(QDateTimeEdit_sizeHint(w)),
         WidgetKind::TabBar => Some(QTabBar_sizeHint(w)),
         WidgetKind::HLine | WidgetKind::VLine => Some(QFrame_sizeHint(w)),
@@ -2281,12 +2309,16 @@ unsafe fn native_hint(
         WidgetKind::Table | WidgetKind::ListBox | WidgetKind::TextArea => {
             Some(QAbstractScrollArea_minimumSizeHint(w))
         }
+        WidgetKind::Tree | WidgetKind::RichTextArea => Some(QAbstractScrollArea_minimumSizeHint(w)),
         WidgetKind::ComboBox => Some(QComboBox_minimumSizeHint(w)),
         WidgetKind::CheckBox => Some(QCheckBox_minimumSizeHint(w)),
         WidgetKind::RadioButton => Some(QRadioButton_minimumSizeHint(w)),
         WidgetKind::ProgressBar => Some(QProgressBar_minimumSizeHint(w)),
         WidgetKind::Slider => Some(QSlider_minimumSizeHint(w)),
         WidgetKind::SpinBox | WidgetKind::DatePicker => Some(QAbstractSpinBox_minimumSizeHint(w)),
+        WidgetKind::DoubleSpinBox | WidgetKind::TimePicker => {
+            Some(QAbstractSpinBox_minimumSizeHint(w))
+        }
         WidgetKind::TabBar => Some(QTabBar_minimumSizeHint(w)),
         WidgetKind::GroupBox => Some(QGroupBox_minimumSizeHint(w)),
         _ => None,
@@ -2401,8 +2433,11 @@ impl Qt5Backend {
         match what {
             crate::types::QueryKind::SizeHint => match kind {
                 Some(WidgetKind::Button) => (text.len() as i32 * 7 + 20, 28),
-                Some(WidgetKind::TextField) => (120, 24),
+                Some(WidgetKind::TextField)
+                | Some(WidgetKind::DoubleSpinBox)
+                | Some(WidgetKind::TimePicker) => (120, 24),
                 Some(WidgetKind::Table) => (200, 150),
+                Some(WidgetKind::ScrollBar) => (20, 100),
                 Some(WidgetKind::Spacer) => (0, 0),
                 Some(WidgetKind::HLine) => (0, 2),
                 Some(WidgetKind::VLine) => (2, 0),
@@ -2410,6 +2445,7 @@ impl Qt5Backend {
             },
             crate::types::QueryKind::MinSizeHint => match kind {
                 Some(WidgetKind::Table) => (80, 60),
+                Some(WidgetKind::ScrollBar) => (16, 60),
                 Some(WidgetKind::Spacer) => (0, 0),
                 Some(WidgetKind::HLine) => (0, 2),
                 Some(WidgetKind::VLine) => (2, 0),
@@ -2429,8 +2465,14 @@ mod tests {
             "\u{1}icon=/tmp/x.png;fg=#2da44e;bg=#f7f7f7;bold=1;align=right;progress=123;disabled=1;rowheight=31\u{2}hello",
         );
         assert_eq!(markup.icon.as_deref(), Some("/tmp/x.png"));
-        assert_eq!(markup.fg, Some(crate::types::Color::Custom(0x2d, 0xa4, 0x4e)));
-        assert_eq!(markup.bg, Some(crate::types::Color::Custom(0xf7, 0xf7, 0xf7)));
+        assert_eq!(
+            markup.fg,
+            Some(crate::types::Color::Custom(0x2d, 0xa4, 0x4e))
+        );
+        assert_eq!(
+            markup.bg,
+            Some(crate::types::Color::Custom(0xf7, 0xf7, 0xf7))
+        );
         assert!(markup.bold);
         assert_eq!(markup.align, Some(ALIGN_RIGHT | ALIGN_VCENTER));
         assert_eq!(markup.progress, Some(123));

@@ -67,6 +67,10 @@ extern "C" {
     #[link_name = "_ZN5QMenu7addMenuERK7QString"]
     pub fn QMenu_addMenu(this: *mut QMenu, title: *const QString) -> *mut QMenu;
 
+    /// setToolTipsVisible(bool) — Qt hides action tooltips in menus by default.
+    #[link_name = "_ZN5QMenu18setToolTipsVisibleEb"]
+    pub fn QMenu_setToolTipsVisible(this: *mut QMenu, visible: bool);
+
     /// menuAction() const -> QAction* — the action a parent menu uses to show
     /// this submenu; the place an icon belongs.
     #[link_name = "_ZNK5QMenu10menuActionEv"]
@@ -99,6 +103,12 @@ extern "C" {
     /// QAction::setChecked(bool)
     #[link_name = "_ZN7QAction10setCheckedEb"]
     pub fn QAction_setChecked(this: *mut QAction, checked: bool);
+
+    /// QAction::setToolTip(const QString&). The Rust name differs from the
+    /// tray binding's `QAction_setToolTip` so the two glob re-exports do not
+    /// collide in `qmini`.
+    #[link_name = "_ZN7QAction10setToolTipERK7QString"]
+    pub fn QAction_setToolTipText(this: *mut QAction, tooltip: *const QString);
 
     /// QAction::triggered(bool) signal address — used by Connect helpers.
     #[link_name = "_ZN7QAction9triggeredEb"]

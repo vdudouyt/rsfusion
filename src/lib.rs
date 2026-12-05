@@ -2,35 +2,44 @@
 // rule is enforced package-wide (tests, examples, build script) from Cargo.toml.
 #![deny(unsafe_code)]
 
+pub mod canvas;
+pub mod clipboard;
+pub mod colordialog;
 pub mod core;
-mod icon;
 pub mod decl;
-pub mod types;
-pub mod tree;
-pub mod ui;
-pub mod layout;
-pub mod ports;
-pub mod runner;
-pub mod msgbox;
 pub mod dialog;
 pub mod filedialog;
-pub mod clipboard;
+pub mod fontdialog;
+mod icon;
+pub mod inputdialog;
+pub mod layout;
 pub mod menu;
-pub mod shortcut;
 pub mod mpsc;
-pub mod canvas;
+pub mod msgbox;
 pub mod panic_guard;
+pub mod ports;
+pub mod progressdialog;
+pub mod runner;
+pub mod shortcut;
+pub mod toolbar;
+pub mod tray;
+pub mod tree;
+pub mod types;
+pub mod ui;
 
-pub use dialog::{dialog, run_dialog, dialog_accept, dialog_cancel, current_window_handle};
-pub use types::{WindowConfig, WindowHandle};
-pub use ports::MsgBoxKind;
-pub use menu::{Menu, MenuItem, MenuBarEntry, show_context_menu};
-pub use shortcut::{Key, Modifiers, Shortcut};
-pub use dialog::DialogOutcome;
 pub use canvas::{Canvas, SelfDrawn};
-pub use mpsc::{channel, Receiver, Sender, Waker};
-pub use ui::{ImageBuffer, ImageData};
 pub use core::{Callback, Children, RowCallback, Scalar, Widget, WidgetInstance};
+pub use dialog::DialogOutcome;
+pub use dialog::{current_window_handle, dialog, dialog_accept, dialog_cancel, run_dialog};
+pub use menu::{show_context_menu, Menu, MenuBarEntry, MenuItem};
+pub use mpsc::{channel, Receiver, Sender, Waker};
+pub use ports::MsgBoxKind;
+pub use progressdialog::ProgressDialog;
+pub use shortcut::{Key, Modifiers, Shortcut};
+pub use toolbar::ToolBarConfig;
+pub use tray::TrayIconConfig;
+pub use types::{Font, WindowConfig, WindowHandle};
+pub use ui::{ImageBuffer, ImageData};
 
 /// The active style's object name. Valid once a backend exists, such as inside
 /// [`core::View::prepare`].

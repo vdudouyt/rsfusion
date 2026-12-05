@@ -37,6 +37,8 @@ use crate::core::view::View;
 use crate::menu::MenuBarEntry;
 use crate::mpsc::{Receiver, Waker};
 use crate::shortcut::{Key, Modifiers, Shortcut};
+use crate::toolbar::ToolBarConfig;
+use crate::tray::TrayIconConfig;
 use crate::tree::{ConditionInfo, EltId, WidgetKind, WidgetTree};
 use crate::types::{
     BindingInfo, Bound, Color, Policy, Prop, PropKind, PropValue, SelRange, WindowConfig,
@@ -152,10 +154,7 @@ pub trait FromAttrs: Sized {
 /// Self-drawn widgets mount directly; compound widgets mount as a nested
 /// component with their own state.
 pub trait DeclWidget: Sized + 'static {
-    fn mount<'u, 'a, S: 'static>(
-        self,
-        ui: &'u mut Ui<'a, S>,
-    ) -> Element<'u, 'a, S>;
+    fn mount<'u, 'a, S: 'static>(self, ui: &'u mut Ui<'a, S>) -> Element<'u, 'a, S>;
 }
 
 /// A compound widget's template, rendered into a child `Ui<Self>`.
@@ -309,6 +308,12 @@ impl<S: 'static> From<i64> for PropSource<S> {
     }
 }
 
+impl<S: 'static> From<f64> for PropSource<S> {
+    fn from(value: f64) -> Self {
+        Self::Literal(PropValue::Float(value))
+    }
+}
+
 impl<S: 'static> From<bool> for PropSource<S> {
     fn from(value: bool) -> Self {
         Self::Literal(PropValue::Bool(value))
@@ -390,6 +395,8 @@ pub struct Declarative<S: 'static> {
     mpscs: Vec<MpscEntry<S>>,
     shortcuts: Vec<ShortcutEntry<S>>,
     menu_bar: Vec<MenuBarEntry>,
+    tool_bar: Option<ToolBarConfig>,
+    tray_icon: Option<TrayIconConfig>,
     /// Dispatches a native menu action by name. The derive macro wires this to
     /// the controller's own `handle_menu_action` when a `<MenuBar>` is present.
     menu_action: Option<Box<dyn Fn(&mut S, &str)>>,
@@ -412,6 +419,8 @@ impl<S: 'static> Declarative<S> {
             mpscs: Vec::new(),
             shortcuts: Vec::new(),
             menu_bar: Vec::new(),
+            tool_bar: None,
+            tray_icon: None,
             menu_action: None,
             externals: ExternalFields::default(),
             config: None,
@@ -445,10 +454,7 @@ impl<S: 'static> Declarative<S> {
 
     /// Install the RAM icon table discovered in the view XML. The runner calls
     /// this before the controller's own prepare hook.
-    pub fn icon_table(
-        mut self,
-        table: &'static [(&'static str, &'static [u8])],
-    ) -> Self {
+    pub fn icon_table(mut self, table: &'static [(&'static str, &'static [u8])]) -> Self {
         self.icon_table = Some(table);
         self
     }
@@ -466,6 +472,18 @@ impl<S: 'static> Declarative<S> {
     /// The native menu bar entries read from `<MenuBar>` at macro expansion.
     pub fn menu_bar(mut self, entries: Vec<MenuBarEntry>) -> Self {
         self.menu_bar = entries;
+        self
+    }
+
+    /// The native toolbar read from `<ToolBar>` at macro expansion.
+    pub fn with_tool_bar(mut self, config: ToolBarConfig) -> Self {
+        self.tool_bar = Some(config);
+        self
+    }
+
+    /// The native system-tray icon read from `<TrayIcon>` at macro expansion.
+    pub fn with_tray_icon(mut self, config: TrayIconConfig) -> Self {
+        self.tray_icon = Some(config);
         self
     }
 
@@ -530,8 +548,7 @@ impl<S: 'static> Declarative<S> {
         action: &str,
         handler: impl Fn(&mut S) + 'static,
     ) -> Self {
-        let parsed = Key::parse(key)
-            .unwrap_or_else(|| panic!("unknown shortcut key `{key}`"));
+        let parsed = Key::parse(key).unwrap_or_else(|| panic!("unknown shortcut key `{key}`"));
         let action = action.strip_prefix('#').unwrap_or(action).to_string();
         self.shortcuts.push(ShortcutEntry {
             shortcut: Shortcut::new(parsed, Modifiers::parse(mods), action),
@@ -560,6 +577,8 @@ impl<S: 'static> Declarative<S> {
             mpscs,
             shortcuts,
             menu_bar,
+            tool_bar,
+            tray_icon,
             menu_action,
             externals,
             config,
@@ -575,6 +594,8 @@ impl<S: 'static> Declarative<S> {
         drop(mpscs);
         drop(shortcuts);
         drop(menu_bar);
+        drop(tool_bar);
+        drop(tray_icon);
         drop(menu_action);
         drop(externals);
         drop(config);
@@ -736,7 +757,12 @@ impl<S: 'static> View for Declarative<S> {
             (entry.apply)(&mut state, &value);
             return;
         }
-        if let Some((_, apply)) = self.externals.apply.iter().find(|(index, _)| *index == field) {
+        if let Some((_, apply)) = self
+            .externals
+            .apply
+            .iter()
+            .find(|(index, _)| *index == field)
+        {
             apply(&value);
         }
     }
@@ -770,6 +796,14 @@ impl<S: 'static> View for Declarative<S> {
 
     fn menu_bar(&self) -> Vec<MenuBarEntry> {
         self.menu_bar.clone()
+    }
+
+    fn tool_bar(&self) -> Option<ToolBarConfig> {
+        self.tool_bar.clone()
+    }
+
+    fn tray_icon(&self) -> Option<TrayIconConfig> {
+        self.tray_icon.clone()
     }
 
     fn handle_menu_action(&mut self, action: &str) {
@@ -873,9 +907,9 @@ impl<'a, S: 'static> Ui<'a, S> {
         ));
 
         let clear_state = Rc::clone(&state);
-        self.externals
-            .clear
-            .push(Box::new(move || get_mut(&mut clear_state.borrow_mut()).clear_dirty()));
+        self.externals.clear.push(Box::new(move || {
+            get_mut(&mut clear_state.borrow_mut()).clear_dirty()
+        }));
 
         let apply_state = Rc::clone(&state);
         self.externals.apply.push((
@@ -926,6 +960,13 @@ impl<'a, S: 'static> Ui<'a, S> {
         element.container_tag("GroupBox")
     }
 
+    /// A resizable group of panes. Its children are the panes; `horizontal`
+    /// decides whether they sit side by side or stacked.
+    pub fn splitter(&mut self) -> Element<'_, 'a, S> {
+        let element = self.element(WidgetKind::Splitter);
+        element.container_tag("Splitter")
+    }
+
     /// A tabbed group. Its first child is the `TabBar`; every other child is a
     /// page wrapper, and the generic vertical layout shows the selected one.
     pub fn tab_box(&mut self) -> Element<'_, 'a, S> {
@@ -966,6 +1007,10 @@ impl<'a, S: 'static> Ui<'a, S> {
         self.element(WidgetKind::TextArea)
     }
 
+    pub fn rich_text_area(&mut self) -> Element<'_, 'a, S> {
+        self.element(WidgetKind::RichTextArea)
+    }
+
     pub fn combo_box(&mut self) -> Element<'_, 'a, S> {
         self.element(WidgetKind::ComboBox)
     }
@@ -986,12 +1031,24 @@ impl<'a, S: 'static> Ui<'a, S> {
         self.element(WidgetKind::SpinBox)
     }
 
+    pub fn double_spin_box(&mut self) -> Element<'_, 'a, S> {
+        self.element(WidgetKind::DoubleSpinBox)
+    }
+
+    pub fn scroll_bar(&mut self) -> Element<'_, 'a, S> {
+        self.element(WidgetKind::ScrollBar)
+    }
+
     pub fn progress_bar(&mut self) -> Element<'_, 'a, S> {
         self.element(WidgetKind::ProgressBar)
     }
 
     pub fn date_picker(&mut self) -> Element<'_, 'a, S> {
         self.element(WidgetKind::DatePicker)
+    }
+
+    pub fn time_picker(&mut self) -> Element<'_, 'a, S> {
+        self.element(WidgetKind::TimePicker)
     }
 
     pub fn hyperlink(&mut self) -> Element<'_, 'a, S> {
@@ -1016,6 +1073,10 @@ impl<'a, S: 'static> Ui<'a, S> {
 
     pub fn table(&mut self) -> Element<'_, 'a, S> {
         self.element(WidgetKind::Table)
+    }
+
+    pub fn tree(&mut self) -> Element<'_, 'a, S> {
+        self.element(WidgetKind::Tree)
     }
 
     /// Mount a self-painted widget. Its `size()` supplies the natural size; a
@@ -1248,17 +1309,33 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
         self.attr(PropKind::Max, value)
     }
 
+    pub fn min_f64(self, value: f64) -> Self {
+        self.attr(PropKind::Min, value)
+    }
+
+    pub fn max_f64(self, value: f64) -> Self {
+        self.attr(PropKind::Max, value)
+    }
+
+    pub fn decimals(self, value: i32) -> Self {
+        self.attr(PropKind::Decimals, value)
+    }
+
+    pub fn horizontal(self, value: bool) -> Self {
+        self.attr(PropKind::Orientation, value)
+    }
+
+    pub fn page_step(self, value: i64) -> Self {
+        self.attr(PropKind::PageStep, value)
+    }
+
     /// One-way `progress=` binding for a `ProgressBar`.
     pub fn progress(self, value: impl Into<PropSource<S>>) -> Self {
         self.attr(PropKind::Progress, value)
     }
 
     /// The bound form of [`progress`](Self::progress).
-    pub fn progress_expr(
-        self,
-        deps: &[usize],
-        f: impl Fn(&S) -> i64 + 'static,
-    ) -> Self {
+    pub fn progress_expr(self, deps: &[usize], f: impl Fn(&S) -> i64 + 'static) -> Self {
         self.attr_expr(PropKind::Progress, deps, move |state| {
             PropValue::Int(f(state))
         })
@@ -1271,11 +1348,7 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
     }
 
     /// The bound form of [`selected_index`](Self::selected_index).
-    pub fn selected_index_expr(
-        self,
-        deps: &[usize],
-        f: impl Fn(&S) -> i64 + 'static,
-    ) -> Self {
+    pub fn selected_index_expr(self, deps: &[usize], f: impl Fn(&S) -> i64 + 'static) -> Self {
         self.attr_expr(PropKind::SelectedIndex, deps, move |state| {
             PropValue::Int(f(state))
         })
@@ -1764,7 +1837,7 @@ fn item_value<S: 'static>(
         .map(|row| row.iter().map(|cell| cell.eval(state)).collect())
         .collect();
 
-    if widget == WidgetKind::Table {
+    if widget == WidgetKind::Table || widget == WidgetKind::Tree {
         PropValue::Rows(evaluated)
     } else {
         PropValue::Options(
@@ -1779,7 +1852,7 @@ fn item_value<S: 'static>(
 fn default_item_prop(kind: WidgetKind) -> Option<PropKind> {
     match kind {
         WidgetKind::ComboBox => Some(PropKind::Options),
-        WidgetKind::TabBar | WidgetKind::Table => Some(PropKind::Tabs),
+        WidgetKind::TabBar | WidgetKind::Table | WidgetKind::Tree => Some(PropKind::Tabs),
         _ => None,
     }
 }
@@ -1788,16 +1861,19 @@ fn model_prop(kind: WidgetKind) -> Option<PropKind> {
     match kind {
         WidgetKind::TextField
         | WidgetKind::TextArea
+        | WidgetKind::RichTextArea
         | WidgetKind::ComboBox
         | WidgetKind::Image
+        | WidgetKind::TimePicker
         | WidgetKind::DatePicker => Some(PropKind::Text),
         WidgetKind::CheckBox | WidgetKind::RadioButton => Some(PropKind::Checked),
         WidgetKind::ListBox => Some(PropKind::Options),
-        WidgetKind::Table => Some(PropKind::Rows),
+        WidgetKind::Table | WidgetKind::Tree => Some(PropKind::Rows),
         WidgetKind::TabBar => Some(PropKind::SelectedIndex),
         // No backend message names a "current value" for these; the model is
         // still written back, but nothing pushes it again. ProgressBar is
         // output-only and uses the one-way `progress=` attribute instead.
+        WidgetKind::DoubleSpinBox | WidgetKind::ScrollBar => Some(PropKind::Value),
         WidgetKind::Slider | WidgetKind::SpinBox | WidgetKind::ProgressBar => None,
         _ => None,
     }

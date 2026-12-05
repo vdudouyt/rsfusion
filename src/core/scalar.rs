@@ -77,6 +77,17 @@ impl FromPropValue for i32 {
     }
 }
 
+impl FromPropValue for f64 {
+    fn from_prop_value(value: &PropValue) -> Option<Self> {
+        match value {
+            PropValue::Float(v) => Some(*v),
+            PropValue::Int(v) => Some(*v as f64),
+            PropValue::Text(s) => s.parse().ok(),
+            _ => None,
+        }
+    }
+}
+
 impl FromPropValue for u32 {
     fn from_prop_value(value: &PropValue) -> Option<Self> {
         i64::from_prop_value(value).and_then(|v| u32::try_from(v).ok())

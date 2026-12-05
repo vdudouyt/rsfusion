@@ -9,6 +9,7 @@ mod check_box;
 mod combo_box;
 mod container;
 mod date_picker;
+pub(super) mod double_spin_box;
 mod group_box;
 mod h_line;
 mod hyperlink;
@@ -16,15 +17,20 @@ mod image;
 mod list_box;
 mod progress_bar;
 mod radio_button;
+pub(super) mod rich_text_area;
+pub(super) mod scroll_bar;
 mod self_drawn;
 mod slider;
 mod spacer;
 mod spin_box;
+pub(super) mod splitter;
 mod tab_bar;
 mod table;
 mod text;
 mod text_area;
 mod text_field;
+pub(super) mod time_picker;
+pub(super) mod tree;
 mod v_line;
 mod window;
 
@@ -76,5 +82,11 @@ pub(super) unsafe fn create(
         WidgetKind::Spacer => spacer::create(backend, native_parent),
         WidgetKind::GroupBox => group_box::create(backend, native_parent),
         WidgetKind::SelfDrawn => self_drawn::create(backend, id, native_parent),
+        WidgetKind::Splitter => splitter::create(backend, self_ptr, id, native_parent),
+        WidgetKind::Tree => tree::create(backend, self_ptr, id, native_parent),
+        WidgetKind::RichTextArea => rich_text_area::create(backend, self_ptr, id, native_parent),
+        WidgetKind::DoubleSpinBox => double_spin_box::create(backend, self_ptr, id, native_parent),
+        WidgetKind::ScrollBar => scroll_bar::create(backend, self_ptr, id, native_parent),
+        WidgetKind::TimePicker => time_picker::create(backend, self_ptr, id, native_parent),
     }
 }

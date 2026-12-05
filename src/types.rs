@@ -63,6 +63,7 @@ pub enum PropValue {
     Text(String),
     Bool(bool),
     Int(i64),
+    Float(f64),
     Rect(Rect),
     Color(Color),
     Options(Vec<String>),
@@ -78,6 +79,7 @@ impl PartialEq for PropValue {
             (PropValue::Text(a), PropValue::Text(b)) => a == b,
             (PropValue::Bool(a), PropValue::Bool(b)) => a == b,
             (PropValue::Int(a), PropValue::Int(b)) => a == b,
+            (PropValue::Float(a), PropValue::Float(b)) => a == b,
             (PropValue::Rect(a), PropValue::Rect(b)) => a == b,
             (PropValue::Color(a), PropValue::Color(b)) => a == b,
             (PropValue::Options(a), PropValue::Options(b)) => a == b,
@@ -152,6 +154,26 @@ pub enum PropKind {
     Tooltip,
     Tag,
     Canvas,
+    /// The current numeric value of a range widget (scroll bar, slider).
+    Value,
+    /// How many fractional digits a `DoubleSpinBox` shows.
+    Decimals,
+    /// `true` for a horizontal `Splitter`/`ScrollBar`, `false` for vertical.
+    Orientation,
+    /// The page step of a scroll bar, in the same units as its value.
+    PageStep,
+}
+
+/// A font chosen through `FontDialog`. Only the portable subset that maps onto
+/// both `QFont` and the widget-level font attributes is carried.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Font {
+    pub family: String,
+    pub point_size: i32,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strikeout: bool,
 }
 
 pub type Prop = (PropKind, PropValue);

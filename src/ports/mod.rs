@@ -2,12 +2,12 @@
 // unsafe boundary. Everywhere else is checked with `unsafe_code = "deny"`.
 #![allow(unsafe_code)]
 
-use crate::tree::{EltId, Event, EventKind, InboundUpdate, OutboundUpdate};
-use crate::types::{WindowHandle, QueryKind};
 use crate::menu::MenuItem;
 use crate::shortcut::Shortcut;
-use std::path::PathBuf;
+use crate::tree::{EltId, Event, EventKind, InboundUpdate, OutboundUpdate};
+use crate::types::{QueryKind, WindowHandle};
 use std::cell::Cell;
+use std::path::PathBuf;
 
 pub mod active;
 pub mod dummy;
@@ -33,6 +33,59 @@ pub trait Services {
     fn pick_directory_dialog(&mut self, title: &str) -> Option<PathBuf>;
     fn set_clipboard_text(&mut self, text: &str);
     fn show_context_menu(&mut self, items: &[MenuItem]) -> Option<usize>;
+    /// Open a native colour chooser seeded with `initial`.
+    fn color_dialog(&mut self, initial: crate::types::Color) -> Option<crate::types::Color>;
+    /// Open a native font chooser seeded with `initial`.
+    fn font_dialog(&mut self, initial: crate::types::Font) -> Option<crate::types::Font>;
+    /// A one-line text prompt. `password` masks the input.
+    fn input_text(
+        &mut self,
+        title: &str,
+        label: &str,
+        initial: &str,
+        password: bool,
+    ) -> Option<String>;
+    /// An integer prompt.
+    fn input_int(
+        &mut self,
+        title: &str,
+        label: &str,
+        initial: i64,
+        min: i64,
+        max: i64,
+        step: i64,
+    ) -> Option<i64>;
+    /// A floating-point prompt.
+    fn input_double(
+        &mut self,
+        title: &str,
+        label: &str,
+        initial: f64,
+        min: f64,
+        max: f64,
+        decimals: i32,
+    ) -> Option<f64>;
+    /// Choose an entry from `items`, returning its index.
+    fn input_item(
+        &mut self,
+        title: &str,
+        label: &str,
+        items: &[String],
+        current: usize,
+        editable: bool,
+    ) -> Option<usize>;
+    /// Open a native progress dialog and return its handle.
+    fn progress_dialog_open(
+        &mut self,
+        title: &str,
+        label: &str,
+        min: i64,
+        max: i64,
+        cancelable: bool,
+    ) -> u64;
+    fn progress_dialog_set_value(&mut self, id: u64, value: i64, label: &str);
+    fn progress_dialog_cancelled(&self, id: u64) -> bool;
+    fn progress_dialog_close(&mut self, id: u64) -> bool;
     fn window_handle(&self) -> WindowHandle;
     /// The active Qt style's object name (`"fusion"`, `"breeze"`, …). Backends
     /// without a style report `"unknown"`.
@@ -73,6 +126,10 @@ pub trait Services {
     /// Install a native menu bar across the top of the main window. A triggered
     /// action fires `Event::MenuAction(action)` on `root`.
     fn install_menu_bar(&mut self, root: EltId, entries: &[crate::menu::MenuBarEntry]);
+    /// Install a native toolbar in the main window.
+    fn install_tool_bar(&mut self, root: EltId, config: &crate::toolbar::ToolBarConfig);
+    /// Install a native system-tray icon. Menu actions fire on `root`.
+    fn install_tray_icon(&mut self, root: EltId, config: &crate::tray::TrayIconConfig);
     /// Quit the application.
     fn quit(&mut self);
 }

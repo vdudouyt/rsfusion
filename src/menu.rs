@@ -11,6 +11,8 @@ pub struct MenuItem {
     pub icon: Option<String>,
     /// Portable QKeySequence text, e.g. `"Ctrl+O"`.
     pub shortcut: Option<String>,
+    /// Hover help, used by toolbars and tray menus.
+    pub tooltip: Option<String>,
     /// `Some` makes the entry a checkable action with that initial state.
     pub checked: Option<bool>,
     /// A nested menu, shown as a submenu when non-empty.
@@ -29,6 +31,7 @@ impl MenuItem {
             separator: false,
             icon: None,
             shortcut: None,
+            tooltip: None,
             checked: None,
             children: Vec::new(),
             condition: None,
@@ -42,6 +45,7 @@ impl MenuItem {
             separator: true,
             icon: None,
             shortcut: None,
+            tooltip: None,
             checked: None,
             children: Vec::new(),
             condition: None,
@@ -68,6 +72,11 @@ impl MenuItem {
 
     pub fn shortcut(mut self, shortcut: impl Into<String>) -> Self {
         self.shortcut = Some(shortcut.into());
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Into<String>) -> Self {
+        self.tooltip = Some(tooltip.into());
         self
     }
 

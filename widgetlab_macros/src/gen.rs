@@ -170,7 +170,7 @@ impl Ctx {
                 // the view rather than a node in this tree.
                 if matches!(
                     child.name.as_str(),
-                    "Children" | "Shortcuts" | "MenuBar" | "mpsc" | "Icons"
+                    "Children" | "Shortcuts" | "MenuBar" | "ToolBar" | "TrayIcon" | "mpsc" | "Icons"
                 ) {
                     continue;
                 }
@@ -579,6 +579,9 @@ impl Ctx {
                 if exact_expr(value).is_some() {
                     let value = self.prop_source(value)?;
                     Ok(quote!(#expr.attr(widgetlab::types::PropKind::Min, #value)))
+                } else if tag == "DoubleSpinBox" {
+                    let value = float_f64(value)?;
+                    Ok(quote!(#expr.min_f64(#value)))
                 } else {
                     let value = int_i64(value)?;
                     Ok(quote!(#expr.min(#value)))
@@ -588,9 +591,45 @@ impl Ctx {
                 if exact_expr(value).is_some() {
                     let value = self.prop_source(value)?;
                     Ok(quote!(#expr.attr(widgetlab::types::PropKind::Max, #value)))
+                } else if tag == "DoubleSpinBox" {
+                    let value = float_f64(value)?;
+                    Ok(quote!(#expr.max_f64(#value)))
                 } else {
                     let value = int_i64(value)?;
                     Ok(quote!(#expr.max(#value)))
+                }
+            }
+            "decimals" => {
+                if exact_expr(value).is_some() {
+                    let value = self.prop_source(value)?;
+                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::Decimals, #value)))
+                } else {
+                    let value = int_i32(value)?;
+                    Ok(quote!(#expr.decimals(#value)))
+                }
+            }
+            "horizontal" => {
+                if exact_expr(value).is_some() {
+                    let value = self.prop_source(value)?;
+                    Ok(quote!(#expr.attr(
+                        widgetlab::types::PropKind::Orientation,
+                        #value
+                    )))
+                } else {
+                    let value = bool_value(value)?;
+                    Ok(quote!(#expr.horizontal(#value)))
+                }
+            }
+            "pagestep" | "page-step" => {
+                if exact_expr(value).is_some() {
+                    let value = self.prop_source(value)?;
+                    Ok(quote!(#expr.attr(
+                        widgetlab::types::PropKind::PageStep,
+                        #value
+                    )))
+                } else {
+                    let value = int_i64(value)?;
+                    Ok(quote!(#expr.page_step(#value)))
                 }
             }
             "width" => {
@@ -680,6 +719,7 @@ fn ctor(tag: &str) -> Result<TokenStream, String> {
         "VStack" => quote!(ui.vstack()),
         "HStack" => quote!(ui.hstack()),
         "Grid" => quote!(ui.grid()),
+        "Splitter" => quote!(ui.splitter()),
         "GroupBox" => quote!(ui.group_box()),
         "Text" => quote!(ui.text()),
         "Hyperlink" => quote!(ui.hyperlink()),
@@ -692,22 +732,27 @@ fn ctor(tag: &str) -> Result<TokenStream, String> {
         "RadioButton" => quote!(ui.radio_button()),
         "TextField" => quote!(ui.text_field()),
         "TextArea" => quote!(ui.text_area()),
+        "RichTextArea" | "Editor" => quote!(ui.rich_text_area()),
         "Slider" => quote!(ui.slider()),
         "SpinBox" => quote!(ui.spin_box()),
+        "DoubleSpinBox" => quote!(ui.double_spin_box()),
+        "ScrollBar" => quote!(ui.scroll_bar()),
         "ProgressBar" => quote!(ui.progress_bar()),
         "DatePicker" => quote!(ui.date_picker()),
+        "TimePicker" => quote!(ui.time_picker()),
         "ComboBox" => quote!(ui.combo_box()),
         "ListBox" => quote!(ui.list_box()),
         "TabBar" => quote!(ui.tab_bar()),
         "TabBox" => quote!(ui.tab_box()),
         "TabPanel" => quote!(ui.tab_panel()),
         "Table" => quote!(ui.table()),
+        "Tree" => quote!(ui.tree()),
         other => return Err(format!("unknown element <{other}>")),
     })
 }
 
 fn is_item_container(tag: &str) -> bool {
-    matches!(tag, "ComboBox" | "TabBar" | "Table")
+    matches!(tag, "ComboBox" | "TabBar" | "Table" | "Tree")
 }
 
 /// Elements whose element text becomes their `text` property. Everything else
@@ -799,6 +844,13 @@ fn int_i64(value: &str) -> Result<i64, String> {
         .trim()
         .parse()
         .map_err(|_| format!("invalid integer `{value}`"))
+}
+
+fn float_f64(value: &str) -> Result<f64, String> {
+    value
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid number `{value}`"))
 }
 
 fn int_usize(value: &str) -> Result<usize, String> {

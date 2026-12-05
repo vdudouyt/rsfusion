@@ -1,6 +1,6 @@
-use crate::tree::{EltId, WidgetTree};
-use crate::types::{Rect, Policy, QueryKind};
 use crate::ports::Services;
+use crate::tree::{EltId, WidgetTree};
+use crate::types::{Policy, QueryKind, Rect};
 
 /// Lay `root` out in an `avail_w` x `avail_h` area, inset by `margin` (the
 /// window's declared margin; inner containers add none of their own).
@@ -13,7 +13,9 @@ pub fn compute_layout(
     backend: &dyn Services,
 ) -> Vec<(EltId, Rect)> {
     let mut rects = Vec::new();
-    layout_node(tree, root, 0, 0, avail_w, avail_h, margin, backend, &mut rects);
+    layout_node(
+        tree, root, 0, 0, avail_w, avail_h, margin, backend, &mut rects,
+    );
     rects
 }
 
@@ -21,7 +23,12 @@ pub fn compute_layout(
 /// recursively, laid out on the same grid `layout_node` uses, plus spacing and
 /// `margin`. Windows size themselves to at least this, so one declared smaller
 /// than its widgets still renders in full.
-pub fn natural_size(tree: &WidgetTree, id: EltId, margin: i32, backend: &dyn Services) -> (i32, i32) {
+pub fn natural_size(
+    tree: &WidgetTree,
+    id: EltId,
+    margin: i32,
+    backend: &dyn Services,
+) -> (i32, i32) {
     let node = tree.node(id);
     let children = visible_children(tree, id);
 
@@ -31,7 +38,10 @@ pub fn natural_size(tree: &WidgetTree, id: EltId, margin: i32, backend: &dyn Ser
 
     let cells = cell_placements(tree, id, &children);
     let (n_rows, n_cols) = grid_extent(&cells);
-    let sizes: Vec<(i32, i32)> = children.iter().map(|&c| measure(tree, c, backend)).collect();
+    let sizes: Vec<(i32, i32)> = children
+        .iter()
+        .map(|&c| measure(tree, c, backend))
+        .collect();
 
     let (_, col_expanding) = expanding_tracks(tree, &children, &cells, n_rows, n_cols);
     let (col_natural, row_natural) = natural_tracks(&cells, &sizes, &col_expanding, n_rows, n_cols);
@@ -113,7 +123,11 @@ fn expands(tree: &WidgetTree, id: EltId, axis: Axis) -> bool {
     let node = tree.node(id);
     let (declared, explicit, fixed) = match axis {
         Axis::Hor => (node.hor_policy, node.hor_policy_explicit, node.fixed_width),
-        Axis::Vert => (node.vert_policy, node.vert_policy_explicit, node.fixed_height),
+        Axis::Vert => (
+            node.vert_policy,
+            node.vert_policy_explicit,
+            node.fixed_height,
+        ),
     };
     if explicit {
         return declared == Policy::Expanding;
@@ -219,10 +233,15 @@ pub fn column_widths(weights: &[i32], usable: i32) -> Vec<i32> {
 
     // Widened to `i64` first: a weight near `i32::MAX` times a plausible width is
     // past what an `i32` holds, and the ratio it stands for is perfectly ordinary.
-    let mut widths: Vec<i32> =
-        shares.iter().map(|&w| (w * usable as i64 / total) as i32).collect();
+    let mut widths: Vec<i32> = shares
+        .iter()
+        .map(|&w| (w * usable as i64 / total) as i32)
+        .collect();
     let assigned: i32 = widths.iter().sum();
-    let last = shares.iter().rposition(|&w| w > 0).expect("a positive share");
+    let last = shares
+        .iter()
+        .rposition(|&w| w > 0)
+        .expect("a positive share");
     widths[last] += usable - assigned;
     widths
 }
@@ -248,8 +267,35 @@ fn cell_placements(tree: &WidgetTree, id: EltId, children: &[EltId]) -> Vec<(usi
                 (p.row, p.column, p.colspan.max(1))
             })
             .collect(),
-        "HStack" => children.iter().enumerate().map(|(i, _)| (0, i, 1)).collect(),
-        _ => children.iter().enumerate().map(|(i, _)| (i, 0, 1)).collect(),
+        "HStack" => children
+            .iter()
+            .enumerate()
+            .map(|(i, _)| (0, i, 1))
+            .collect(),
+        "Splitter" => {
+            let horizontal = matches!(
+                tree.get_prop(id, crate::types::PropKind::Orientation),
+                Some(crate::types::PropValue::Bool(true))
+            );
+            if horizontal {
+                children
+                    .iter()
+                    .enumerate()
+                    .map(|(i, _)| (0, i, 1))
+                    .collect()
+            } else {
+                children
+                    .iter()
+                    .enumerate()
+                    .map(|(i, _)| (i, 0, 1))
+                    .collect()
+            }
+        }
+        _ => children
+            .iter()
+            .enumerate()
+            .map(|(i, _)| (i, 0, 1))
+            .collect(),
     }
 }
 
@@ -312,7 +358,15 @@ fn layout_node(
     out: &mut Vec<(EltId, Rect)>,
 ) {
     let node = tree.node(id);
-    out.push((id, Rect { x, y, width: w, height: h }));
+    out.push((
+        id,
+        Rect {
+            x,
+            y,
+            width: w,
+            height: h,
+        },
+    ));
 
     // Hidden children are skipped entirely: no cell, no spacing, no geometry.
     let children = visible_children(tree, id);
@@ -332,7 +386,10 @@ fn layout_node(
     let (n_rows, n_cols) = grid_extent(&cells);
 
     // Measure children
-    let size_hints: Vec<(i32, i32)> = children.iter().map(|&c| measure(tree, c, backend)).collect();
+    let size_hints: Vec<(i32, i32)> = children
+        .iter()
+        .map(|&c| measure(tree, c, backend))
+        .collect();
 
     // Who wants the surplus is settled before anything is sized: the naturals of a
     // spanning child depend on it.
@@ -378,8 +435,8 @@ fn layout_node(
     for (i, &child_id) in children.iter().enumerate() {
         let (row, col, colspan) = cells[i];
         let span_end = (col + colspan).min(n_cols);
-        let mut cw: i32 = col_widths[col..span_end].iter().sum::<i32>()
-            + spacing * (colspan as i32 - 1).max(0);
+        let mut cw: i32 =
+            col_widths[col..span_end].iter().sum::<i32>() + spacing * (colspan as i32 - 1).max(0);
         let mut ch = row_heights[row];
         let mut cx = col_x[col];
         let mut cy = row_y[row];

@@ -72,6 +72,15 @@ pub struct Grid {
     #[children] pub children: Children,
 }
 
+/// A resizable group of panes. `horizontal="true"` lays the panes out side by
+/// side (the Qt default); otherwise they are stacked top to bottom.
+#[derive(Default, Widget)]
+#[widget(kind = Splitter)]
+pub struct Splitter {
+    #[prop(message = Orientation)] pub horizontal: Scalar<bool>,
+    #[children] pub children: Children,
+}
+
 #[derive(Default, Widget)]
 #[widget(kind = GroupBox)]
 pub struct GroupBox {
@@ -182,6 +191,21 @@ pub struct TextArea {
     #[callback(change)] pub onchange: Callback,
 }
 
+/// A rich-text editor. Unlike [`TextArea`] (which is plain text), its contents
+/// are HTML, so it can carry formatting, links and embedded images.
+#[derive(Default, Widget)]
+#[widget(kind = RichTextArea)]
+pub struct RichTextArea {
+    #[model(message = Text)] pub value: Scalar<String>,
+    #[prop(message = Placeholder)] pub placeholder: Scalar<String>,
+    #[prop(message = FgColor)] pub fgcolor: Scalar<Color>,
+    #[prop(message = BgColor)] pub bgcolor: Scalar<Color>,
+    #[callback(change)] pub onchange: Callback,
+}
+
+/// XUL's name for a rich-text editor; the same widget as [`RichTextArea`].
+pub type Editor = RichTextArea;
+
 // ── Numeric ───────────────────────────────────────────────────────────────
 
 #[derive(Default, Widget)]
@@ -205,6 +229,18 @@ pub struct SpinBox {
 }
 
 #[derive(Default, Widget)]
+#[widget(kind = DoubleSpinBox)]
+pub struct DoubleSpinBox {
+    #[model(message = Value)] pub value: Scalar<f64>,
+    #[prop(message = Min)] pub min: Scalar<f64>,
+    #[prop(message = Max)] pub max: Scalar<f64>,
+    /// Number of digits shown after the decimal point (Qt default: 2).
+    #[prop(message = Decimals)] pub decimals: Scalar<i32>,
+    #[prop(message = FgColor)] pub fgcolor: Scalar<Color>,
+    #[prop(message = BgColor)] pub bgcolor: Scalar<Color>,
+}
+
+#[derive(Default, Widget)]
 #[widget(kind = ProgressBar)]
 pub struct ProgressBar {
     #[prop(message = Progress)] pub progress: Scalar<i64>,
@@ -215,6 +251,28 @@ pub struct ProgressBar {
 #[widget(kind = DatePicker)]
 pub struct DatePicker {
     #[model(message = Text)] pub value: Scalar<String>,
+    #[prop(message = FgColor)] pub fgcolor: Scalar<Color>,
+    #[prop(message = BgColor)] pub bgcolor: Scalar<Color>,
+}
+
+#[derive(Default, Widget)]
+#[widget(kind = TimePicker)]
+pub struct TimePicker {
+    #[model(message = Text)] pub value: Scalar<String>,
+    #[prop(message = FgColor)] pub fgcolor: Scalar<Color>,
+    #[prop(message = BgColor)] pub bgcolor: Scalar<Color>,
+}
+
+/// A standalone scroll bar. `horizontal="true"` makes it run left-to-right;
+/// otherwise it is the familiar vertical bar.
+#[derive(Default, Widget)]
+#[widget(kind = ScrollBar)]
+pub struct ScrollBar {
+    #[model(message = Value)] pub value: Scalar<i64>,
+    #[prop(message = Min)] pub min: Scalar<i64>,
+    #[prop(message = Max)] pub max: Scalar<i64>,
+    #[prop(message = PageStep)] pub pagestep: Scalar<i64>,
+    #[prop(message = Orientation)] pub horizontal: Scalar<bool>,
     #[prop(message = FgColor)] pub fgcolor: Scalar<Color>,
     #[prop(message = BgColor)] pub bgcolor: Scalar<Color>,
 }
@@ -284,8 +342,31 @@ pub struct Table {
     #[callback(header_click)] pub onheaderclick: RowCallback,
 }
 
+// ── Tree ──────────────────────────────────────────────────────────────────
+
+/// A hierarchical table. Each row is `[depth, cell, cell, …]`: `depth` is the
+/// zero-based nesting level (parsed as an integer), and the remaining cells are
+/// the columns' text. The root rows are depth 0; a row at depth `n + 1` becomes
+/// a child of the most recent row at depth `n`.
+#[derive(Default, Widget)]
+#[widget(kind = Tree)]
+pub struct Tree {
+    #[model(message = Rows)] pub rows: Scalar<Vec<Vec<String>>>,
+    #[items(tag = "Column", message = Tabs)] pub columns: Vec<Vec<String>>,
+    #[prop] pub selection: Scalar<String>,
+    #[prop(message = Header)] pub header: Scalar<bool>,
+    #[prop(message = ShowGrid)] pub showgrid: Scalar<bool>,
+    #[prop(message = RowHeight)] pub rowheight: Scalar<i32>,
+    #[prop(message = FgColor)] pub fgcolor: Scalar<Color>,
+    #[prop(message = BgColor)] pub bgcolor: Scalar<Color>,
+    #[rowmenu] pub rowmenu: Scalar<String>,
+    #[callback(row_click)] pub onrowclick: RowCallback,
+    #[callback(row_dbl_click)] pub onrowdoubleclick: RowCallback,
+    #[callback(row_right_click)] pub onrowrightclick: RowCallback,
+    #[callback(header_click)] pub onheaderclick: RowCallback,
+}
+
 // ── Structural elements ───────────────────────────────────────────────────
-//
 // These create no backend node. They exist so their attributes validate through
 // the same const assertion as everything else; the view macro reads their values at
 // expansion time, because they configure generated code (the window config, the
@@ -359,6 +440,36 @@ pub struct Menu {
 pub struct MenuItem {
     #[prop] pub label: Scalar<String>,
     #[prop] pub action: Scalar<String>,
+    /// Optional icon name or embedded `.png` path.
+    #[prop] pub icon: Scalar<String>,
+    /// Hover help for a toolbar item; ignored on a menu item.
+    #[prop] pub tooltip: Scalar<String>,
+    /// `Some` makes the item a checkable action with that initial state.
+    #[prop] pub checked: Scalar<bool>,
+}
+
+/// A window toolbar. Placed at the root beside `<MenuBar>`, it becomes a native
+/// `QToolBar`; its `<MenuItem>`/`<Separator>` children become actions.
+#[derive(Default, Widget)]
+#[widget(structural)]
+pub struct ToolBar {
+    #[prop] pub label: Scalar<String>,
+    #[prop] pub icon: Scalar<String>,
+    /// `top`, `bottom`, `left` or `right`.
+    #[prop] pub position: Scalar<String>,
+    /// Hide the toolbar until the user asks for it.
+    #[prop] pub hidden: Scalar<bool>,
+}
+
+/// A system-tray icon. Placed at the root, it installs one native
+/// `QSystemTrayIcon`; its `<MenuItem>`/`<Separator>` children form its menu.
+#[derive(Default, Widget)]
+#[widget(structural)]
+pub struct TrayIcon {
+    #[prop] pub icon: Scalar<String>,
+    #[prop] pub tooltip: Scalar<String>,
+    /// Start hidden (`false`) and show it later from Rust.
+    #[prop] pub visible: Scalar<bool>,
 }
 
 #[derive(Default, Widget)]

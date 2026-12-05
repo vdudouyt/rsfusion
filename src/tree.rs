@@ -52,6 +52,12 @@ pub enum WidgetKind {
     VLine,
     Spacer,
     SelfDrawn,
+    Splitter,
+    Tree,
+    RichTextArea,
+    DoubleSpinBox,
+    ScrollBar,
+    TimePicker,
 }
 
 impl WidgetKind {
@@ -61,20 +67,41 @@ impl WidgetKind {
     /// for one with no visible children (see `layout::expands`).
     pub fn default_hor_policy(self) -> Policy {
         match self {
-            WidgetKind::Button | WidgetKind::Text | WidgetKind::CheckBox
-            | WidgetKind::RadioButton | WidgetKind::Hyperlink
-            | WidgetKind::VLine | WidgetKind::Container => Policy::Minimum,
+            WidgetKind::Button
+            | WidgetKind::Text
+            | WidgetKind::CheckBox
+            | WidgetKind::RadioButton
+            | WidgetKind::Hyperlink
+            | WidgetKind::VLine
+            | WidgetKind::Container
+            | WidgetKind::Splitter
+            | WidgetKind::ScrollBar => Policy::Minimum,
             _ => Policy::Expanding,
         }
     }
     pub fn default_vert_policy(self) -> Policy {
         match self {
-            WidgetKind::Button | WidgetKind::Text | WidgetKind::CheckBox
-            | WidgetKind::RadioButton | WidgetKind::TextField | WidgetKind::TextArea
-            | WidgetKind::ComboBox | WidgetKind::SpinBox | WidgetKind::Slider
-            | WidgetKind::ProgressBar | WidgetKind::TabBar | WidgetKind::Hyperlink
-            | WidgetKind::HLine | WidgetKind::VLine | WidgetKind::DatePicker
-            | WidgetKind::GroupBox | WidgetKind::Spacer | WidgetKind::SelfDrawn
+            WidgetKind::Button
+            | WidgetKind::Text
+            | WidgetKind::CheckBox
+            | WidgetKind::RadioButton
+            | WidgetKind::TextField
+            | WidgetKind::TextArea
+            | WidgetKind::ComboBox
+            | WidgetKind::SpinBox
+            | WidgetKind::Slider
+            | WidgetKind::ProgressBar
+            | WidgetKind::TabBar
+            | WidgetKind::Hyperlink
+            | WidgetKind::HLine
+            | WidgetKind::VLine
+            | WidgetKind::DatePicker
+            | WidgetKind::GroupBox
+            | WidgetKind::Spacer
+            | WidgetKind::SelfDrawn
+            | WidgetKind::DoubleSpinBox
+            | WidgetKind::TimePicker
+            | WidgetKind::ScrollBar
             | WidgetKind::Container => Policy::Minimum,
             _ => Policy::Expanding,
         }
@@ -190,10 +217,7 @@ impl Node {
     }
 
     pub fn get_prop(&self, kind: PropKind) -> Option<&PropValue> {
-        self.props
-            .iter()
-            .find(|(k, _)| *k == kind)
-            .map(|(_, v)| v)
+        self.props.iter().find(|(k, _)| *k == kind).map(|(_, v)| v)
     }
 }
 
@@ -222,10 +246,7 @@ pub enum InboundUpdate {
 
 #[derive(Clone, Debug)]
 pub enum OutboundUpdate {
-    PropChanged {
-        id: EltId,
-        prop: Prop,
-    },
+    PropChanged { id: EltId, prop: Prop },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -253,6 +274,7 @@ pub enum Event {
     HeaderClicked(usize),
     CheckToggled(bool),
     ValueChanged(i64),
+    ValueChangedFloat(f64),
     TabChanged(usize),
     Tick,
     Shortcut(String),
@@ -294,11 +316,8 @@ impl WidgetTree {
             self.root = Some(id);
         }
         self.last_created = Some(id);
-        self.updates.push(InboundUpdate::Create {
-            id,
-            parent,
-            kind,
-        });
+        self.updates
+            .push(InboundUpdate::Create { id, parent, kind });
         id
     }
 
@@ -413,7 +432,10 @@ impl WidgetTree {
     }
 
     pub fn get_prop(&self, id: EltId, kind: PropKind) -> Option<&PropValue> {
-        self.arena.get(id.0).map(|n| n.get().get_prop(kind)).flatten()
+        self.arena
+            .get(id.0)
+            .map(|n| n.get().get_prop(kind))
+            .flatten()
     }
 
     pub fn add_binding(&mut self, id: EltId, binding: BindingInfo) {
@@ -503,16 +525,24 @@ impl WidgetTree {
 
     pub fn set_fixed_size(&mut self, id: EltId, w: Option<i32>, h: Option<i32>) {
         if let Some(node) = self.arena.get_mut(id.0) {
-            if let Some(w) = w { node.get_mut().fixed_width = Some(w); }
-            if let Some(h) = h { node.get_mut().fixed_height = Some(h); }
+            if let Some(w) = w {
+                node.get_mut().fixed_width = Some(w);
+            }
+            if let Some(h) = h {
+                node.get_mut().fixed_height = Some(h);
+            }
         }
     }
 
     /// Set natural-size floors while preserving the other axis.
     pub fn set_min_size(&mut self, id: EltId, w: Option<i32>, h: Option<i32>) {
         if let Some(node) = self.arena.get_mut(id.0) {
-            if let Some(w) = w { node.get_mut().min_width = Some(w); }
-            if let Some(h) = h { node.get_mut().min_height = Some(h); }
+            if let Some(w) = w {
+                node.get_mut().min_width = Some(w);
+            }
+            if let Some(h) = h {
+                node.get_mut().min_height = Some(h);
+            }
         }
     }
 
@@ -603,12 +633,7 @@ impl WidgetTree {
     pub fn conditions(&self) -> Vec<(EltId, &ConditionInfo)> {
         self.all_nodes()
             .into_iter()
-            .filter_map(|id| {
-                self.node(id)
-                    .condition
-                    .as_ref()
-                    .map(|c| (id, c))
-            })
+            .filter_map(|id| self.node(id).condition.as_ref().map(|c| (id, c)))
             .collect()
     }
 
@@ -647,15 +672,13 @@ impl WidgetTree {
     }
 
     pub fn children(&self, id: EltId) -> Vec<EltId> {
-        id.0
-            .children(&self.arena)
+        id.0.children(&self.arena)
             .map(|n| EltId(n, self.seq))
             .collect()
     }
 
     pub fn descendants(&self, id: EltId) -> Vec<EltId> {
-        id.0
-            .descendants(&self.arena)
+        id.0.descendants(&self.arena)
             .map(|n| EltId(n, self.seq))
             .collect()
     }
@@ -785,7 +808,6 @@ impl WidgetTree {
             PropValue::Int(index as i64),
         );
     }
-
 }
 
 impl Default for WidgetTree {

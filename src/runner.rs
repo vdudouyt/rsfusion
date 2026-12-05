@@ -1,9 +1,9 @@
+use crate::core::view::View as ViewTrait;
 use crate::core::View;
-use crate::ports::{Backend, Services, set_active_services, set_active_window};
+use crate::ports::active::with_active;
+use crate::ports::{set_active_services, set_active_window, Backend, Services};
 use crate::tree::{EltId, Event, OutboundUpdate, WidgetTree};
 use crate::types::{Bound, PropKind, PropValue};
-use crate::core::view::View as ViewTrait;
-use crate::ports::active::with_active;
 use std::collections::HashSet;
 
 /// A controller that can become the `View` the runner drives.
@@ -77,9 +77,16 @@ pub fn run<V: IntoView + 'static, B: Backend + 'static>(view: V, mut backend: B)
         if let Some(root) = tree.root() {
             tree.set_prop(root, PropKind::Title, PropValue::Text(cfg.title.clone()));
             if cfg.width > 0 && cfg.height > 0 {
-                tree.set_prop(root, PropKind::Geometry, PropValue::Rect(crate::types::Rect {
-                    x: 0, y: 0, width: cfg.width, height: cfg.height,
-                }));
+                tree.set_prop(
+                    root,
+                    PropKind::Geometry,
+                    PropValue::Rect(crate::types::Rect {
+                        x: 0,
+                        y: 0,
+                        width: cfg.width,
+                        height: cfg.height,
+                    }),
+                );
             }
         }
     }
@@ -123,11 +130,7 @@ pub fn run<V: IntoView + 'static, B: Backend + 'static>(view: V, mut backend: B)
             });
 
             if let Err(e) = result {
-                backend.msgbox(
-                    crate::ports::MsgBoxKind::Error,
-                    "Unhandled error",
-                    &e,
-                );
+                backend.msgbox(crate::ports::MsgBoxKind::Error, "Unhandled error", &e);
             }
 
             // Drained before `flush_view`, not after: a write-back from here marks a
@@ -189,6 +192,19 @@ pub fn run<V: IntoView + 'static, B: Backend + 'static>(view: V, mut backend: B)
         }
     }
 
+    // Toolbars and tray icons are likewise native window chrome, installed
+    // before the first show so they reserve or join the frame immediately.
+    if let Some(tool_bar) = view.tool_bar() {
+        if let Some(root) = tree.root() {
+            backend.install_tool_bar(root, &tool_bar);
+        }
+    }
+    if let Some(tray_icon) = view.tray_icon() {
+        if let Some(root) = tree.root() {
+            backend.install_tray_icon(root, &tray_icon);
+        }
+    }
+
     // Apply the declared window icon before the window is mapped, so the
     // window manager and taskbar see it from the first frame.
     if let Some(cfg) = view.window_config() {
@@ -229,13 +245,22 @@ fn handle_event(view: &mut dyn ViewTrait, tree: &mut WidgetTree, id: EltId, even
             }
         }
         Event::SelectionChanged(sel) => {
-            write_back(view, tree, id, PropKind::Selection, PropValue::Selection(sel));
+            write_back(
+                view,
+                tree,
+                id,
+                PropKind::Selection,
+                PropValue::Selection(sel),
+            );
         }
         Event::CheckToggled(checked) => {
             write_back(view, tree, id, PropKind::Checked, PropValue::Bool(checked));
         }
         Event::ValueChanged(val) => {
-            write_back(view, tree, id, PropKind::Text, PropValue::Int(val));
+            write_back(view, tree, id, PropKind::Value, PropValue::Int(val));
+        }
+        Event::ValueChangedFloat(val) => {
+            write_back(view, tree, id, PropKind::Value, PropValue::Float(val));
         }
         Event::TabChanged(tab) => {
             write_back(
@@ -248,16 +273,24 @@ fn handle_event(view: &mut dyn ViewTrait, tree: &mut WidgetTree, id: EltId, even
             tree.select_tab_box(id, tab);
         }
         Event::RowClicked(idx) => {
-            if let Some(h) = tree.node(id).row_click_callback.as_deref() { h(idx); }
+            if let Some(h) = tree.node(id).row_click_callback.as_deref() {
+                h(idx);
+            }
         }
         Event::RowDoubleClicked(idx) => {
-            if let Some(h) = tree.node(id).row_dbl_click_callback.as_deref() { h(idx); }
+            if let Some(h) = tree.node(id).row_dbl_click_callback.as_deref() {
+                h(idx);
+            }
         }
         Event::RowRightClicked(idx) => {
-            if let Some(h) = tree.node(id).row_right_click_callback.as_deref() { h(idx); }
+            if let Some(h) = tree.node(id).row_right_click_callback.as_deref() {
+                h(idx);
+            }
         }
         Event::HeaderClicked(col) => {
-            if let Some(h) = tree.node(id).header_click_callback.as_deref() { h(col); }
+            if let Some(h) = tree.node(id).header_click_callback.as_deref() {
+                h(col);
+            }
         }
         Event::Tick => {}
         // Nothing to handle: every event re-runs the layout on the way out,
@@ -331,10 +364,9 @@ fn write_back(
 /// why the backend leaves Qt's `autoExclusive` off; native grouping would collect
 /// every radio under the one parent window into a single group.
 fn clicked(view: &mut dyn ViewTrait, tree: &mut WidgetTree, id: EltId) {
-    if let (Some(chosen), Some(field)) = (
-        tree.node(id).model_value.clone(),
-        tree.node(id).model_field,
-    ) {
+    if let (Some(chosen), Some(field)) =
+        (tree.node(id).model_value.clone(), tree.node(id).model_field)
+    {
         // Qt has already toggled the button, and with `autoExclusive` off that can mean
         // it toggled *off* — re-clicking the selected one. Record what it now shows, so
         // the pass below sees a difference and re-asserts, rather than reading the
@@ -432,7 +464,10 @@ fn run_update_pass(view: &mut dyn ViewTrait, tree: &mut WidgetTree) {
 
 fn apply_outbound(view: &mut dyn ViewTrait, tree: &mut WidgetTree, update: OutboundUpdate) {
     match update {
-        OutboundUpdate::PropChanged { id, prop: (kind, value) } => {
+        OutboundUpdate::PropChanged {
+            id,
+            prop: (kind, value),
+        } => {
             write_back(view, tree, id, kind, value);
         }
     }
@@ -466,10 +501,7 @@ pub(crate) fn layout_area(
     let margin = layout_margin(view);
     let (nat_w, nat_h) = crate::layout::natural_size(tree, root, margin, backend);
     let (min_w, min_h) = match view.window_config() {
-        Some(cfg) => (
-            cfg.min_width.max(nat_w),
-            cfg.min_height.max(nat_h),
-        ),
+        Some(cfg) => (cfg.min_width.max(nat_w), cfg.min_height.max(nat_h)),
         None => (nat_w, nat_h),
     };
     if let Some((w, h)) = backend.content_size() {
@@ -485,16 +517,17 @@ pub(crate) fn layout_area(
     }
 }
 
-fn compute_and_push_layout(view: &mut dyn ViewTrait, tree: &mut WidgetTree, backend: &dyn crate::ports::Services) {
+fn compute_and_push_layout(
+    view: &mut dyn ViewTrait,
+    tree: &mut WidgetTree,
+    backend: &dyn crate::ports::Services,
+) {
     tree.sync_tab_box();
     let Some(root) = tree.root() else { return };
     let margin = layout_margin(view);
     let (nat_w, nat_h) = crate::layout::natural_size(tree, root, margin, backend);
     let (min_w, min_h) = match view.window_config() {
-        Some(cfg) => (
-            cfg.min_width.max(nat_w),
-            cfg.min_height.max(nat_h),
-        ),
+        Some(cfg) => (cfg.min_width.max(nat_w), cfg.min_height.max(nat_h)),
         None => (nat_w, nat_h),
     };
     tree.set_prop(
@@ -527,7 +560,11 @@ fn flush_view<B: Backend>(view: &mut dyn ViewTrait, tree: &mut WidgetTree, backe
     backend.push_updates(tree.pull_updates());
 }
 
-fn compute_and_push_layout_dyn<B: Backend>(view: &mut dyn ViewTrait, tree: &mut WidgetTree, backend: &B) {
+fn compute_and_push_layout_dyn<B: Backend>(
+    view: &mut dyn ViewTrait,
+    tree: &mut WidgetTree,
+    backend: &B,
+) {
     compute_and_push_layout(view, tree, backend as &dyn crate::ports::Services)
 }
 
@@ -545,7 +582,11 @@ fn redraw_self_drawn(tree: &mut WidgetTree) {
             let mut canvas = crate::canvas::Canvas::new(cw, ch);
             sd.draw(&mut canvas);
             let commands = std::mem::take(&mut canvas.commands);
-            tree.set_prop(id, crate::types::PropKind::Canvas, crate::types::PropValue::Canvas(cw, ch, commands));
+            tree.set_prop(
+                id,
+                crate::types::PropKind::Canvas,
+                crate::types::PropValue::Canvas(cw, ch, commands),
+            );
         }
     }
 }

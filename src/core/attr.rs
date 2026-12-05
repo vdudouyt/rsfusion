@@ -41,6 +41,12 @@ macro_rules! from_attr_int {
 }
 from_attr_int!(i32, i64, usize);
 
+impl FromAttr for f64 {
+    fn from_attr(s: &str) -> Self {
+        s.trim().parse().unwrap_or_default()
+    }
+}
+
 impl FromAttr for Color {
     fn from_attr(s: &str) -> Self {
         match s {
@@ -130,6 +136,12 @@ macro_rules! to_prop_int {
 }
 to_prop_int!(i32, i64, u32, usize);
 
+impl ToPropValue for f64 {
+    fn to_prop_value(&self) -> PropValue {
+        PropValue::Float(*self)
+    }
+}
+
 impl ToPropValue for Color {
     fn to_prop_value(&self) -> PropValue {
         PropValue::Color(*self)
@@ -203,7 +215,7 @@ macro_rules! bind_bare {
         }
     )*};
 }
-bind_bare!(String, bool, i32, i64, Color, SelRange);
+bind_bare!(String, bool, i32, i64, f64, Color, SelRange);
 
 // Layout attributes are not widget fields, so nothing generated types them; these
 // do it instead, keeping the by-reference convention.
@@ -243,7 +255,11 @@ pub const fn check_int(s: &str) {
 
 /// Accepts `true`, `false`, `1`, `0`, and the bare form (empty string).
 pub const fn check_bool(s: &str) {
-    if !(str_eq(s, "") || str_eq(s, "true") || str_eq(s, "false") || str_eq(s, "1") || str_eq(s, "0"))
+    if !(str_eq(s, "")
+        || str_eq(s, "true")
+        || str_eq(s, "false")
+        || str_eq(s, "1")
+        || str_eq(s, "0"))
     {
         panic!("attribute value must be `true` or `false`");
     }

@@ -165,9 +165,10 @@ pub(super) fn apply(
             if unchanged {
                 return true;
             }
+            let previous = backend.suppress_echo;
             backend.suppress_echo = true;
             text_view.setString(&support::ns_string(text));
-            backend.suppress_echo = false;
+            backend.suppress_echo = previous;
             true
         }
         _ => false,

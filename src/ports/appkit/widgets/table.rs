@@ -335,7 +335,10 @@ pub(super) fn query(
     what: QueryKind,
 ) -> Option<(i32, i32)> {
     Some(match what {
-        QueryKind::SizeHint => (200, 150),
+        // `QTableWidget`'s default size hint. It matters for views that do not
+        // declare a window size: at 200 points the four-column demo elides
+        // "Size" and "Open", which Qt does not.
+        QueryKind::SizeHint => (256, 192),
         QueryKind::MinSizeHint => (80, 60),
     })
 }

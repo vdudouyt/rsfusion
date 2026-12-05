@@ -10,9 +10,11 @@ When my_mpsc is awaken from another thread, handleMessage is getting fired just 
 * Qt5 port is using a minimal possible subset of qt - we don't have the plans of making comprehensive qt bindings at all
 * Macro crate: all macros are getting translated into widgetlab::decl API calls, not into unsafe low-level APIs
 * If there's a dialog, it should be in a separate view file - called with run_dialog from Rust code when needed
+* In Qt5 port, no CSS should be used
 
 ## Common caveats to check
 * Min dimensions propagation: the user enters enormously large string => if changed widgets minimal dimensions don't fit the window anymore, it should be resized
+* High-DPI screens: some target UI infrastructures, such as qt5, already have high-DPI support - so there's nothing to do from our end. Others, like winapi, require DPI-aware computations on port's side.
 
 ## Workflow
 * When committing, don't forget to include Co-Authored-By with actual model name. Eg: Co-authored-by: DeepSeek V4.1 Flash 1017 <noreply@deepseek.com>

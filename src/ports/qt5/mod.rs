@@ -1042,6 +1042,19 @@ impl Qt5Backend {
                     self.update_table_rows(id, &rows);
                 }
             }
+            (PropKind::Value, PropValue::Int(v)) => match widget_kind {
+                WidgetKind::Slider => {
+                    self.suppress_echo = true;
+                    QAbstractSlider_setValue(widget as *mut QSlider, v as c_int);
+                    self.suppress_echo = false;
+                }
+                WidgetKind::SpinBox => {
+                    self.suppress_echo = true;
+                    QSpinBox_setValue(widget as *mut QSpinBox, v as c_int);
+                    self.suppress_echo = false;
+                }
+                _ => {}
+            },
             (PropKind::Min, PropValue::Int(v)) => {
                 let entry = self.ranges.entry(id).or_insert((0, 100));
                 entry.0 = v as c_int;

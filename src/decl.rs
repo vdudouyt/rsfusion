@@ -1870,11 +1870,13 @@ fn model_prop(kind: WidgetKind) -> Option<PropKind> {
         WidgetKind::ListBox => Some(PropKind::Options),
         WidgetKind::Table | WidgetKind::Tree => Some(PropKind::Rows),
         WidgetKind::TabBar => Some(PropKind::SelectedIndex),
-        // No backend message names a "current value" for these; the model is
-        // still written back, but nothing pushes it again. ProgressBar is
-        // output-only and uses the one-way `progress=` attribute instead.
-        WidgetKind::DoubleSpinBox | WidgetKind::ScrollBar => Some(PropKind::Value),
-        WidgetKind::Slider | WidgetKind::SpinBox | WidgetKind::ProgressBar => None,
+        // `Value` carries the current numeric value of every range widget.
+        WidgetKind::Slider
+        | WidgetKind::SpinBox
+        | WidgetKind::DoubleSpinBox
+        | WidgetKind::ScrollBar => Some(PropKind::Value),
+        // ProgressBar is output-only and uses the one-way `progress=` attribute.
+        WidgetKind::ProgressBar => None,
         _ => None,
     }
 }

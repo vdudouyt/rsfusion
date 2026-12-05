@@ -352,39 +352,7 @@ fn menu_bar_regs(document: &xml::Element) -> Result<proc_macro2::TokenStream, St
             .or_else(|| menu.attr("title"))
             .ok_or_else(|| "<Menu> inside <MenuBar> needs a label".to_string())?;
         let label = LitStr::new(label, Span::call_site());
-        let mut items = Vec::new();
-        for item in &menu.children {
-            match item.name.as_str() {
-                "Separator" => items.push(quote!(widgetlab::menu::MenuItem::separator())),
-                "MenuItem" => {
-                    let text = item
-                        .attr("label")
-                        .ok_or_else(|| "<MenuItem> needs a label".to_string())?;
-                    let text = LitStr::new(text, Span::call_site());
-                    let action = item.attr("action").unwrap_or("");
-                    let action = LitStr::new(action, Span::call_site());
-                    let mut expr = quote!(widgetlab::menu::MenuItem::new(#text, #action));
-                    if let Some(icon) = item.attr("icon") {
-                        let icon = LitStr::new(icon, Span::call_site());
-                        expr = quote!(#expr.icon(#icon));
-                    }
-                    if let Some(shortcut) = item.attr("shortcut") {
-                        let shortcut = LitStr::new(shortcut, Span::call_site());
-                        expr = quote!(#expr.shortcut(#shortcut));
-                    }
-                    if let Some(checked) = item.attr("checked") {
-                        let checked = bool_from_xml(checked);
-                        expr = quote!(#expr.checked(#checked));
-                    }
-                    items.push(expr);
-                }
-                other => {
-                    return Err(format!(
-                        "unexpected child <{other}> inside <Menu>; expected <MenuItem> or <Separator>"
-                    ))
-                }
-            }
-        }
+        let items = menu_items_regs(&menu.children)?;
         menus.push(quote!(
             widgetlab::menu::MenuBarEntry::new(#label, vec![#(#items),*])
         ));
@@ -394,6 +362,66 @@ fn menu_bar_regs(document: &xml::Element) -> Result<proc_macro2::TokenStream, St
         .menu_bar(vec![#(#menus),*])
         .on_menu_action(Self::handle_menu_action)
     })
+}
+
+/// One menu level: `<MenuItem>`, `<Separator>`, or a nested `<Menu>`.
+fn menu_items_regs(
+    children: &[xml::Element],
+) -> Result<Vec<proc_macro2::TokenStream>, String> {
+    let mut items = Vec::new();
+    for item in children {
+        match item.name.as_str() {
+            "Separator" => items.push(quote!(widgetlab::menu::MenuItem::separator())),
+            "MenuItem" => {
+                let text = item
+                    .attr("label")
+                    .ok_or_else(|| "<MenuItem> needs a label".to_string())?;
+                let text = LitStr::new(text, Span::call_site());
+                let action = item.attr("action").unwrap_or("");
+                let action = LitStr::new(action, Span::call_site());
+                let mut expr = quote!(widgetlab::menu::MenuItem::new(#text, #action));
+                if let Some(icon) = item.attr("icon") {
+                    let icon = LitStr::new(icon, Span::call_site());
+                    expr = quote!(#expr.icon(#icon));
+                }
+                if let Some(shortcut) = item.attr("shortcut") {
+                    let shortcut = LitStr::new(shortcut, Span::call_site());
+                    expr = quote!(#expr.shortcut(#shortcut));
+                }
+                if let Some(checked) = item.attr("checked") {
+                    let checked = bool_from_xml(checked);
+                    expr = quote!(#expr.checked(#checked));
+                }
+                items.push(expr);
+            }
+            "Menu" => {
+                let text = item
+                    .attr("label")
+                    .or_else(|| item.attr("title"))
+                    .ok_or_else(|| "<Menu> needs a label".to_string())?;
+                let text = LitStr::new(text, Span::call_site());
+                let nested = menu_items_regs(&item.children)?;
+                let mut expr = quote!(
+                    widgetlab::menu::MenuItem::submenu(#text, vec![#(#nested),*])
+                );
+                if let Some(icon) = item.attr("icon") {
+                    let icon = LitStr::new(icon, Span::call_site());
+                    expr = quote!(#expr.icon(#icon));
+                }
+                if let Some(shortcut) = item.attr("shortcut") {
+                    let shortcut = LitStr::new(shortcut, Span::call_site());
+                    expr = quote!(#expr.shortcut(#shortcut));
+                }
+                items.push(expr);
+            }
+            other => {
+                return Err(format!(
+                    "unexpected child <{other}> inside <Menu>; expected <MenuItem>, <Separator> or <Menu>"
+                ))
+            }
+        }
+    }
+    Ok(items)
 }
 
 fn bool_from_xml(value: &str) -> bool {

@@ -13,6 +13,8 @@ pub struct MenuItem {
     pub shortcut: Option<String>,
     /// `Some` makes the entry a checkable action with that initial state.
     pub checked: Option<bool>,
+    /// A nested menu, shown as a submenu when non-empty.
+    pub children: Vec<MenuItem>,
     /// Index of a view condition guarding the entry; carried, not yet applied.
     pub condition: Option<usize>,
 }
@@ -28,6 +30,7 @@ impl MenuItem {
             icon: None,
             shortcut: None,
             checked: None,
+            children: Vec::new(),
             condition: None,
         }
     }
@@ -40,8 +43,22 @@ impl MenuItem {
             icon: None,
             shortcut: None,
             checked: None,
+            children: Vec::new(),
             condition: None,
         }
+    }
+
+    /// A nested menu. The parent item has no action of its own; Qt opens the
+    /// submenu from the arrow beside it.
+    pub fn submenu(label: impl Into<String>, children: Vec<MenuItem>) -> Self {
+        let mut item = Self::new(label, "");
+        item.children = children;
+        item
+    }
+
+    pub fn children(mut self, children: Vec<MenuItem>) -> Self {
+        self.children = children;
+        self
     }
 
     pub fn icon(mut self, icon: impl Into<String>) -> Self {
@@ -104,4 +121,27 @@ pub fn request_context_menu(menu_index: usize) {
 
 pub fn take_pending_context_menu() -> Option<usize> {
     PENDING_CONTEXT_MENU.with(|c| c.take())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_submenu_keeps_its_children_and_has_no_action() {
+        let item = MenuItem::submenu(
+            "&Log",
+            vec![
+                MenuItem::new("Show", "log_show"),
+                MenuItem::separator(),
+                MenuItem::new("Critical Messages", "log_critical").icon("check.png"),
+            ],
+        )
+        .icon("help-contents.png");
+
+        assert!(item.action.is_none());
+        assert_eq!(item.children.len(), 3);
+        assert!(item.children[1].separator);
+        assert_eq!(item.children[2].icon.as_deref(), Some("check.png"));
+    }
 }

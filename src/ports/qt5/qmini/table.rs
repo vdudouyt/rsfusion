@@ -253,6 +253,10 @@ extern "C" {
     #[link_name = "_ZN17QAbstractItemView14clearSelectionEv"]
     pub fn QAbstractItemView_clearSelection(this: *mut c_void);
 
+    // QAbstractItemView::setTextElideMode(Qt::TextElideMode)
+    #[link_name = "_ZN17QAbstractItemView16setTextElideModeEN2Qt13TextElideModeE"]
+    pub fn QAbstractItemView_setTextElideMode(this: *mut c_void, mode: c_int);
+
     // QTableWidget::rowCount() const -> int
     #[link_name = "_ZNK12QTableWidget8rowCountEv"]
     pub fn QTableWidget_rowCount(this: *const QTableWidget) -> c_int;
@@ -282,6 +286,16 @@ extern "C" {
     // their own row backgrounds, not a grid.
     #[link_name = "_ZN10QTableView11setShowGridEb"]
     pub fn QTableView_setShowGrid(this: *mut QTableWidget, show: bool);
+
+    // QTableView::setWordWrap(bool) — with wrapping on, an elided cell backs off
+    // to a word boundary ("Stalled ..."), not the character boundary qBittorrent
+    // shows ("Stalled Do...").
+    #[link_name = "_ZN10QTableView11setWordWrapEb"]
+    pub fn QTableView_setWordWrap(this: *mut QTableWidget, on: bool);
+
+    // QTableWidget::setRowHeight(int row, int height)
+    #[link_name = "_ZN10QTableView12setRowHeightEii"]
+    pub fn QTableWidget_setRowHeight(this: *mut QTableWidget, row: c_int, height: c_int);
 
     // QTableView::setColumnWidth(int column, int width)
     #[link_name = "_ZN10QTableView14setColumnWidthEii"]

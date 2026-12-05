@@ -63,6 +63,15 @@ extern "C" {
     #[link_name = "_ZN5QMenu12addSeparatorEv"]
     pub fn QMenu_addSeparator(this: *mut QMenu) -> *mut QAction;
 
+    /// addMenu(const QString& title) -> QMenu*
+    #[link_name = "_ZN5QMenu7addMenuERK7QString"]
+    pub fn QMenu_addMenu(this: *mut QMenu, title: *const QString) -> *mut QMenu;
+
+    /// menuAction() const -> QAction* — the action a parent menu uses to show
+    /// this submenu; the place an icon belongs.
+    #[link_name = "_ZNK5QMenu10menuActionEv"]
+    pub fn QMenu_menuAction(this: *const QMenu) -> *mut QAction;
+
     /// exec(const QPoint&, QAction* = nullptr) -> QAction*
     #[link_name = "_ZN5QMenu4execERK6QPointP7QAction"]
     pub fn QMenu_exec(

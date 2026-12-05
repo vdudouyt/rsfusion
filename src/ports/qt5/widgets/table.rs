@@ -17,6 +17,9 @@ pub(super) unsafe fn create(
     QWidget_hide(QTableView_verticalHeader(table) as *mut QWidget);
     // qBittorrent draws alternating row backgrounds rather than a grid.
     QTableView_setShowGrid(table, false);
+    // Elide at a character boundary, matching qBittorrent's own delegate.
+    QTableView_setWordWrap(table, false);
+    QAbstractItemView_setTextElideMode(table as *mut c_void, 1); // ElideRight
     QHeaderView_setStretchLastSection(QTableView_horizontalHeader(table), false);
     // Columns are sized from their declared weights against the width
     // there is (see `apply_column_widths`), so they always come to

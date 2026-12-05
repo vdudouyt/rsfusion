@@ -133,6 +133,11 @@ pub struct Qt5Backend {
     /// a repeated `Rows` update mutates the bar in place rather than replacing
     /// it, which flickers and drops the hover state.
     progress_cells: HashMap<(EltId, usize, usize), *mut QProgressBar>,
+    /// A table's default row height from `rowheight=`.
+    table_row_heights: HashMap<EltId, i32>,
+    /// Per-row overrides carried by a cell's `rowheight=` markup (the filter
+    /// sidebar's section gaps).
+    row_height_overrides: HashMap<(EltId, usize), i32>,
     /// Text fields that already carry their leading-icon action. `addAction`
     /// has no "replace" spelling, so a repeated prop would stack magnifiers.
     leading_icons: HashSet<EltId>,
@@ -188,6 +193,8 @@ impl Qt5Backend {
             column_specs: HashMap::new(),
             table_refits: HashMap::new(),
             progress_cells: HashMap::new(),
+            table_row_heights: HashMap::new(),
+            row_height_overrides: HashMap::new(),
             leading_icons: HashSet::new(),
             table_viewports: Vec::new(),
             table_cells: HashMap::new(),
@@ -385,9 +392,14 @@ impl Qt5Backend {
         }
 
         let specs = self.column_specs.get(&id).cloned().unwrap_or_default();
+        let default_row_height = self.table_row_heights.get(&id).copied();
         for (r, row) in rows.iter().enumerate() {
+            let mut row_height = None;
             for (c, raw) in row.iter().enumerate() {
                 let markup = parse_cell_markup(raw);
+                if markup.rowheight.is_some() {
+                    row_height = markup.rowheight;
+                }
                 let key = (id, r, c);
                 if let Some(progress) = markup.progress {
                     if let Some(&bar) = self.progress_cells.get(&key) {
@@ -456,6 +468,14 @@ impl Qt5Backend {
                 }
                 if markup.bold {
                     set_item_bold(item);
+                }
+            }
+            if let Some(row_height) = row_height.or(default_row_height) {
+                QTableWidget_setRowHeight(table, r as c_int, row_height);
+                if row_height != default_row_height.unwrap_or(row_height) {
+                    self.row_height_overrides.insert((id, r), row_height);
+                } else {
+                    self.row_height_overrides.remove(&(id, r));
                 }
             }
         }
@@ -777,12 +797,23 @@ impl Qt5Backend {
             }
             (PropKind::RowHeight, PropValue::Int(height)) => {
                 if widget_kind == WidgetKind::Table {
-                    let header = QTableView_verticalHeader(widget as *const QTableWidget);
+                    let height = height.clamp(0, i32::MAX as i64) as c_int;
+                    self.table_row_heights.insert(id, height);
+                    let table = widget as *mut QTableWidget;
+                    let header = QTableView_verticalHeader(table as *const QTableWidget);
                     if !header.is_null() {
-                        QHeaderView_setDefaultSectionSize(
-                            header,
-                            height.clamp(0, i32::MAX as i64) as c_int,
-                        );
+                        QHeaderView_setDefaultSectionSize(header, height);
+                    }
+                    // Rows already built get the same treatment; per-row markup
+                    // still wins.
+                    let rows = QTableWidget_rowCount(table);
+                    for row in 0..rows {
+                        let row_height = self
+                            .row_height_overrides
+                            .get(&(id, row as usize))
+                            .copied()
+                            .unwrap_or(height);
+                        QTableWidget_setRowHeight(table, row, row_height);
                     }
                 }
             }
@@ -1038,6 +1069,64 @@ impl Qt5Backend {
 }
 
 impl Qt5Backend {
+    /// Fill `menu` from `items`, recursing into submenus. Actions are fired on
+    /// `root`; a submenu's own action only opens the child menu.
+    unsafe fn populate_menu(&mut self, menu: *mut QMenu, items: &[MenuItem], root: EltId) {
+        let self_ptr: *mut Qt5Backend = self;
+        for item in items {
+            if item.separator {
+                QMenu_addSeparator(menu);
+                continue;
+            }
+            if !item.children.is_empty() {
+                let text = QString::from_str(&item.label);
+                let submenu = QMenu_addMenu(menu, &text);
+                if !submenu.is_null() {
+                    if let Some(name) = &item.icon {
+                        let action = QMenu_menuAction(submenu);
+                        if !action.is_null() {
+                            let mut icon = self.make_icon(name);
+                            QAction_setIcon(action, &icon);
+                            QIcon_destroy(&mut icon as *mut QIcon);
+                        }
+                    }
+                    (&mut *self_ptr).populate_menu(submenu, &item.children, root);
+                }
+                continue;
+            }
+            let text = QString::from_str(&item.label);
+            let action = QMenu_addAction(menu, &text);
+            if action.is_null() {
+                continue;
+            }
+            if let Some(name) = &item.icon {
+                let mut icon = self.make_icon(name);
+                QAction_setIcon(action, &icon);
+                QIcon_destroy(&mut icon as *mut QIcon);
+            }
+            if let Some(shortcut) = &item.shortcut {
+                let seq = self.alloc_child::<QKeySequence>();
+                let seq_text = QString::from_str(shortcut);
+                QKeySequence_initFromString(seq, &seq_text, 1); // PortableText
+                QAction_setShortcut(action, seq);
+                // QAction copied it; nothing parents the value type.
+                QKeySequence_destroy(seq);
+                cpp_operator_delete(seq as *mut u8);
+            }
+            if let Some(checked) = item.checked {
+                QAction_setCheckable(action, true);
+                QAction_setChecked(action, checked);
+            }
+            if let Some(name) = &item.action {
+                let action_name = name.clone();
+                connect_action_triggered(action, move || {
+                    (&mut *self_ptr)
+                        .fire_event(root, Event::MenuAction(action_name.clone()));
+                });
+            }
+        }
+    }
+
     unsafe fn paint_self_drawn(&self, id: EltId, widget: *mut c_void) {
         let Some((w, h, commands)) = self.canvases.get(&id) else {
             return;
@@ -1387,6 +1476,8 @@ struct CellMarkup {
     align: Option<c_int>,
     /// Tenths of a percent, as the progress bar's 0..1000 range.
     progress: Option<i32>,
+    /// Explicit height for this row (filter-sidebar section gaps).
+    rowheight: Option<i32>,
     text: String,
 }
 
@@ -1421,6 +1512,9 @@ fn parse_cell_markup(raw: &str) -> CellMarkup {
             "align" => markup.align = Some(parse_alignment(Some(value))),
             "progress" => {
                 markup.progress = value.parse::<i32>().ok().map(|v| v.clamp(0, 1000))
+            }
+            "rowheight" => {
+                markup.rowheight = value.parse::<i32>().ok().filter(|v| *v > 0)
             }
             _ => {}
         }
@@ -1631,6 +1725,8 @@ impl Services for Qt5Backend {
                     self.sel_ranges.remove(&id);
                     self.column_specs.remove(&id);
                     self.table_refits.remove(&id);
+                    self.table_row_heights.remove(&id);
+                    self.row_height_overrides.retain(|(owner, _), _| *owner != id);
                     self.progress_cells.retain(|(owner, _, _), _| *owner != id);
                     self.leading_icons.remove(&id);
                     self.table_viewports.retain(|&(_, e)| e != id);
@@ -1961,42 +2057,10 @@ impl Services for Qt5Backend {
                 if menu.is_null() {
                     continue;
                 }
-                for item in &entry.items {
-                    if item.separator {
-                        QMenu_addSeparator(menu);
-                        continue;
-                    }
-                    let text = QString::from_str(&item.label);
-                    let action = QMenu_addAction(menu, &text);
-                    if action.is_null() {
-                        continue;
-                    }
-                    if let Some(name) = &item.icon {
-                        let mut icon = self.make_icon(name);
-                        QAction_setIcon(action, &icon);
-                        QIcon_destroy(&mut icon as *mut QIcon);
-                    }
-                    if let Some(shortcut) = &item.shortcut {
-                        let seq = self.alloc_child::<QKeySequence>();
-                        let seq_text = QString::from_str(shortcut);
-                        QKeySequence_initFromString(seq, &seq_text, 1); // PortableText
-                        QAction_setShortcut(action, seq);
-                        // QAction copied it; nothing parents the value type.
-                        QKeySequence_destroy(seq);
-                        cpp_operator_delete(seq as *mut u8);
-                    }
-                    if let Some(checked) = item.checked {
-                        QAction_setCheckable(action, true);
-                        QAction_setChecked(action, checked);
-                    }
-                    if let Some(name) = &item.action {
-                        let action_name = name.clone();
-                        connect_action_triggered(action, move || {
-                            (&mut *self_ptr)
-                                .fire_event(root, Event::MenuAction(action_name.clone()));
-                        });
-                    }
-                }
+                // Popup geometry is left to the native style: a stylesheet
+                // narrow enough for the reference either clips the longest
+                // shortcut or pulls every shortcut away from the right edge.
+                (&mut *self_ptr).populate_menu(menu, &entry.items, root);
             }
         }
     }
@@ -2226,7 +2290,7 @@ mod tests {
     #[test]
     fn a_cell_prefix_is_split_into_its_parts() {
         let markup = parse_cell_markup(
-            "\u{1}icon=/tmp/x.png;fg=#2da44e;bg=#f7f7f7;bold=1;align=right;progress=123\u{2}hello",
+            "\u{1}icon=/tmp/x.png;fg=#2da44e;bg=#f7f7f7;bold=1;align=right;progress=123;rowheight=31\u{2}hello",
         );
         assert_eq!(markup.icon.as_deref(), Some("/tmp/x.png"));
         assert_eq!(markup.fg, Some(crate::types::Color::Custom(0x2d, 0xa4, 0x4e)));
@@ -2234,6 +2298,7 @@ mod tests {
         assert!(markup.bold);
         assert_eq!(markup.align, Some(ALIGN_RIGHT | ALIGN_VCENTER));
         assert_eq!(markup.progress, Some(123));
+        assert_eq!(markup.rowheight, Some(31));
         assert_eq!(markup.text, "hello");
     }
 

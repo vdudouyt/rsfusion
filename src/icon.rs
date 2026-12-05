@@ -109,10 +109,10 @@ mod tests {
             PathBuf::from("/opt/app/icons/16/add.png")
         );
 
-        set_icon_root("/tmp/rstorrent-assets");
+        set_icon_root("/tmp/rstorrent-icons");
         assert_eq!(
             resolve_path("icons/16/add.png"),
-            PathBuf::from("/tmp/rstorrent-assets/icons/16/add.png")
+            PathBuf::from("/tmp/rstorrent-icons/icons/16/add.png")
         );
         // Absolute paths still pass through.
         assert_eq!(

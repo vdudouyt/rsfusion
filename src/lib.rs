@@ -36,6 +36,23 @@ pub use mpsc::{channel, Receiver, Sender, Waker};
 pub use ui::{ImageBuffer, ImageData};
 pub use core::{Callback, Children, RowCallback, Scalar, Widget, WidgetInstance};
 
+/// Embed an icon directory into the binary and install it as the active icon
+/// provider.
+///
+/// The argument is a string literal naming the directory, resolved against the
+/// calling crate's manifest when relative. Keys in the generated table are paths
+/// relative to that directory, with `/` separators, so a template keeps using
+/// names like `icons/16/add.png`. The provider decodes PNG bytes from RAM; file
+/// and theme fallbacks remain available when a name is absent.
+///
+/// Cargo tracks the files that are already included. Adding a brand-new file to
+/// the directory can therefore require touching the crate or a clean rebuild.
+///
+/// ```ignore
+/// widgetlab::embed_icons!("ui-icons");
+/// ```
+pub use widgetlab_macros::embed_icons;
+
 /// The active style's object name. Valid once a backend exists, such as inside
 /// [`core::View::prepare`].
 pub fn style_name() -> String {

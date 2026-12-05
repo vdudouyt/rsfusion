@@ -5,7 +5,9 @@ use gen::{Ctx, FieldInfo, FieldKind};
 use proc_macro::TokenStream;
 use proc_macro2::{Ident, Span};
 use quote::{format_ident, quote};
-use std::path::PathBuf;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 use syn::{parse_macro_input, Attribute, Data, DeriveInput, Fields, LitStr, Meta, Type};
 
 #[proc_macro_derive(View, attributes(view))]
@@ -517,4 +519,97 @@ fn compile_error(message: String) -> TokenStream {
     syn::Error::new(Span::call_site(), message)
         .to_compile_error()
         .into()
+}
+
+/// Embed every file below the directory named by a string literal and install
+/// the result as widgetlab's in-memory icon provider.
+///
+/// Relative paths resolve against the calling crate's manifest directory.
+/// Keys are relative to the supplied directory, with `/` separators.
+#[proc_macro]
+pub fn embed_icons(input: TokenStream) -> TokenStream {
+    let dir = match syn::parse::<LitStr>(input) {
+        Ok(dir) => dir,
+        Err(err) => return err.to_compile_error().into(),
+    };
+    match expand_embed_icons(&dir) {
+        Ok(tokens) => tokens.into(),
+        Err(err) => err.to_compile_error().into(),
+    }
+}
+
+fn expand_embed_icons(dir: &LitStr) -> syn::Result<proc_macro2::TokenStream> {
+    let given = PathBuf::from(dir.value());
+    let root = if given.is_absolute() {
+        given
+    } else {
+        let manifest = std::env::var("CARGO_MANIFEST_DIR").map_err(|_| {
+            syn::Error::new(
+                dir.span(),
+                "embed_icons!: CARGO_MANIFEST_DIR is not set",
+            )
+        })?;
+        PathBuf::from(manifest).join(given)
+    };
+    let root = fs::canonicalize(&root).map_err(|err| {
+        syn::Error::new(
+            dir.span(),
+            format!(
+                "embed_icons!: cannot read directory `{}`: {err}",
+                root.display()
+            ),
+        )
+    })?;
+    if !root.is_dir() {
+        return Err(syn::Error::new(
+            dir.span(),
+            format!("embed_icons!: `{}` is not a directory", root.display()),
+        ));
+    }
+
+    let mut files = Vec::new();
+    walk(&root, &root, &mut files).map_err(|err| {
+        syn::Error::new(
+            dir.span(),
+            format!("embed_icons!: cannot walk `{}`: {err}", root.display()),
+        )
+    })?;
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let entries = files.iter().map(|(key, path)| {
+        let key = LitStr::new(key, Span::call_site());
+        let path = LitStr::new(&path.to_string_lossy(), Span::call_site());
+        quote!((#key, include_bytes!(#path)))
+    });
+
+    Ok(quote! {{
+        static __WIDGETLAB_EMBEDDED_ICONS: &[(&str, &[u8])] = &[#(#entries),*];
+        fn __widgetlab_embedded_icon(name: &str) -> Option<&'static [u8]> {
+            __WIDGETLAB_EMBEDDED_ICONS
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, bytes)| *bytes)
+        }
+        ::widgetlab::set_icon_bytes_provider(__widgetlab_embedded_icon);
+    }})
+}
+
+fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> io::Result<()> {
+    let mut entries = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            walk(root, &path, out)?;
+        } else if file_type.is_file() {
+            let key = path
+                .strip_prefix(root)
+                .expect("walked path is below its root")
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push((key, path));
+        }
+    }
+    Ok(())
 }

@@ -1,0 +1,7 @@
+<MainWindow title="Time picker demo" width="420" height="220">
+    <VStack spacing="8">
+        <Text>Time: {{ clock }}</Text>
+        <TimePicker model="clock" onchange="#changed"/>
+        <Text>{{ status }}</Text>
+    </VStack>
+</MainWindow>

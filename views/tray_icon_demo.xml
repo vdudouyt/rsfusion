@@ -1,0 +1,11 @@
+<MainWindow title="Tray icon demo" width="520" height="220">
+    <TrayIcon tooltip="WidgetLab tray demo">
+        <MenuItem label="Say hello" action="hello"/>
+        <Separator/>
+        <MenuItem label="Quit" action="quit"/>
+    </TrayIcon>
+    <VStack spacing="8">
+        <Text>{{ status }}</Text>
+        <Text>Look for the tray icon, if the desktop provides one.</Text>
+    </VStack>
+</MainWindow>

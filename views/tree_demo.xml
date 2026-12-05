@@ -1,0 +1,9 @@
+<MainWindow title="Tree demo" width="620" height="380">
+    <VStack spacing="6">
+        <Text>{{ status }}</Text>
+        <Tree model="rows" selection="picked" onrowclick="#row_clicked">
+            <Column name="Name" weight="2"/>
+            <Column name="Value" weight="1"/>
+        </Tree>
+    </VStack>
+</MainWindow>

@@ -1,0 +1,12 @@
+<MainWindow title="Tool bar demo" width="520" height="220">
+    <ToolBar label="Main">
+        <MenuItem label="Say hello" action="hello" tooltip="Show a greeting"/>
+        <Separator/>
+        <MenuItem label="Toggle" action="toggle" checked="true"/>
+        <MenuItem label="Quit" action="quit"/>
+    </ToolBar>
+    <VStack spacing="8">
+        <Text>{{ status }}</Text>
+        <Text>Use the toolbar above.</Text>
+    </VStack>
+</MainWindow>

@@ -1,0 +1,33 @@
+<MainWindow title="New widgets" width="640" height="480">
+    <MenuBar>
+        <Menu label="File">
+            <MenuItem label="Open" action="open" tooltip="Open a file"/>
+            <Separator/>
+            <MenuItem label="Quit" action="quit"/>
+        </Menu>
+    </MenuBar>
+    <ToolBar label="Main" position="top">
+        <MenuItem label="Open" action="open" tooltip="Open a file"/>
+        <Separator/>
+        <MenuItem label="Toggle" action="toggle" checked="true"/>
+    </ToolBar>
+    <TrayIcon tooltip="WidgetLab">
+        <MenuItem label="Show" action="show"/>
+        <Separator/>
+        <MenuItem label="Quit" action="quit"/>
+    </TrayIcon>
+    <VStack spacing="6">
+        <Splitter horizontal="true">
+            <Text>left pane</Text>
+            <Text>right pane</Text>
+        </Splitter>
+        <Tree model="tree_rows" selection="tree_picked">
+            <Column name="Name"/>
+            <Column name="Value"/>
+        </Tree>
+        <RichTextArea model="html" placeholder="rich text"/>
+        <DoubleSpinBox model="ratio" min="0.5" max="2.5" decimals="3"/>
+        <ScrollBar model="position" min="0" max="200" pagestep="20" horizontal="true"/>
+        <TimePicker model="clock"/>
+    </VStack>
+</MainWindow>

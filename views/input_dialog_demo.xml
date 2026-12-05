@@ -1,0 +1,11 @@
+<MainWindow title="Input dialog demo" width="560" height="260">
+    <VStack spacing="8">
+        <Text>{{ status }}</Text>
+        <HStack spacing="6">
+            <Button onclick="#ask_text">Text…</Button>
+            <Button onclick="#ask_int">Integer…</Button>
+            <Button onclick="#ask_double">Number…</Button>
+            <Button onclick="#ask_item">Choose…</Button>
+        </HStack>
+    </VStack>
+</MainWindow>

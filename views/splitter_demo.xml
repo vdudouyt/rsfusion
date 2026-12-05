@@ -1,0 +1,6 @@
+<MainWindow title="Splitter demo" width="600" height="300">
+    <Splitter horizontal="true">
+        <Text>Left pane — drag the handle</Text>
+        <Text>Right pane</Text>
+    </Splitter>
+</MainWindow>

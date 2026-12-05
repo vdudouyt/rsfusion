@@ -630,47 +630,47 @@ impl Services for AppKitBackend {
 
     fn input_text(
         &mut self,
-        _title: &str,
-        _label: &str,
-        _initial: &str,
-        _password: bool,
+        title: &str,
+        label: &str,
+        initial: &str,
+        password: bool,
     ) -> Option<String> {
-        None
+        dialogs::input_text(self, title, label, initial, password)
     }
 
     fn input_int(
         &mut self,
-        _title: &str,
-        _label: &str,
-        _initial: i64,
-        _min: i64,
-        _max: i64,
-        _step: i64,
+        title: &str,
+        label: &str,
+        initial: i64,
+        min: i64,
+        max: i64,
+        step: i64,
     ) -> Option<i64> {
-        None
+        dialogs::input_int(self, title, label, initial, min, max, step)
     }
 
     fn input_double(
         &mut self,
-        _title: &str,
-        _label: &str,
-        _initial: f64,
-        _min: f64,
-        _max: f64,
-        _decimals: i32,
+        title: &str,
+        label: &str,
+        initial: f64,
+        min: f64,
+        max: f64,
+        decimals: i32,
     ) -> Option<f64> {
-        None
+        dialogs::input_double(self, title, label, initial, min, max, decimals)
     }
 
     fn input_item(
         &mut self,
-        _title: &str,
-        _label: &str,
-        _items: &[String],
-        _current: usize,
-        _editable: bool,
+        title: &str,
+        label: &str,
+        items: &[String],
+        current: usize,
+        editable: bool,
     ) -> Option<usize> {
-        None
+        dialogs::input_item(self, title, label, items, current, editable)
     }
 
     fn progress_dialog_open(

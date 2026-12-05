@@ -14,6 +14,7 @@
 mod color;
 mod file;
 mod font;
+mod input;
 mod menu;
 
 use super::in_snapshot_mode;
@@ -72,4 +73,65 @@ pub(super) fn font_dialog(backend: &AppKitBackend, initial: Font) -> Option<Font
         return None;
     }
     font::pick(backend, initial)
+}
+
+pub(super) fn input_text(
+    backend: &AppKitBackend,
+    title: &str,
+    label: &str,
+    initial: &str,
+    password: bool,
+) -> Option<String> {
+    if in_snapshot_mode() {
+        eprintln!("widgetlab: snapshot: text input skipped");
+        return None;
+    }
+    input::text(backend, title, label, initial, password)
+}
+
+pub(super) fn input_int(
+    backend: &AppKitBackend,
+    title: &str,
+    label: &str,
+    initial: i64,
+    min: i64,
+    max: i64,
+    step: i64,
+) -> Option<i64> {
+    if in_snapshot_mode() {
+        eprintln!("widgetlab: snapshot: integer input skipped");
+        return None;
+    }
+    input::int(backend, title, label, initial, min, max, step)
+}
+
+pub(super) fn input_double(
+    backend: &AppKitBackend,
+    title: &str,
+    label: &str,
+    initial: f64,
+    min: f64,
+    max: f64,
+    decimals: i32,
+) -> Option<f64> {
+    if in_snapshot_mode() {
+        eprintln!("widgetlab: snapshot: number input skipped");
+        return None;
+    }
+    input::double(backend, title, label, initial, min, max, decimals)
+}
+
+pub(super) fn input_item(
+    backend: &AppKitBackend,
+    title: &str,
+    label: &str,
+    items: &[String],
+    current: usize,
+    editable: bool,
+) -> Option<usize> {
+    if in_snapshot_mode() {
+        eprintln!("widgetlab: snapshot: item input skipped");
+        return None;
+    }
+    input::item(backend, title, label, items, current, editable)
 }

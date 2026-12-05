@@ -30,6 +30,45 @@ use crate::tree::EltId;
 /// port, so this is the same `"quit"` the demos already handle.
 const QUIT_ACTION: &str = "quit";
 
+/// Install the application menu when the view declared no `<MenuBar>`.
+///
+/// Every macOS application is expected to own at least the app menu, and its
+/// Quit item is what makes Command-Q work. The action is the standard
+/// `terminate:`, sent down the responder chain to `NSApplication`, so it does
+/// not depend on the view handling a `"quit"` action string.
+pub(crate) fn install_default(backend: &mut AppKitBackend) {
+    if backend.app.mainMenu().is_some() {
+        return;
+    }
+    let mtm = backend.mtm();
+    let app_name = NSRunningApplication::currentApplication()
+        .localizedName()
+        .map(|name| name.to_string())
+        .unwrap_or_else(|| "WidgetLab".to_string());
+
+    let main_menu = NSMenu::new(mtm);
+    main_menu.setAutoenablesItems(false);
+    let app_item = NSMenuItem::new(mtm);
+    app_item.setTitle(&ns_string(&app_name));
+    let app_menu = NSMenu::new(mtm);
+    app_menu.setTitle(&ns_string(&app_name));
+    app_menu.setAutoenablesItems(false);
+
+    let quit = NSMenuItem::new(mtm);
+    quit.setTitle(&ns_string(&format!("Quit {app_name}")));
+    // SAFETY: `terminate:` is implemented by `NSApplication`; the nil target
+    // lets AppKit walk the responder chain to it.
+    unsafe { quit.setAction(Some(sel!(terminate:))) };
+    quit.setKeyEquivalent(&ns_string("q"));
+    quit.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
+    app_menu.addItem(&quit);
+
+    app_item.setSubmenu(Some(&app_menu));
+    main_menu.addItem(&app_item);
+    backend.app.setMainMenu(Some(&main_menu));
+    keep(main_menu);
+}
+
 pub(crate) fn install(backend: &mut AppKitBackend, root: EltId, entries: &[MenuBarEntry]) {
     if entries.is_empty() {
         return;

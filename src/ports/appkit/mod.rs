@@ -852,6 +852,9 @@ impl Backend for AppKitBackend {
     }
 
     fn show_window(&mut self) {
+        // A view that declares no `<MenuBar>` still needs the application
+        // menu, or Command-Q and the Dock's Quit do nothing.
+        chrome::menu_bar::install_default(self);
         let Some(&id) = self.window_stack.first() else {
             return;
         };

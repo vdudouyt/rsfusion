@@ -803,7 +803,9 @@ impl Services for AppKitBackend {
         chrome::menu_bar::install(self, root, entries);
     }
 
-    fn install_tool_bar(&mut self, _root: EltId, _config: &crate::toolbar::ToolBarConfig) {}
+    fn install_tool_bar(&mut self, root: EltId, config: &crate::toolbar::ToolBarConfig) {
+        chrome::tool_bar::install(self, root, config);
+    }
 
     fn install_tray_icon(&mut self, _root: EltId, _config: &crate::tray::TrayIconConfig) {}
 

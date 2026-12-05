@@ -617,8 +617,8 @@ impl Qt5Backend {
         self.font_metrics as *const QFontMetrics
     }
 
-    /// Decode PNG bytes held in memory. Returns `None` if Qt produces a null
-    /// icon, so the caller can fall back to a file or theme. The QImage and
+    /// Decode PNG bytes held in memory. Returns `None` for empty bytes or a
+    /// null decode; the caller then returns an empty QIcon. The QImage and
     /// QPixmap are temporaries; QIcon copies the pixmap data it needs.
     unsafe fn make_icon_from_png(&self, bytes: &[u8]) -> Option<QIcon> {
         if bytes.is_empty() || bytes.len() > c_int::MAX as usize {
@@ -651,33 +651,18 @@ impl Qt5Backend {
         }
     }
 
-    /// An icon from the in-memory provider, a file path, or the freedesktop
-    /// theme. A relative file path is resolved against the configured
-    /// [`crate::icon`] root; an absolute path is used as-is. The caller owns the
-    /// result and destroys it after Qt has copied it into the target widget.
+    /// An icon decoded from the embedded table, or an empty QIcon when the
+    /// name is absent or its bytes do not decode. The caller owns the result
+    /// and destroys it after Qt has copied it into the target widget.
     unsafe fn make_icon(&self, name: &str) -> QIcon {
         if let Some(bytes) = crate::icon::icon_bytes(name) {
             if let Some(icon) = self.make_icon_from_png(bytes) {
                 return icon;
             }
         }
-        if name.contains('/') || name.ends_with(".png") {
-            let resolved = crate::icon::resolve_path(name);
-            let qs = QString::from_str(&resolved.to_string_lossy());
-            let mut file_icon = MaybeUninit::<QIcon>::uninit();
-            QIcon_initFile(file_icon.as_mut_ptr(), &qs);
-            let file_icon = file_icon.assume_init();
-            if !QIcon_isNull(&file_icon) {
-                return file_icon;
-            }
-            let mut file_icon = file_icon;
-            QIcon_destroy(&mut file_icon);
-        }
-        // A bare name is a theme name, not a path. Keep the old fallback.
-        let qs = QString::from_str(name);
-        let mut themed = MaybeUninit::<QIcon>::uninit();
-        QIcon_fromTheme(themed.as_mut_ptr(), &qs);
-        themed.assume_init()
+        let mut icon = MaybeUninit::<QIcon>::uninit();
+        QIcon_initEmpty(icon.as_mut_ptr());
+        icon.assume_init()
     }
 
     unsafe fn create_widget(&mut self, id: EltId, parent: Option<EltId>, kind: WidgetKind) {

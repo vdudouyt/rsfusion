@@ -1,4 +1,3 @@
-use super::strings::*;
 use super::types::*;
 use std::ffi::c_void;
 use std::os::raw::{c_char, c_int};
@@ -55,20 +54,9 @@ extern "C" {
     #[link_name = "_ZN5QIconC1ERK7QPixmap"]
     pub fn QIcon_init(this: *mut QIcon, pixmap: *const QPixmap);
 
-    // QIcon(const QString& fileName) — loads an icon straight from a file.
-    #[link_name = "_ZN5QIconC1ERK7QString"]
-    pub fn QIcon_initFile(this: *mut QIcon, file_name: *const QString);
-
-    // QIcon::fromTheme(const QString&) -> QIcon (sret)
-    #[link_name = "_ZN5QIcon9fromThemeERK7QString"]
-    pub fn QIcon_fromTheme(ret: *mut QIcon, name: *const QString);
-
-    // QIcon::setThemeName(const QString&) — the active icon theme. Setting it
-    // clears QIconLoader's cache, so freshly resolved icons pick up the change.
-    // Used to make freedesktop icon names resolve on bare/headless sessions
-    // that have no configured icon theme (Qt would otherwise use hicolor).
-    #[link_name = "_ZN5QIcon12setThemeNameERK7QString"]
-    pub fn QIcon_setThemeName(name: *const QString);
+    // QIcon() — an explicitly empty icon.
+    #[link_name = "_ZN5QIconC1Ev"]
+    pub fn QIcon_initEmpty(this: *mut QIcon);
 
     // QIcon::isNull() const
     #[link_name = "_ZNK5QIcon6isNullEv"]

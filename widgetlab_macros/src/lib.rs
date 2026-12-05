@@ -45,13 +45,7 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
     let document = xml::parse(&contents)?;
 
     let icons = view_icon_paths(&document)?;
-    let icon_provider = icon_provider_regs(&name, &icons, &file)?;
-    let icon_provider_reg = if icons.is_empty() {
-        quote!()
-    } else {
-        let provider = format_ident!("__widgetlab_view_icons_{}", name);
-        quote!(.icon_provider(#provider))
-    };
+    let icon_table = icon_table_reg(&icons, &file)?;
 
     let fields = view_fields(&input)?;
     let ctx = Ctx::new(fields);
@@ -90,7 +84,6 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
 
     Ok(quote! {
         const _: &str = include_str!(#file);
-        #icon_provider
 
         impl #impl_generics widgetlab::runner::IntoView for #name #ty_generics #where_clause {
             type View = widgetlab::decl::Declarative<#name #ty_generics>;
@@ -101,7 +94,7 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
                     #root;
                 })
                 #(#field_regs)*
-                #icon_provider_reg
+                #icon_table
                 #on_prepare
                 #on_init
                 #(#shortcuts)*
@@ -570,8 +563,7 @@ fn is_file_icon(value: &str) -> bool {
     )
 }
 
-fn icon_provider_regs(
-    view: &Ident,
+fn icon_table_reg(
     paths: &BTreeSet<String>,
     file: &Path,
 ) -> Result<proc_macro2::TokenStream, String> {
@@ -603,17 +595,7 @@ fn icon_provider_regs(
         let path = LitStr::new(&canonical.to_string_lossy(), Span::call_site());
         entries.push(quote!((#key, include_bytes!(#path))));
     }
-    let provider = format_ident!("__widgetlab_view_icons_{}", view);
-    Ok(quote! {
-        #[allow(non_snake_case)]
-        fn #provider(name: &str) -> Option<&'static [u8]> {
-            static __WIDGETLAB_VIEW_ICONS: &[(&str, &[u8])] = &[#(#entries),*];
-            __WIDGETLAB_VIEW_ICONS
-                .iter()
-                .find(|(key, _)| *key == name)
-                .map(|(_, bytes)| *bytes)
-        }
-    })
+    Ok(quote!(.icon_table(&[#(#entries),*])))
 }
 
 fn read_view(path: &str) -> Result<(PathBuf, String), String> {

@@ -1,7 +1,7 @@
 <MainWindow title="Smoke" width="400" height="300">
     <VStack spacing="6">
         <Text>plain</Text>
-        <Button onclick="#noop" icon="go-home" default="true">press</Button>
+        <Button onclick="#noop" default="true">press</Button>
         <TextField model="name" placeholder="who?" password="true" selrange="all" onchange="#noop"/>
         <TextArea model="notes" placeholder="notes"/>
         <CheckBox model="flag">agree</CheckBox>

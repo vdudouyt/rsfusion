@@ -3,7 +3,7 @@
 #![deny(unsafe_code)]
 
 pub mod core;
-pub mod icon;
+mod icon;
 pub mod decl;
 pub mod types;
 pub mod tree;
@@ -23,10 +23,6 @@ pub mod panic_guard;
 
 pub use dialog::{dialog, run_dialog, dialog_accept, dialog_cancel, current_window_handle};
 pub use types::{WindowConfig, WindowHandle};
-pub use icon::{
-    IconBytesProvider, clear_icon_bytes_provider, resolve_path, set_icon_bytes_provider,
-    set_icon_root,
-};
 pub use ports::MsgBoxKind;
 pub use menu::{Menu, MenuItem, MenuBarEntry, show_context_menu};
 pub use shortcut::{Key, Modifiers, Shortcut};

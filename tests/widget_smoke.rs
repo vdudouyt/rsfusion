@@ -170,7 +170,6 @@ fn optional_props_are_pushed_only_when_the_template_asks() {
         PropValue::SelRange(SelRange::All)
     ));
     assert!(has(&props, WidgetKind::Button, PropKind::Default, PropValue::Bool(true)));
-    assert!(has(&props, WidgetKind::Button, PropKind::Icon, PropValue::Text("go-home".into())));
     assert!(has(&props, WidgetKind::Slider, PropKind::Min, PropValue::Int(0)));
     assert!(has(&props, WidgetKind::Slider, PropKind::Max, PropValue::Int(50)));
 

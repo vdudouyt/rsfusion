@@ -395,7 +395,7 @@ pub struct Declarative<S: 'static> {
     menu_action: Option<Box<dyn Fn(&mut S, &str)>>,
     externals: ExternalFields,
     config: Option<WindowConfig>,
-    icon_provider: Option<fn(&str) -> Option<&'static [u8]>>,
+    icon_table: Option<&'static [(&'static str, &'static [u8])]>,
     on_prepare: Option<Box<dyn Fn(&mut S)>>,
     on_init: Option<Box<dyn Fn(&mut S)>>,
 }
@@ -415,7 +415,7 @@ impl<S: 'static> Declarative<S> {
             menu_action: None,
             externals: ExternalFields::default(),
             config: None,
-            icon_provider: None,
+            icon_table: None,
             on_prepare: None,
             on_init: None,
         }
@@ -443,10 +443,13 @@ impl<S: 'static> Declarative<S> {
         self
     }
 
-    /// Install the RAM icon provider discovered in the view XML. The runner
-    /// calls this before the controller's own prepare hook.
-    pub fn icon_provider(mut self, provider: fn(&str) -> Option<&'static [u8]>) -> Self {
-        self.icon_provider = Some(provider);
+    /// Install the RAM icon table discovered in the view XML. The runner calls
+    /// this before the controller's own prepare hook.
+    pub fn icon_table(
+        mut self,
+        table: &'static [(&'static str, &'static [u8])],
+    ) -> Self {
+        self.icon_table = Some(table);
         self
     }
 
@@ -560,7 +563,7 @@ impl<S: 'static> Declarative<S> {
             menu_action,
             externals,
             config,
-            icon_provider: _,
+            icon_table: _,
             on_prepare,
             on_init,
         } = self;
@@ -802,8 +805,8 @@ impl<S: 'static> View for Declarative<S> {
     }
 
     fn prepare(&mut self) {
-        if let Some(provider) = self.icon_provider {
-            crate::icon::set_icon_bytes_provider(provider);
+        if let Some(table) = self.icon_table {
+            crate::icon::set_icon_table(table);
         }
         if let Some(on_prepare) = &self.on_prepare {
             on_prepare(&mut self.state.borrow_mut());

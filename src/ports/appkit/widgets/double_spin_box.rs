@@ -16,14 +16,15 @@ use super::super::{support, AppKitBackend};
 use crate::tree::{EltId, Event};
 use crate::types::{PropKind, PropValue};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, ProtocolObject};
+use objc2::runtime::ProtocolObject;
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSControlSize, NSControlTextEditingDelegate, NSStepper, NSTextAlignment, NSTextField,
     NSTextFieldDelegate, NSView,
 };
 use objc2_foundation::{
-    NSLocale, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+    NSLocale, NSNotification, NSNumberFormatter, NSNumberFormatterStyle, NSObject,
+    NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
 };
 
 /// The floating-point range, precision and current value of one spin box.
@@ -353,27 +354,19 @@ fn quiet(backend: &mut AppKitBackend, write: impl FnOnce()) {
     backend.suppress_echo = previous;
 }
 
-/// Give the field a real `NSNumberFormatter` with the requested number of
-/// fractional digits. The generated `objc2-foundation` bindings in this
-/// manifest do not enable the `NSNumberFormatter` feature, so the class is
-/// reached through the runtime; it is a standard Foundation class, not a
-/// private one.
+/// Give the field a decimal `NSNumberFormatter` with the requested number of
+/// fractional digits and a dot separator.
 fn install_formatter(backend: &mut AppKitBackend, id: EltId, field: &NSTextField, decimals: usize) {
-    let Some(class) = AnyClass::get(c"NSNumberFormatter") else {
-        return;
-    };
-    let formatter: Retained<AnyObject> = unsafe { msg_send![class, new] };
+    // Decimal style with a fixed dot separator, so the Rust-side formatting and
+    // parsing agree with what the field shows.
+    let formatter = NSNumberFormatter::new();
+    formatter.setNumberStyle(NSNumberFormatterStyle::DecimalStyle);
     let locale = NSLocale::localeWithLocaleIdentifier(&NSString::from_str("en_US_POSIX"));
-    unsafe {
-        // NSNumberFormatterDecimalStyle, with a fixed dot decimal separator so
-        // the Rust-side formatting and parsing agree with the field.
-        let _: () = msg_send![&*formatter, setNumberStyle: 1usize];
-        let _: () = msg_send![&*formatter, setLocale: &*locale];
-        let _: () = msg_send![&*formatter, setUsesGroupingSeparator: false];
-        let _: () = msg_send![&*formatter, setMinimumFractionDigits: decimals];
-        let _: () = msg_send![&*formatter, setMaximumFractionDigits: decimals];
-        let _: () = msg_send![&*formatter, setAllowsFloats: true];
-        let _: () = msg_send![field, setFormatter: &*formatter];
-    }
+    formatter.setLocale(Some(&locale));
+    formatter.setUsesGroupingSeparator(false);
+    formatter.setMinimumFractionDigits(decimals);
+    formatter.setMaximumFractionDigits(decimals);
+    formatter.setAllowsFloats(true);
+    field.setFormatter(Some(&formatter));
     backend.retain_target(id, formatter);
 }

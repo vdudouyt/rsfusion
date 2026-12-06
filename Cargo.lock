@@ -339,6 +339,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsfusion"
+version = "0.1.0"
+dependencies = [
+ "block2",
+ "indextree",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "png",
+ "rsfusion_macros",
+ "windows",
+ "windows-sys",
+]
+
+[[package]]
+name = "rsfusion_macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quick-xml",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "serde"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -441,31 +466,6 @@ name = "unicode-ident"
 version = "1.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75"
-
-[[package]]
-name = "rsfusion"
-version = "0.1.0"
-dependencies = [
- "block2",
- "indextree",
- "objc2",
- "objc2-app-kit",
- "objc2-foundation",
- "png",
- "rsfusion_macros",
- "windows",
- "windows-sys",
-]
-
-[[package]]
-name = "rsfusion_macros"
-version = "0.1.0"
-dependencies = [
- "proc-macro2",
- "quick-xml",
- "quote",
- "syn 2.0.119",
-]
 
 [[package]]
 name = "windows"

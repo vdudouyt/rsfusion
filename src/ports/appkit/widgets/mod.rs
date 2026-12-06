@@ -148,8 +148,15 @@ pub(super) fn adopt_splitter_child(backend: &mut AppKitBackend, splitter: EltId,
     splitter::adopt(backend, splitter, child);
 }
 
-pub(super) fn forget_splitter_widget(id: EltId) {
-    splitter::forget(id);
+pub(super) fn forget_splitter_widget(backend: &AppKitBackend, id: EltId) {
+    splitter::forget(backend, id);
+}
+
+/// A pane's `Visible` changed: take it out of (or put it back into) the split
+/// and let the remaining panes fill the space. The shared handler still
+/// hides/shows the native view.
+pub(super) fn set_splitter_pane_visible(backend: &AppKitBackend, id: EltId, visible: bool) -> bool {
+    splitter::set_pane_visible(backend, id, visible)
 }
 
 /// Re-flip split view frames when the content height changed without the

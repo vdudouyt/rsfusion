@@ -298,7 +298,7 @@ impl AppKitBackend {
     }
 
     fn destroy_widget(&mut self, id: EltId) {
-        widgets::forget_splitter_widget(id);
+        widgets::forget_splitter_widget(self, id);
         let was_window = self.kinds.get(&id) == Some(&WidgetKind::Window);
         if was_window {
             if let Some(entry) = self.windows.remove(&id) {
@@ -339,6 +339,14 @@ impl AppKitBackend {
             if widgets::layout_splitter_pane(self, id, *rect) {
                 return;
             }
+        }
+
+        // A pane hidden through `Visible` gives its space back to the rest of
+        // the split and gets it back when it is shown. The shared handler below
+        // still does the actual hiding: the splitter hook only changes which
+        // panes take part in the division.
+        if let (PropKind::Visible, PropValue::Bool(visible)) = (&prop, &value) {
+            widgets::set_splitter_pane_visible(self, id, *visible);
         }
 
         // Each widget module consumes the props whose meaning is specific to

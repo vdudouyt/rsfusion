@@ -1,6 +1,9 @@
 // `unsafe` is allowed only in `ports/`, the native backend boundary; the same
 // rule is enforced package-wide (tests, examples, build script) from Cargo.toml.
 #![deny(unsafe_code)]
+// The README is ordinary GitHub-flavoured Markdown; rustdoc renders it as the
+// crate root page, so `cargo doc` and docs.rs show the same introduction.
+#![doc = include_str!("../README.md")]
 
 pub mod canvas;
 pub mod clipboard;

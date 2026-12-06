@@ -1,3 +1,8 @@
+//! Procedural macros for the rsfusion UI framework.
+//!
+//! The generated code targets `rsfusion`'s safe declarative API; see the
+//! `View` and `Widget` derive macros for the supported attributes.
+
 mod gen;
 mod xml;
 

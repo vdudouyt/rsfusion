@@ -1,9 +1,7 @@
 <MainWindow>
-    <VStack>
-        <HStack>
-            <TextField model="name" placeholder="Enter name"/>
-            <Button onclick="#greet">Greet</Button>
-            <Button onclick="#clear">Clear</Button>
-        </HStack>
-    </VStack>
+   <HStack>
+       <TextField model="name" placeholder="Enter name"/>
+       <Button onclick="#greet">Greet</Button>
+       <Button onclick="#clear">Clear</Button>
+   </HStack>
 </MainWindow>

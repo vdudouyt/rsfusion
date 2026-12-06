@@ -9,17 +9,9 @@ struct GreeterView {
 
 impl GreeterView {
     fn greet(&mut self) {
-        let name = self.name.get().clone();
-        if name.is_empty() {
-            msgbox_info!("Hello, stranger!");
-        } else {
-            msgbox_info!("Hello, {}!", name);
-        }
+        msgbox_info!("Hello, {}!", self.name.get());
     }
 
-    /// The other half of `model=`: writing the field from program code puts the new
-    /// value in the text box. `greet` only *reads* `name`, so this is what makes the
-    /// binding visibly two-way.
     fn clear(&mut self) {
         self.name.set(String::new());
     }

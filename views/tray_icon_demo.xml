@@ -1,5 +1,5 @@
 <MainWindow title="Tray icon demo">
-    <TrayIcon tooltip="WidgetLab tray demo">
+    <TrayIcon tooltip="Rsfusion tray demo">
         <MenuItem label="Say hello" action="hello"/>
         <Separator/>
         <MenuItem label="Quit" action="quit"/>

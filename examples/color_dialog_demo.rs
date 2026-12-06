@@ -1,7 +1,7 @@
 //! The native colour chooser.
 
-use widgetlab::core::{Scalar, View};
-use widgetlab::types::Color;
+use rsfusion::core::{Scalar, View};
+use rsfusion::types::Color;
 
 #[derive(Default, View)]
 #[view(path = "color_dialog_demo.xml")]
@@ -12,7 +12,7 @@ struct App {
 
 impl App {
     fn pick(&mut self) {
-        match widgetlab::colordialog::pick(*self.color.get()) {
+        match rsfusion::colordialog::pick(*self.color.get()) {
             Some(color) => {
                 self.color.set(color);
                 self.status.set(format!("Picked {color:?}"));
@@ -25,5 +25,5 @@ impl App {
 fn main() {
     let mut app = App::default();
     app.status.set("No color picked yet".into());
-    widgetlab::runner::run_default(app);
+    rsfusion::runner::run_default(app);
 }

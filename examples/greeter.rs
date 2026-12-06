@@ -1,5 +1,5 @@
-use widgetlab::core::{Scalar, View};
-use widgetlab::msgbox_info;
+use rsfusion::core::{Scalar, View};
+use rsfusion::msgbox_info;
 
 #[derive(Default, View)]
 #[view(path = "greeter.xml")]
@@ -27,5 +27,5 @@ impl GreeterView {
 
 fn main() {
     let view = GreeterView::default();
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

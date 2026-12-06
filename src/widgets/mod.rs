@@ -3,7 +3,7 @@
 //! Each element the XML templates can name is a struct here, and its fields *are*
 //! its accepted attributes — there is no second table to keep in sync. A tag with
 //! no struct fails to resolve (`cannot find type `Buton` in module
-//! `widgetlab::widgets``), and an attribute with no field fails the const assertion
+//! `rsfusion::widgets``), and an attribute with no field fails the const assertion
 //! the view macro emits against [`Widget::PROP_NAMES`].
 //!
 //! Field roles:

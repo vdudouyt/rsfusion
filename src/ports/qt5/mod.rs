@@ -1,4 +1,4 @@
-//! Qt5 native backend for widgetlab.
+//! Qt5 native backend for rsfusion.
 //!
 //! Adapts the command-driven `InboundUpdate` stream to native Qt5 widgets via
 //! the raw `qmini` FFI. Each `Create` allocates a native QWidget of the right
@@ -210,7 +210,7 @@ impl Qt5Backend {
             suppress_echo: false,
             argc: Box::new(1),
             argv: Box::new([std::ptr::null_mut(); 2]),
-            argv_str: b"widgetlab\0".to_vec().into_boxed_slice(),
+            argv_str: b"rsfusion\0".to_vec().into_boxed_slice(),
             font_metrics: std::ptr::null_mut(),
             window_size: None,
             texts: HashMap::new(),

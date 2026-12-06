@@ -21,7 +21,7 @@ pub fn guard<R>(f: impl FnOnce() -> R) -> Option<R> {
     match catch_handler(f) {
         Ok(value) => Some(value),
         Err(msg) => {
-            eprintln!("[widgetlab] panic caught in native callback: {msg}");
+            eprintln!("[rsfusion] panic caught in native callback: {msg}");
             None
         }
     }

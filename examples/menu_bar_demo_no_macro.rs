@@ -1,8 +1,8 @@
-//! The menu bar demo written directly against `widgetlab::decl`.
+//! The menu bar demo written directly against `rsfusion::decl`.
 
-use widgetlab::core::Scalar;
-use widgetlab::decl::{Declarative, Ui};
-use widgetlab::menu::{MenuBarEntry, MenuItem};
+use rsfusion::core::Scalar;
+use rsfusion::decl::{Declarative, Ui};
+use rsfusion::menu::{MenuBarEntry, MenuItem};
 
 const STATUS: usize = 0;
 
@@ -14,7 +14,7 @@ struct App {
 impl App {
     fn handle_menu_action(&mut self, action: &str) {
         match action {
-            "quit" => widgetlab::runner::request_quit(),
+            "quit" => rsfusion::runner::request_quit(),
             "hello" => self.status.set("Hello from the menu bar!".into()),
             "about" => self.status.set("Menu bar demo".into()),
             other => self.status.set(format!("Unknown action: {other}")),
@@ -54,5 +54,5 @@ fn main() {
         .field(STATUS, |app| &app.status, |app| &mut app.status)
         .menu_bar(menu_bar)
         .on_menu_action(App::handle_menu_action);
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

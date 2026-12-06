@@ -1,7 +1,7 @@
 //! XUL-style tabs built directly from the declarative API.
 
-use widgetlab::core::Scalar;
-use widgetlab::decl::{Declarative, Ui};
+use rsfusion::core::Scalar;
+use rsfusion::decl::{Declarative, Ui};
 
 const ACTIVE: usize = 0;
 
@@ -37,5 +37,5 @@ fn main() {
     };
     let view =
         Declarative::new(state, build).field(ACTIVE, |app| &app.active, |app| &mut app.active);
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

@@ -7,13 +7,13 @@
 //!
 //! The rules the *compiler* enforces (a rope on a numeric attribute, a `{{ … }}`
 //! on an attribute that carries no message or on a structural element) cannot be
-//! tested here; see the note in `widgetlab_macros/src/lib.rs`.
+//! tested here; see the note in `rsfusion_macros/src/lib.rs`.
 
-use widgetlab::core::{Collection, Scalar, View};
-use widgetlab::decl::Declarative;
-use widgetlab::runner::IntoView;
-use widgetlab::tree::{EltId, InboundUpdate, WidgetKind, WidgetTree};
-use widgetlab::types::{Color, PropKind, PropValue, SelRange};
+use rsfusion::core::{Collection, Scalar, View};
+use rsfusion::decl::Declarative;
+use rsfusion::runner::IntoView;
+use rsfusion::tree::{EltId, InboundUpdate, WidgetKind, WidgetTree};
+use rsfusion::types::{Color, PropKind, PropValue, SelRange};
 
 #[derive(Default, View)]
 #[view(path = "reactive_attrs.xml")]
@@ -61,7 +61,7 @@ impl Editor {
 type Sent = Vec<(WidgetKind, PropKind, PropValue)>;
 
 fn pass(view: &mut Declarative<Editor>, tree: &mut WidgetTree) -> Sent {
-    widgetlab::runner::run_update_pass_public(view, tree);
+    rsfusion::runner::run_update_pass_public(view, tree);
     let updates = tree.pull_updates();
     updates
         .into_iter()

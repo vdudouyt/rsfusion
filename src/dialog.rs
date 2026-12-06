@@ -137,7 +137,7 @@ pub fn dialog<V: View + 'static>(mut view: V) -> Option<V> {
 /// call this from the Rust code that needs it:
 ///
 /// ```ignore
-/// if let Some(dialog) = widgetlab::run_dialog(NameDialog::default()) {
+/// if let Some(dialog) = rsfusion::run_dialog(NameDialog::default()) {
 ///     self.name.set(dialog.name.get().clone());
 /// }
 /// ```

@@ -1,4 +1,4 @@
-use widgetlab::core::{Scalar, View};
+use rsfusion::core::{Scalar, View};
 
 #[derive(View)]
 #[view(path = "conditional.xml")]
@@ -21,5 +21,5 @@ fn main() {
         show: Scalar::new(true),
         visible_label: Scalar::new("yes".into()),
     };
-    widgetlab::runner::run_default(app);
+    rsfusion::runner::run_default(app);
 }

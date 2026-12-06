@@ -1,6 +1,6 @@
 //! `<RadioButton>` — a native `NSButton` with the radio type.
 //!
-//! Grouping in WidgetLab comes from the model, not from the widget tree: every
+//! Grouping in Rsfusion comes from the model, not from the widget tree: every
 //! `<RadioButton model="size" value="…">` is an alternative of one field, and
 //! clicking one writes that alternative into the model; the update pass then
 //! re-derives every button's `Checked` from its own `model=`/`value=`. This is
@@ -16,7 +16,7 @@
 //! that other group's model is not dirty, so no update would re-assert it.
 //!
 //! Therefore each radio gets an action selector of its own, derived from its
-//! [`EltId`] (`widgetlabRadio<tree>_<node>:`). A single Rust IMP is registered
+//! [`EltId`] (`rsfusionRadio<tree>_<node>:`). A single Rust IMP is registered
 //! for each selector on the one `RadioButtonTarget` class; AppKit only compares
 //! selectors, so two radios never look like a native group. `Event::Clicked`
 //! is reported exactly like Qt's `connect_radio_clicked`.
@@ -102,7 +102,7 @@ unsafe extern "C-unwind" fn radio_clicked(
 /// widget with the same id simply re-adds the same method, which the runtime
 /// ignores.
 fn action_selector(id: EltId) -> Sel {
-    let name = CString::new(format!("widgetlabRadio{}_{}:", id.tree(), id.raw()))
+    let name = CString::new(format!("rsfusionRadio{}_{}:", id.tree(), id.raw()))
         .expect("generated selector name has no NUL");
     let selector = Sel::register(&name);
     let class = RadioButtonTarget::class() as *const AnyClass as *mut AnyClass;

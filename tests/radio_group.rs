@@ -13,11 +13,11 @@
 //! fail against the old tree — they cannot be written against it, since neither the
 //! node's `model_value` nor the click seam they need existed to compile against.
 
-use widgetlab::core::{Scalar, View};
-use widgetlab::decl::Declarative;
-use widgetlab::runner::IntoView;
-use widgetlab::tree::{EltId, InboundUpdate, WidgetTree};
-use widgetlab::types::{PropKind, PropValue};
+use rsfusion::core::{Scalar, View};
+use rsfusion::decl::Declarative;
+use rsfusion::runner::IntoView;
+use rsfusion::tree::{EltId, InboundUpdate, WidgetTree};
+use rsfusion::types::{PropKind, PropValue};
 
 #[derive(Default, View)]
 #[view(path = "radio_group.xml")]
@@ -29,7 +29,7 @@ struct Form {
 type Sent = Vec<(EltId, PropKind, PropValue)>;
 
 fn pass(view: &mut Declarative<Form>, tree: &mut WidgetTree) -> Sent {
-    widgetlab::runner::run_update_pass_public(view, tree);
+    rsfusion::runner::run_update_pass_public(view, tree);
     tree.pull_updates()
         .into_iter()
         .filter_map(|u| match u {
@@ -97,7 +97,7 @@ fn a_click_writes_the_value_string_into_the_model() {
     let (mut view, mut tree) = settled();
     let large = radio(&tree, "large");
 
-    widgetlab::runner::click_public(&mut view, &mut tree, large);
+    rsfusion::runner::click_public(&mut view, &mut tree, large);
 
     // The value, not `"true"` — `FromPropValue for String` accepts a bool, so sending
     // the checked flag instead would replace the selection with the text "true".
@@ -109,7 +109,7 @@ fn selecting_one_button_deselects_the_rest_of_its_group() {
     let (mut view, mut tree) = settled();
     let (small, medium, large) = (radio(&tree, "small"), radio(&tree, "medium"), radio(&tree, "large"));
 
-    widgetlab::runner::click_public(&mut view, &mut tree, large);
+    rsfusion::runner::click_public(&mut view, &mut tree, large);
     let props = pass(&mut view, &mut tree);
 
     assert_eq!(is_checked(&tree, large), Some(true));
@@ -130,7 +130,7 @@ fn re_clicking_the_selected_button_re_asserts_it() {
     // `medium` is already the selection. Qt, with autoExclusive off, treats a radio as
     // a checkbox and has just toggled this one *off* — so the framework has to put it
     // back rather than read the unchanged model as "nothing to do".
-    widgetlab::runner::click_public(&mut view, &mut tree, medium);
+    rsfusion::runner::click_public(&mut view, &mut tree, medium);
     let props = pass(&mut view, &mut tree);
 
     assert_eq!(view.state().size.get(), "medium");
@@ -144,7 +144,7 @@ fn one_group_does_not_disturb_the_other() {
     let (red, green) = (radio(&tree, "red"), radio(&tree, "green"));
 
     let large = radio(&tree, "large");
-    widgetlab::runner::click_public(&mut view, &mut tree, large);
+    rsfusion::runner::click_public(&mut view, &mut tree, large);
     let props = pass(&mut view, &mut tree);
 
     assert_eq!(view.state().colour.get(), "red");

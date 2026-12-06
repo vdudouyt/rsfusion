@@ -1,4 +1,4 @@
-use widgetlab::core::*;
+use rsfusion::core::*;
 
 #[test]
 fn scalar_new_is_dirty() {

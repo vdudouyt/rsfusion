@@ -11,8 +11,8 @@
 //! </MainWindow>
 //! ```
 
-use widgetlab::core::Scalar;
-use widgetlab::decl::{Declarative, Ui};
+use rsfusion::core::Scalar;
+use rsfusion::decl::{Declarative, Ui};
 
 /// The index the view macro will assign to `Counter::count`. `{{ count }}` and
 /// the dirty-field bookkeeping both name the field by this number.
@@ -48,5 +48,5 @@ fn main() {
         |counter| &mut counter.count,
     );
 
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

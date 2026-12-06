@@ -8,7 +8,7 @@
 //! single target/action. `NSTabView` with `TopTabsBezelBorder` was the other
 //! candidate, but it is a container: it brings its own page area and bezel
 //! around the whole frame the layout gives the bar, and its `NSTabViewItem`s
-//! want a content view each that WidgetLab would have to leave empty. The
+//! want a content view each that Rsfusion would have to leave empty. The
 //! segmented control is just the strip.
 //!
 //! `NSSegmentDistributionFit` keeps the segments at their natural width and

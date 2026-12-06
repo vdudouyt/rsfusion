@@ -1,4 +1,4 @@
-use widgetlab::core::{Scalar, View};
+use rsfusion::core::{Scalar, View};
 
 #[derive(Default, View)]
 #[view(path = "counter.xml")]
@@ -15,5 +15,5 @@ impl Counter {
 
 fn main() {
     let view = Counter::default();
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

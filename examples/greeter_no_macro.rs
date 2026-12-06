@@ -3,9 +3,9 @@
 //! `Greet` reads the field; `Clear` writes it. The write reaches the text field
 //! through the normal model sync pass, not through any widget-specific code.
 
-use widgetlab::core::Scalar;
-use widgetlab::decl::{Declarative, Ui};
-use widgetlab::msgbox_info;
+use rsfusion::core::Scalar;
+use rsfusion::decl::{Declarative, Ui};
+use rsfusion::msgbox_info;
 
 const NAME: usize = 0;
 
@@ -48,5 +48,5 @@ fn main() {
         |view| &mut view.name,
     );
 
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

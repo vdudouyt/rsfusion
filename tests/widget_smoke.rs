@@ -4,10 +4,10 @@
 //! `WidgetKind` or the wrong `message` shows up here rather than at run time.
 
 use std::collections::HashSet;
-use widgetlab::core::{Collection, Scalar, View};
-use widgetlab::runner::IntoView;
-use widgetlab::tree::{InboundUpdate, WidgetKind};
-use widgetlab::types::{PropKind, PropValue, SelRange};
+use rsfusion::core::{Collection, Scalar, View};
+use rsfusion::runner::IntoView;
+use rsfusion::tree::{InboundUpdate, WidgetKind};
+use rsfusion::types::{PropKind, PropValue, SelRange};
 
 #[derive(Default, View)]
 #[view(path = "widget_smoke.xml")]

@@ -13,7 +13,7 @@
 set -euo pipefail
 
 name="${1:?usage: macos-run-interactive.sh <example> [outdir]}"
-out="${2:-/tmp/widgetlab-apps}"
+out="${2:-/tmp/rsfusion-apps}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
@@ -30,7 +30,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>$name</string>
-<key>CFBundleIdentifier</key><string>dev.widgetlab.run.$name.$$</string>
+<key>CFBundleIdentifier</key><string>dev.rsfusion.run.$name.$$</string>
 <key>CFBundleName</key><string>$name</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>

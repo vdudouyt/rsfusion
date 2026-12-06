@@ -1,4 +1,4 @@
-use widgetlab::core::{Children, Scalar, View, Widget};
+use rsfusion::core::{Children, Scalar, View, Widget};
 
 /// A compound widget: its `#[prop]` fields are the attributes `<crate::Labeled …>`
 /// accepts, and `#[children]` is where the caller's children land.
@@ -22,5 +22,5 @@ struct App {}
 
 fn main() {
     let view = App {};
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

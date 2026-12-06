@@ -1,7 +1,7 @@
-//! The table demo written directly against `widgetlab::decl`.
+//! The table demo written directly against `rsfusion::decl`.
 
-use widgetlab::core::{Collection, Scalar};
-use widgetlab::decl::{Declarative, Ui};
+use rsfusion::core::{Collection, Scalar};
+use rsfusion::decl::{Declarative, Ui};
 
 const ROWS: usize = 0;
 const PICKED: usize = 1;
@@ -82,5 +82,5 @@ fn main() {
         .field(STATUS, |app| &app.status, |app| &mut app.status)
         .field(SELECTED, |app| &app.selected, |app| &mut app.selected);
 
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

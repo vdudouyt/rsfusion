@@ -443,7 +443,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75"
 
 [[package]]
-name = "widgetlab"
+name = "rsfusion"
 version = "0.1.0"
 dependencies = [
  "block2",
@@ -452,13 +452,13 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "png",
- "widgetlab_macros",
+ "rsfusion_macros",
  "windows",
  "windows-sys",
 ]
 
 [[package]]
-name = "widgetlab_macros"
+name = "rsfusion_macros"
 version = "0.1.0"
 dependencies = [
  "proc-macro2",

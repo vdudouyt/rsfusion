@@ -1,6 +1,6 @@
 //! Slider, progress bar and scroll bar together on the AppKit backend.
 
-use widgetlab::core::{Scalar, View};
+use rsfusion::core::{Scalar, View};
 
 #[derive(Default, View)]
 #[view(path = "appkit_numeric.xml")]
@@ -15,5 +15,5 @@ fn main() {
     view.slider_value.set(0);
     view.progress.set(40);
     view.scroll_value.set(40);
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

@@ -1,4 +1,4 @@
-use widgetlab::core::{Scalar, View};
+use rsfusion::core::{Scalar, View};
 
 #[derive(Default, View)]
 #[view(path = "tabs_demo.xml")]
@@ -9,5 +9,5 @@ struct App {
 }
 
 fn main() {
-    widgetlab::runner::run_default(App::default());
+    rsfusion::runner::run_default(App::default());
 }

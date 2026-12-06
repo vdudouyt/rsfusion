@@ -9,11 +9,11 @@
 
 use std::collections::HashMap;
 
-use widgetlab::layout::{column_widths, compute_layout, natural_size};
-use widgetlab::ports::dummy::DummyBackend;
-use widgetlab::ports::Services;
-use widgetlab::tree::{EltId, WidgetKind, WidgetTree};
-use widgetlab::types::{Placement, Policy, PropKind, PropValue, Rect};
+use rsfusion::layout::{column_widths, compute_layout, natural_size};
+use rsfusion::ports::dummy::DummyBackend;
+use rsfusion::ports::Services;
+use rsfusion::tree::{EltId, WidgetKind, WidgetTree};
+use rsfusion::types::{Placement, Policy, PropKind, PropValue, Rect};
 
 /// The default `spacing_of` when no `<Grid spacing="…">` says otherwise.
 const SPACING: i32 = 4;

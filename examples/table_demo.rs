@@ -1,6 +1,6 @@
 //! A table bound to a collection, with selection and header sorting.
 
-use widgetlab::core::{Collection, Scalar, View};
+use rsfusion::core::{Collection, Scalar, View};
 
 #[derive(Default, View)]
 #[view(path = "table_demo.xml")]
@@ -49,5 +49,5 @@ fn main() {
     ]);
     app.status.set("Click a row or a column header".into());
     app.selected.set("No row selected".into());
-    widgetlab::runner::run_default(app);
+    rsfusion::runner::run_default(app);
 }

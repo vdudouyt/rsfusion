@@ -1,6 +1,6 @@
 //! Native widgets placed into table cells: a progress bar and a button per row.
 
-use widgetlab::core::{Collection, Scalar, View};
+use rsfusion::core::{Collection, Scalar, View};
 
 #[derive(Default, View)]
 #[view(path = "table_cells_demo.xml")]
@@ -42,5 +42,5 @@ fn main() {
     app.load0.set(20);
     app.load1.set(60);
     app.load2.set(85);
-    widgetlab::runner::run_default(app);
+    rsfusion::runner::run_default(app);
 }

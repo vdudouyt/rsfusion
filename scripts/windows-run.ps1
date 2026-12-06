@@ -19,7 +19,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$Name,
 
-    [string]$Out = (Join-Path $env:TEMP 'widgetlab-shots'),
+    [string]$Out = (Join-Path $env:TEMP 'rsfusion-shots'),
 
     [switch]$Interactive
 )
@@ -41,7 +41,7 @@ try {
         New-Item -ItemType Directory -Force -Path $Out | Out-Null
         $png = Join-Path $Out "$Name.png"
         Remove-Item $png -Force -ErrorAction SilentlyContinue
-        & $exe --widgetlab-snapshot $png
+        & $exe --rsfusion-snapshot $png
         if (-not (Test-Path $png)) { throw "$Name produced no snapshot" }
         Write-Output $png
     }

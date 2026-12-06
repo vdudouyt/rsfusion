@@ -3,9 +3,9 @@
 //!
 //! This is the relation-level spelling of `views/self_drawn_demo.xml`.
 
-use widgetlab::canvas::{Canvas, SelfDrawn};
-use widgetlab::decl::{Declarative, Ui};
-use widgetlab::types::Color;
+use rsfusion::canvas::{Canvas, SelfDrawn};
+use rsfusion::decl::{Declarative, Ui};
+use rsfusion::types::Color;
 
 /// `size()` supplies the natural size. `width=`/`height=` on the element would
 /// override it, just as they do in a template.
@@ -54,5 +54,5 @@ fn build(ui: &mut Ui<App>) {
 fn main() {
     let view = Declarative::new(App::default(), build);
 
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

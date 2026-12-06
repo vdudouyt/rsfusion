@@ -2,7 +2,7 @@
 //!
 //! Qt's `QGroupBox` is a rectangular frame with the title cut into its top
 //! edge; `NSBox` with `NSBoxPrimary` and an `AtTop` title position is the
-//! AppKit control that matches. The box is decoration only: WidgetLab keeps a
+//! AppKit control that matches. The box is decoration only: Rsfusion keeps a
 //! flat native hierarchy, so the group's children are siblings laid out on
 //! top of it rather than views inside it. `NSBox`'s own content view and
 //! margins are therefore never used.

@@ -228,7 +228,7 @@ pub(super) fn show(backend: &mut Win32Backend) {
 pub(super) fn snapshot_argument() -> Option<std::path::PathBuf> {
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
-        if arg == "--widgetlab-snapshot" {
+        if arg == "--rsfusion-snapshot" {
             return args.next().map(std::path::PathBuf::from);
         }
     }

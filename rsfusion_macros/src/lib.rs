@@ -88,12 +88,12 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
     Ok(quote! {
         const _: &str = include_str!(#file);
 
-        impl #impl_generics widgetlab::runner::IntoView for #name #ty_generics #where_clause {
-            type View = widgetlab::decl::Declarative<#name #ty_generics>;
+        impl #impl_generics rsfusion::runner::IntoView for #name #ty_generics #where_clause {
+            type View = rsfusion::decl::Declarative<#name #ty_generics>;
             type State = #name #ty_generics;
 
             fn into_view(self) -> Self::View {
-                widgetlab::decl::Declarative::new(self, |ui| {
+                rsfusion::decl::Declarative::new(self, |ui| {
                     #root;
                 })
                 #(#field_regs)*
@@ -147,11 +147,11 @@ fn expand_widget(input: DeriveInput) -> Result<proc_macro2::TokenStream, String>
 
     if draw {
         let decl = quote! {
-            impl #impl_generics widgetlab::decl::DeclWidget for #name #ty_generics #where_clause {
+            impl #impl_generics rsfusion::decl::DeclWidget for #name #ty_generics #where_clause {
                 fn mount<'u, 'a, S: 'static>(
                     self,
-                    ui: &'u mut widgetlab::decl::Ui<'a, S>,
-                ) -> widgetlab::decl::Element<'u, 'a, S> {
+                    ui: &'u mut rsfusion::decl::Ui<'a, S>,
+                ) -> rsfusion::decl::Element<'u, 'a, S> {
                     ui.self_drawn(self)
                 }
             }
@@ -202,18 +202,18 @@ fn expand_widget(input: DeriveInput) -> Result<proc_macro2::TokenStream, String>
 
         #from_attrs
 
-        impl #impl_generics widgetlab::decl::Component for #name #ty_generics #where_clause {
-            fn build(&self, ui: &mut widgetlab::decl::Ui<'_, Self>) {
+        impl #impl_generics rsfusion::decl::Component for #name #ty_generics #where_clause {
+            fn build(&self, ui: &mut rsfusion::decl::Ui<'_, Self>) {
                 #(#external)*
                 #root;
             }
         }
 
-        impl #impl_generics widgetlab::decl::DeclWidget for #name #ty_generics #where_clause {
+        impl #impl_generics rsfusion::decl::DeclWidget for #name #ty_generics #where_clause {
             fn mount<'u, 'a, S: 'static>(
                 self,
-                ui: &'u mut widgetlab::decl::Ui<'a, S>,
-            ) -> widgetlab::decl::Element<'u, 'a, S> {
+                ui: &'u mut rsfusion::decl::Ui<'a, S>,
+            ) -> rsfusion::decl::Element<'u, 'a, S> {
                 ui.component(self)
             }
         }
@@ -306,10 +306,10 @@ fn widget_from_attrs(
         .map(|field| {
             let ident = &field.ident;
             let key = LitStr::new(&ident.to_string(), Span::call_site());
-            quote!(#key => value.#ident = widgetlab::core::FromAttr::from_attr(raw),)
+            quote!(#key => value.#ident = rsfusion::core::FromAttr::from_attr(raw),)
         });
     quote! {
-        impl #impl_generics widgetlab::decl::FromAttrs for #name #ty_generics #where_clause {
+        impl #impl_generics rsfusion::decl::FromAttrs for #name #ty_generics #where_clause {
             fn from_attrs(attrs: &[(&str, &str)]) -> Self {
                 let mut value = <Self as Default>::default();
                 for (name, raw) in attrs {
@@ -379,7 +379,7 @@ fn menu_bar_regs(document: &xml::Element) -> Result<proc_macro2::TokenStream, St
         let label = LitStr::new(label, Span::call_site());
         let items = menu_items_regs(&menu.children)?;
         menus.push(quote!(
-            widgetlab::menu::MenuBarEntry::new(#label, vec![#(#items),*])
+            rsfusion::menu::MenuBarEntry::new(#label, vec![#(#items),*])
         ));
     }
 
@@ -409,7 +409,7 @@ fn menu_items_regs(
     let mut items = Vec::new();
     for item in children {
         match item.name.as_str() {
-            "Separator" => items.push(quote!(widgetlab::menu::MenuItem::separator())),
+            "Separator" => items.push(quote!(rsfusion::menu::MenuItem::separator())),
             "MenuItem" => {
                 let text = item
                     .attr("label")
@@ -417,7 +417,7 @@ fn menu_items_regs(
                 let text = LitStr::new(text, Span::call_site());
                 let action = item.attr("action").unwrap_or("");
                 let action = LitStr::new(action, Span::call_site());
-                let mut expr = quote!(widgetlab::menu::MenuItem::new(#text, #action));
+                let mut expr = quote!(rsfusion::menu::MenuItem::new(#text, #action));
                 if let Some(icon) = item.attr("icon") {
                     let icon = LitStr::new(icon, Span::call_site());
                     expr = quote!(#expr.icon(#icon));
@@ -444,7 +444,7 @@ fn menu_items_regs(
                 let text = LitStr::new(text, Span::call_site());
                 let nested = menu_items_regs(&item.children)?;
                 let mut expr = quote!(
-                    widgetlab::menu::MenuItem::submenu(#text, vec![#(#nested),*])
+                    rsfusion::menu::MenuItem::submenu(#text, vec![#(#nested),*])
                 );
                 if let Some(icon) = item.attr("icon") {
                     let icon = LitStr::new(icon, Span::call_site());
@@ -488,7 +488,7 @@ fn tool_bar_regs(document: &xml::Element) -> Result<proc_macro2::TokenStream, St
     let label = LitStr::new(label, Span::call_site());
     let items = menu_items_regs(&bar.children)?;
 
-    let mut config = quote!(widgetlab::toolbar::ToolBarConfig::new(#label, vec![#(#items),*]));
+    let mut config = quote!(rsfusion::toolbar::ToolBarConfig::new(#label, vec![#(#items),*]));
     if let Some(icon) = bar.attr("icon") {
         let icon = LitStr::new(icon, Span::call_site());
         config = quote!({ let mut c = #config; c.icon = Some(#icon.to_string()); c });
@@ -519,7 +519,7 @@ fn tray_icon_regs(document: &xml::Element) -> Result<proc_macro2::TokenStream, S
     let tooltip = LitStr::new(tooltip, Span::call_site());
     let items = menu_items_regs(&tray.children)?;
     let mut config = quote!(
-        widgetlab::tray::TrayIconConfig::new(#icon, #tooltip, vec![#(#items),*])
+        rsfusion::tray::TrayIconConfig::new(#icon, #tooltip, vec![#(#items),*])
     );
     if !tray.attr("visible").map(bool_from_xml).unwrap_or(true) {
         config = quote!({ let mut c = #config; c.visible = false; c });
@@ -528,7 +528,7 @@ fn tray_icon_regs(document: &xml::Element) -> Result<proc_macro2::TokenStream, S
 }
 
 /// `<mpsc name="engine_rx" onmessage="#on_engine"/>` registers the controller
-/// field as the receiver of a widgetlab channel.
+/// field as the receiver of a rsfusion channel.
 fn mpsc_regs(document: &xml::Element) -> Result<Vec<proc_macro2::TokenStream>, String> {
     let mut regs = Vec::new();
     for mpsc in document

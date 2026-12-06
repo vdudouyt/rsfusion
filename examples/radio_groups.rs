@@ -10,7 +10,7 @@
 //! The labels are plain `{{ … }}` bindings, so they show the model rather than the
 //! widget: what they display is proof of what was written, not a second copy of it.
 
-use widgetlab::core::{Scalar, View};
+use rsfusion::core::{Scalar, View};
 
 #[derive(Default, View)]
 #[view(path = "radio_groups.xml")]
@@ -29,5 +29,5 @@ fn main() {
     view.colour.set("red".into());
     view.city.set("Paris".into());
 
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

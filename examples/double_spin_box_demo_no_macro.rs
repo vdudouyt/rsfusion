@@ -1,7 +1,7 @@
-//! The double spin box demo written directly against `widgetlab::decl`.
+//! The double spin box demo written directly against `rsfusion::decl`.
 
-use widgetlab::core::Scalar;
-use widgetlab::decl::{Declarative, Ui};
+use rsfusion::core::Scalar;
+use rsfusion::decl::{Declarative, Ui};
 
 const RATIO: usize = 0;
 const STATUS: usize = 1;
@@ -47,5 +47,5 @@ fn main() {
     let view = Declarative::new(state, build)
         .field(RATIO, |app| &app.ratio, |app| &mut app.ratio)
         .field(STATUS, |app| &app.status, |app| &mut app.status);
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

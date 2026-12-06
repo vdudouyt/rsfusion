@@ -2,10 +2,10 @@
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity
       type="win32"
-      name="WidgetLab.Application"
+      name="Rsfusion.Application"
       version="1.0.0.0"
       processorArchitecture="*"/>
-  <description>WidgetLab application</description>
+  <description>Rsfusion application</description>
 
   <!-- Common Controls 6.0: without this the built-in controls fall back to the
        pre-XP visual style. -->

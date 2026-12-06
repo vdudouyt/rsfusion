@@ -1,9 +1,9 @@
-//! The progress dialog demo written directly against `widgetlab::decl`.
+//! The progress dialog demo written directly against `rsfusion::decl`.
 
 use std::time::Duration;
-use widgetlab::core::Scalar;
-use widgetlab::decl::{Declarative, Ui};
-use widgetlab::ProgressDialog;
+use rsfusion::core::Scalar;
+use rsfusion::decl::{Declarative, Ui};
+use rsfusion::ProgressDialog;
 
 const STATUS: usize = 0;
 
@@ -51,5 +51,5 @@ fn main() {
     };
     let view = Declarative::new(state, build)
         .field(STATUS, |app| &app.status, |app| &mut app.status);
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

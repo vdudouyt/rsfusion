@@ -205,7 +205,7 @@ pub(crate) fn install(backend: &mut AppKitBackend, root: EltId, config: &ToolBar
     }
 
     let delegate = ToolbarDelegate::new(mtm, backend, root, entries);
-    let identifier = NSString::from_str(&format!("com.widgetlab.toolbar.{}", root.raw()));
+    let identifier = NSString::from_str(&format!("com.rsfusion.toolbar.{}", root.raw()));
     let toolbar = NSToolbar::initWithIdentifier(mtm.alloc(), &identifier);
     toolbar.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     // The items are custom buttons that already draw their labels, so the
@@ -250,7 +250,7 @@ fn entry(index: usize, item: &MenuItem) -> Option<ToolbarEntry> {
     }
 
     Some(ToolbarEntry {
-        identifier: format!("com.widgetlab.toolbar.item.{index}"),
+        identifier: format!("com.rsfusion.toolbar.item.{index}"),
         label: item.label.clone(),
         tooltip: item.tooltip.clone(),
         icon: item.icon.clone(),

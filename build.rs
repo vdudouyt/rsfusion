@@ -77,13 +77,13 @@ pub const OFFSET_QMOUSEEVENT_BUTTON: usize = 80;
 
 fn main() {
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
-    println!("cargo:rustc-check-cfg=cfg(widgetlab_qt5)");
+    println!("cargo:rustc-check-cfg=cfg(rsfusion_qt5)");
 
     if target_os == "linux" {
         if qt5_available() {
             build_qt5_sizes();
             link_qt5();
-            println!("cargo:rustc-cfg=widgetlab_qt5");
+            println!("cargo:rustc-cfg=rsfusion_qt5");
         } else {
             println!(
                 "cargo:warning=Qt5Widgets not found; compiling with fallback sizes and no Qt5 link flags. \
@@ -110,8 +110,8 @@ fn main() {
         println!("cargo:rustc-link-lib=dylib=ole32");
         println!("cargo:rustc-link-lib=dylib=uxtheme");
         println!("cargo:rustc-link-lib=dylib=msimg32");
-        println!("cargo:rerun-if-changed=widgetlab.rc");
-        println!("cargo:rerun-if-changed=widgetlab.manifest");
+        println!("cargo:rerun-if-changed=rsfusion.rc");
+        println!("cargo:rerun-if-changed=rsfusion.manifest");
     }
 }
 
@@ -121,9 +121,9 @@ fn main() {
 /// required.
 fn build_win32_manifest() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let rc = manifest_dir.join("widgetlab.rc");
+    let rc = manifest_dir.join("rsfusion.rc");
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let rc_obj = out_dir.join("widgetlab_manifest.o");
+    let rc_obj = out_dir.join("rsfusion_manifest.o");
 
     let target = env::var("TARGET").unwrap_or_default();
     let prefix = if target.starts_with("i686") || target.starts_with("i586") {
@@ -170,8 +170,8 @@ fn build_win32_manifest() {
     // The manifest belongs in examples (the only final executables this crate
     // produces). Tests are console programs and do not need it.
     println!("cargo:rustc-link-arg-examples={}", rc_obj.display());
-    println!("cargo:rerun-if-changed=widgetlab.rc");
-    println!("cargo:rerun-if-changed=widgetlab.manifest");
+    println!("cargo:rerun-if-changed=rsfusion.rc");
+    println!("cargo:rerun-if-changed=rsfusion.manifest");
 }
 
 fn qt5_available() -> bool {

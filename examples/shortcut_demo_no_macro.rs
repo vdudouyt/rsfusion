@@ -1,9 +1,9 @@
-//! The shortcut demo written directly against `widgetlab::decl`.
+//! The shortcut demo written directly against `rsfusion::decl`.
 //! The dialog has its own shortcut set, installed while it runs.
 
-use widgetlab::core::Scalar;
-use widgetlab::decl::{Declarative, Ui};
-use widgetlab::dialog::{dialog_accept, dialog_cancel};
+use rsfusion::core::Scalar;
+use rsfusion::decl::{Declarative, Ui};
+use rsfusion::dialog::{dialog_accept, dialog_cancel};
 
 const MESSAGE: usize = 0;
 const DIALOG_MESSAGE: usize = 0;
@@ -47,7 +47,7 @@ impl App {
             .shortcut("Return", "Ctrl", "#accept", ShortcutDialog::accept)
             .shortcut("Escape", "", "#cancel", ShortcutDialog::cancel);
 
-        if let Some(dialog) = widgetlab::run_dialog(dialog) {
+        if let Some(dialog) = rsfusion::run_dialog(dialog) {
             self.message
                 .set(format!("Dialog accepted: {}", dialog.dialog_message.get()));
         }
@@ -127,5 +127,5 @@ fn main() {
         .shortcut("F", "Ctrl", "#open_find", App::open_find)
         .shortcut("Escape", "", "#cancel_search", App::cancel_search);
 
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

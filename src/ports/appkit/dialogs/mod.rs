@@ -26,7 +26,7 @@ use std::path::PathBuf;
 
 pub(super) fn open_file(backend: &AppKitBackend, title: &str, filter: &str) -> Option<PathBuf> {
     if in_snapshot_mode() {
-        eprintln!("widgetlab: snapshot: open file dialog skipped");
+        eprintln!("rsfusion: snapshot: open file dialog skipped");
         return None;
     }
     file::open(backend, title, filter)
@@ -34,7 +34,7 @@ pub(super) fn open_file(backend: &AppKitBackend, title: &str, filter: &str) -> O
 
 pub(super) fn save_file(backend: &AppKitBackend, title: &str, filter: &str) -> Option<PathBuf> {
     if in_snapshot_mode() {
-        eprintln!("widgetlab: snapshot: save file dialog skipped");
+        eprintln!("rsfusion: snapshot: save file dialog skipped");
         return None;
     }
     file::save(backend, title, filter)
@@ -42,7 +42,7 @@ pub(super) fn save_file(backend: &AppKitBackend, title: &str, filter: &str) -> O
 
 pub(super) fn pick_directory(backend: &AppKitBackend, title: &str) -> Option<PathBuf> {
     if in_snapshot_mode() {
-        eprintln!("widgetlab: snapshot: directory dialog skipped");
+        eprintln!("rsfusion: snapshot: directory dialog skipped");
         return None;
     }
     file::pick_directory(backend, title)
@@ -54,7 +54,7 @@ pub(super) fn set_clipboard_text(text: &str) {
 
 pub(super) fn show_context_menu(backend: &AppKitBackend, items: &[MenuItem]) -> Option<usize> {
     if in_snapshot_mode() {
-        eprintln!("widgetlab: snapshot: context menu skipped");
+        eprintln!("rsfusion: snapshot: context menu skipped");
         return None;
     }
     menu::show(backend, items)
@@ -62,7 +62,7 @@ pub(super) fn show_context_menu(backend: &AppKitBackend, items: &[MenuItem]) -> 
 
 pub(super) fn color_dialog(backend: &AppKitBackend, initial: Color) -> Option<Color> {
     if in_snapshot_mode() {
-        eprintln!("widgetlab: snapshot: colour dialog skipped");
+        eprintln!("rsfusion: snapshot: colour dialog skipped");
         return None;
     }
     color::pick(backend, initial)
@@ -70,7 +70,7 @@ pub(super) fn color_dialog(backend: &AppKitBackend, initial: Color) -> Option<Co
 
 pub(super) fn font_dialog(backend: &AppKitBackend, initial: Font) -> Option<Font> {
     if in_snapshot_mode() {
-        eprintln!("widgetlab: snapshot: font dialog skipped");
+        eprintln!("rsfusion: snapshot: font dialog skipped");
         return None;
     }
     font::pick(backend, initial)
@@ -84,7 +84,7 @@ pub(super) fn input_text(
     password: bool,
 ) -> Option<String> {
     if in_snapshot_mode() {
-        eprintln!("widgetlab: snapshot: text input skipped");
+        eprintln!("rsfusion: snapshot: text input skipped");
         return None;
     }
     input::text(backend, title, label, initial, password)
@@ -100,7 +100,7 @@ pub(super) fn input_int(
     step: i64,
 ) -> Option<i64> {
     if in_snapshot_mode() {
-        eprintln!("widgetlab: snapshot: integer input skipped");
+        eprintln!("rsfusion: snapshot: integer input skipped");
         return None;
     }
     input::int(backend, title, label, initial, min, max, step)
@@ -116,7 +116,7 @@ pub(super) fn input_double(
     decimals: i32,
 ) -> Option<f64> {
     if in_snapshot_mode() {
-        eprintln!("widgetlab: snapshot: number input skipped");
+        eprintln!("rsfusion: snapshot: number input skipped");
         return None;
     }
     input::double(backend, title, label, initial, min, max, decimals)
@@ -131,7 +131,7 @@ pub(super) fn input_item(
     editable: bool,
 ) -> Option<usize> {
     if in_snapshot_mode() {
-        eprintln!("widgetlab: snapshot: item input skipped");
+        eprintln!("rsfusion: snapshot: item input skipped");
         return None;
     }
     input::item(backend, title, label, items, current, editable)
@@ -146,7 +146,7 @@ pub(super) fn progress_open(
     cancelable: bool,
 ) -> u64 {
     if in_snapshot_mode() {
-        eprintln!("widgetlab: snapshot: progress dialog skipped");
+        eprintln!("rsfusion: snapshot: progress dialog skipped");
         return 0;
     }
     progress::open(backend, title, label, min, max, cancelable)

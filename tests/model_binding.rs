@@ -12,11 +12,11 @@
 //! pattern to copy: each keystroke in one rebuilds the other, taking its cursor,
 //! selection and undo stack with it.)
 
-use widgetlab::core::{Collection, Scalar, View};
-use widgetlab::decl::Declarative;
-use widgetlab::runner::IntoView;
-use widgetlab::tree::{EltId, InboundUpdate, WidgetKind, WidgetTree};
-use widgetlab::types::{PropKind, PropValue};
+use rsfusion::core::{Collection, Scalar, View};
+use rsfusion::decl::Declarative;
+use rsfusion::runner::IntoView;
+use rsfusion::tree::{EltId, InboundUpdate, WidgetKind, WidgetTree};
+use rsfusion::types::{PropKind, PropValue};
 
 #[derive(Default, View)]
 #[view(path = "model_binding.xml")]
@@ -33,7 +33,7 @@ struct Form {
 type Sent = Vec<(EltId, PropKind, PropValue)>;
 
 fn pass(view: &mut Declarative<Form>, tree: &mut WidgetTree) -> Sent {
-    widgetlab::runner::run_update_pass_public(view, tree);
+    rsfusion::runner::run_update_pass_public(view, tree);
     tree.pull_updates()
         .into_iter()
         .filter_map(|u| match u {
@@ -162,7 +162,7 @@ fn a_user_edit_is_not_pushed_back_at_the_widget_that_made_it() {
     let field = one(&tree, WidgetKind::TextField);
     let area = one(&tree, WidgetKind::TextArea);
 
-    widgetlab::runner::write_back_public(
+    rsfusion::runner::write_back_public(
         &mut view,
         &mut tree,
         field,
@@ -192,7 +192,7 @@ fn resetting_a_field_to_its_mounted_value_still_reaches_the_widget() {
     let field = one(&tree, WidgetKind::TextField);
 
     // The user types over a field that mounted empty.
-    widgetlab::runner::write_back_public(
+    rsfusion::runner::write_back_public(
         &mut view,
         &mut tree,
         field,
@@ -226,7 +226,7 @@ fn a_write_back_under_another_message_leaves_the_model_prop_alone() {
     // A `<ListBox>` reports a `Selection` while its model carries `Options`. Recording
     // that as the node's option list would describe the widget wrongly, and the next
     // real change would be compared against a value the widget never had.
-    widgetlab::runner::write_back_public(
+    rsfusion::runner::write_back_public(
         &mut view,
         &mut tree,
         list,

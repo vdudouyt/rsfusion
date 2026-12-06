@@ -1,9 +1,9 @@
-//! The toolbar demo written directly against `widgetlab::decl`.
+//! The toolbar demo written directly against `rsfusion::decl`.
 
-use widgetlab::core::Scalar;
-use widgetlab::decl::{Declarative, Ui};
-use widgetlab::menu::MenuItem;
-use widgetlab::ToolBarConfig;
+use rsfusion::core::Scalar;
+use rsfusion::decl::{Declarative, Ui};
+use rsfusion::menu::MenuItem;
+use rsfusion::ToolBarConfig;
 
 const STATUS: usize = 0;
 
@@ -15,7 +15,7 @@ struct App {
 impl App {
     fn handle_menu_action(&mut self, action: &str) {
         match action {
-            "quit" => widgetlab::runner::request_quit(),
+            "quit" => rsfusion::runner::request_quit(),
             "hello" => self.status.set("Hello from the toolbar!".into()),
             "toggle" => self.status.set("Toolbar action toggled".into()),
             other => self.status.set(format!("Unknown action: {other}")),
@@ -53,5 +53,5 @@ fn main() {
         .field(STATUS, |app| &app.status, |app| &mut app.status)
         .with_tool_bar(tool_bar)
         .on_menu_action(App::handle_menu_action);
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

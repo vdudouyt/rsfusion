@@ -1,6 +1,6 @@
 //! A floating-point spin box with a decimal precision.
 
-use widgetlab::core::{Scalar, View};
+use rsfusion::core::{Scalar, View};
 
 #[derive(Default, View)]
 #[view(path = "double_spin_box_demo.xml")]
@@ -19,5 +19,5 @@ fn main() {
     let mut app = App::default();
     app.ratio.set(1.25);
     app.status.set("Adjust the ratio".into());
-    widgetlab::runner::run_default(app);
+    rsfusion::runner::run_default(app);
 }

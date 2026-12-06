@@ -1,6 +1,6 @@
-//! The splitter demo written directly against `widgetlab::decl`.
+//! The splitter demo written directly against `rsfusion::decl`.
 
-use widgetlab::decl::{Declarative, Ui};
+use rsfusion::decl::{Declarative, Ui};
 
 #[derive(Default)]
 struct App {}
@@ -19,5 +19,5 @@ fn build(ui: &mut Ui<App>) {
 }
 
 fn main() {
-    widgetlab::runner::run_default(Declarative::new(App::default(), build));
+    rsfusion::runner::run_default(Declarative::new(App::default(), build));
 }

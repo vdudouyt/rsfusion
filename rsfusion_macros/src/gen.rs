@@ -74,7 +74,7 @@ impl Ctx {
         let has_expr = parts.iter().any(|part| matches!(part, Part::Expr(_)));
         if !has_expr {
             let lit = LitStr::new(value, Span::call_site());
-            return Ok(quote!(widgetlab::decl::TextSource::literal(#lit)));
+            return Ok(quote!(rsfusion::decl::TextSource::literal(#lit)));
         }
 
         let mut fmt = String::new();
@@ -92,7 +92,7 @@ impl Ctx {
         let fmt = LitStr::new(&fmt, Span::call_site());
         let deps = self.deps(value)?;
         Ok(quote!(
-            widgetlab::decl::TextSource::expr(#deps, |v: &Self| {
+            rsfusion::decl::TextSource::expr(#deps, |v: &Self| {
                 ::std::format!(#fmt #(, #args)*)
             })
         ))
@@ -104,8 +104,8 @@ impl Ctx {
         let field = self.field_ident(&expr)?;
         let deps = self.deps(value)?;
         Ok(quote!(
-            widgetlab::decl::PropSource::expr(#deps, |v: &Self| {
-                widgetlab::core::ToPropValue::to_prop_value(&v.#field)
+            rsfusion::decl::PropSource::expr(#deps, |v: &Self| {
+                rsfusion::core::ToPropValue::to_prop_value(&v.#field)
             })
         ))
     }
@@ -239,14 +239,14 @@ impl Ctx {
             let index = self.ident(&name)?;
             let field = self.field_ident(&name)?;
             root = quote!(#root.attr_expr(
-                widgetlab::types::PropKind::SelectedIndex,
+                rsfusion::types::PropKind::SelectedIndex,
                 &[#index],
-                |v: &Self| widgetlab::types::PropValue::Int(*v.#field.get() as i64),
+                |v: &Self| rsfusion::types::PropValue::Int(*v.#field.get() as i64),
             ));
             bar = quote!(#bar.model(#index));
         } else if let Some(value) = literal {
-            root = quote!(#root.attr(widgetlab::types::PropKind::SelectedIndex, #value));
-            bar = quote!(#bar.attr(widgetlab::types::PropKind::SelectedIndex, #value));
+            root = quote!(#root.attr(rsfusion::types::PropKind::SelectedIndex, #value));
+            bar = quote!(#bar.attr(rsfusion::types::PropKind::SelectedIndex, #value));
         }
 
         Ok(quote!(#root.with(|ui| { #bar; #(#pages;)* })))
@@ -261,8 +261,8 @@ impl Ctx {
             quote!((#key, #value))
         });
         Ok(quote!(
-            widgetlab::decl::DeclWidget::mount(
-                <#ty as widgetlab::decl::FromAttrs>::from_attrs(&[#(#attrs),*]),
+            rsfusion::decl::DeclWidget::mount(
+                <#ty as rsfusion::decl::FromAttrs>::from_attrs(&[#(#attrs),*]),
                 ui,
             )
         ))
@@ -398,7 +398,7 @@ impl Ctx {
             }
             "href" => {
                 let value = LitStr::new(value, Span::call_site());
-                Ok(quote!(#expr.attr(widgetlab::types::PropKind::Href, #value)))
+                Ok(quote!(#expr.attr(rsfusion::types::PropKind::Href, #value)))
             }
             "spacing" => {
                 let value = int_i32(value)?;
@@ -431,68 +431,68 @@ impl Ctx {
             "flat" => {
                 if exact_expr(value).is_some() {
                     let value = self.prop_source(value)?;
-                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::Flat, #value)))
+                    Ok(quote!(#expr.attr(rsfusion::types::PropKind::Flat, #value)))
                 } else {
                     let value = bool_value(value)?;
-                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::Flat, #value)))
+                    Ok(quote!(#expr.attr(rsfusion::types::PropKind::Flat, #value)))
                 }
             }
             "iconsize" => {
                 if exact_expr(value).is_some() {
                     let value = self.prop_source(value)?;
-                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::IconSize, #value)))
+                    Ok(quote!(#expr.attr(rsfusion::types::PropKind::IconSize, #value)))
                 } else {
                     let value = int_i32(value)?;
-                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::IconSize, #value)))
+                    Ok(quote!(#expr.attr(rsfusion::types::PropKind::IconSize, #value)))
                 }
             }
             "down" => {
                 if exact_expr(value).is_some() {
                     let value = self.prop_source(value)?;
-                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::Down, #value)))
+                    Ok(quote!(#expr.attr(rsfusion::types::PropKind::Down, #value)))
                 } else {
                     let value = bool_value(value)?;
-                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::Down, #value)))
+                    Ok(quote!(#expr.attr(rsfusion::types::PropKind::Down, #value)))
                 }
             }
             "showgrid" => {
                 if exact_expr(value).is_some() {
                     let value = self.prop_source(value)?;
-                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::ShowGrid, #value)))
+                    Ok(quote!(#expr.attr(rsfusion::types::PropKind::ShowGrid, #value)))
                 } else {
                     let value = bool_value(value)?;
-                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::ShowGrid, #value)))
+                    Ok(quote!(#expr.attr(rsfusion::types::PropKind::ShowGrid, #value)))
                 }
             }
             "wordwrap" => {
                 if exact_expr(value).is_some() {
                     let value = self.prop_source(value)?;
-                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::WordWrap, #value)))
+                    Ok(quote!(#expr.attr(rsfusion::types::PropKind::WordWrap, #value)))
                 } else {
                     let value = bool_value(value)?;
-                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::WordWrap, #value)))
+                    Ok(quote!(#expr.attr(rsfusion::types::PropKind::WordWrap, #value)))
                 }
             }
             "header" => {
                 if exact_expr(value).is_some() {
                     let value = self.prop_source(value)?;
-                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::Header, #value)))
+                    Ok(quote!(#expr.attr(rsfusion::types::PropKind::Header, #value)))
                 } else {
                     let value = bool_value(value)?;
-                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::Header, #value)))
+                    Ok(quote!(#expr.attr(rsfusion::types::PropKind::Header, #value)))
                 }
             }
             "noselection" => {
                 if exact_expr(value).is_some() {
                     let value = self.prop_source(value)?;
                     Ok(quote!(#expr.attr(
-                        widgetlab::types::PropKind::NoSelection,
+                        rsfusion::types::PropKind::NoSelection,
                         #value
                     )))
                 } else {
                     let value = bool_value(value)?;
                     Ok(quote!(#expr.attr(
-                        widgetlab::types::PropKind::NoSelection,
+                        rsfusion::types::PropKind::NoSelection,
                         #value
                     )))
                 }
@@ -505,13 +505,13 @@ impl Ctx {
                 if exact_expr(value).is_some() {
                     let value = self.prop_source(value)?;
                     Ok(quote!(#expr.attr(
-                        widgetlab::types::PropKind::TextVisible,
+                        rsfusion::types::PropKind::TextVisible,
                         #value
                     )))
                 } else {
                     let value = bool_value(value)?;
                     Ok(quote!(#expr.attr(
-                        widgetlab::types::PropKind::TextVisible,
+                        rsfusion::types::PropKind::TextVisible,
                         #value
                     )))
                 }
@@ -520,13 +520,13 @@ impl Ctx {
                 if exact_expr(value).is_some() {
                     let value = self.prop_source(value)?;
                     Ok(quote!(#expr.attr(
-                        widgetlab::types::PropKind::RowHeight,
+                        rsfusion::types::PropKind::RowHeight,
                         #value
                     )))
                 } else {
                     let value = int_i64(value)?;
                     Ok(quote!(#expr.attr(
-                        widgetlab::types::PropKind::RowHeight,
+                        rsfusion::types::PropKind::RowHeight,
                         #value
                     )))
                 }
@@ -534,7 +534,7 @@ impl Ctx {
             "password" => {
                 if exact_expr(value).is_some() {
                     let value = self.prop_source(value)?;
-                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::Password, #value)))
+                    Ok(quote!(#expr.attr(rsfusion::types::PropKind::Password, #value)))
                 } else {
                     let value = bool_value(value)?;
                     Ok(quote!(#expr.password(#value)))
@@ -543,7 +543,7 @@ impl Ctx {
             "default" => {
                 if exact_expr(value).is_some() {
                     let value = self.prop_source(value)?;
-                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::Default, #value)))
+                    Ok(quote!(#expr.attr(rsfusion::types::PropKind::Default, #value)))
                 } else {
                     let value = bool_value(value)?;
                     Ok(quote!(#expr.default(#value)))
@@ -552,34 +552,34 @@ impl Ctx {
             "selrange" => {
                 if exact_expr(value).is_some() {
                     let value = self.prop_source(value)?;
-                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::SelRange, #value)))
+                    Ok(quote!(#expr.attr(rsfusion::types::PropKind::SelRange, #value)))
                 } else {
                     let value = LitStr::new(value, Span::call_site());
-                    Ok(quote!(#expr.selrange(widgetlab::core::FromAttr::from_attr(#value))))
+                    Ok(quote!(#expr.selrange(rsfusion::core::FromAttr::from_attr(#value))))
                 }
             }
             "fgcolor" => {
                 if exact_expr(value).is_some() {
                     let value = self.prop_source(value)?;
-                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::FgColor, #value)))
+                    Ok(quote!(#expr.attr(rsfusion::types::PropKind::FgColor, #value)))
                 } else {
                     let value = LitStr::new(value, Span::call_site());
-                    Ok(quote!(#expr.fgcolor(widgetlab::core::FromAttr::from_attr(#value))))
+                    Ok(quote!(#expr.fgcolor(rsfusion::core::FromAttr::from_attr(#value))))
                 }
             }
             "bgcolor" => {
                 if exact_expr(value).is_some() {
                     let value = self.prop_source(value)?;
-                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::BgColor, #value)))
+                    Ok(quote!(#expr.attr(rsfusion::types::PropKind::BgColor, #value)))
                 } else {
                     let value = LitStr::new(value, Span::call_site());
-                    Ok(quote!(#expr.bgcolor(widgetlab::core::FromAttr::from_attr(#value))))
+                    Ok(quote!(#expr.bgcolor(rsfusion::core::FromAttr::from_attr(#value))))
                 }
             }
             "min" => {
                 if exact_expr(value).is_some() {
                     let value = self.prop_source(value)?;
-                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::Min, #value)))
+                    Ok(quote!(#expr.attr(rsfusion::types::PropKind::Min, #value)))
                 } else if tag == "DoubleSpinBox" {
                     let value = float_f64(value)?;
                     Ok(quote!(#expr.min_f64(#value)))
@@ -591,7 +591,7 @@ impl Ctx {
             "max" => {
                 if exact_expr(value).is_some() {
                     let value = self.prop_source(value)?;
-                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::Max, #value)))
+                    Ok(quote!(#expr.attr(rsfusion::types::PropKind::Max, #value)))
                 } else if tag == "DoubleSpinBox" {
                     let value = float_f64(value)?;
                     Ok(quote!(#expr.max_f64(#value)))
@@ -603,7 +603,7 @@ impl Ctx {
             "decimals" => {
                 if exact_expr(value).is_some() {
                     let value = self.prop_source(value)?;
-                    Ok(quote!(#expr.attr(widgetlab::types::PropKind::Decimals, #value)))
+                    Ok(quote!(#expr.attr(rsfusion::types::PropKind::Decimals, #value)))
                 } else {
                     let value = int_i32(value)?;
                     Ok(quote!(#expr.decimals(#value)))
@@ -613,7 +613,7 @@ impl Ctx {
                 if exact_expr(value).is_some() {
                     let value = self.prop_source(value)?;
                     Ok(quote!(#expr.attr(
-                        widgetlab::types::PropKind::Orientation,
+                        rsfusion::types::PropKind::Orientation,
                         #value
                     )))
                 } else {
@@ -625,7 +625,7 @@ impl Ctx {
                 if exact_expr(value).is_some() {
                     let value = self.prop_source(value)?;
                     Ok(quote!(#expr.attr(
-                        widgetlab::types::PropKind::PageStep,
+                        rsfusion::types::PropKind::PageStep,
                         #value
                     )))
                 } else {

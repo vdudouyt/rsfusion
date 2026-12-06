@@ -1,6 +1,6 @@
 //! An `<Image>` showing an icon embedded by the view macro.
 
-use widgetlab::core::{Scalar, View};
+use rsfusion::core::{Scalar, View};
 
 #[derive(Default, View)]
 #[view(path = "icons_demo.xml")]
@@ -11,5 +11,5 @@ struct Icons {
 fn main() {
     let mut view = Icons::default();
     view.picture.set("icons/dot.png".into());
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

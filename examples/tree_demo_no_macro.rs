@@ -1,7 +1,7 @@
-//! The tree demo written directly against `widgetlab::decl`.
+//! The tree demo written directly against `rsfusion::decl`.
 
-use widgetlab::core::Scalar;
-use widgetlab::decl::{Declarative, Ui};
+use rsfusion::core::Scalar;
+use rsfusion::decl::{Declarative, Ui};
 
 const ROWS: usize = 0;
 const PICKED: usize = 1;
@@ -62,5 +62,5 @@ fn main() {
         .field(ROWS, |app| &app.rows, |app| &mut app.rows)
         .field(PICKED, |app| &app.picked, |app| &mut app.picked)
         .field(STATUS, |app| &app.status, |app| &mut app.status);
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

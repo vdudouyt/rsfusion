@@ -1,7 +1,7 @@
-//! The time picker demo written directly against `widgetlab::decl`.
+//! The time picker demo written directly against `rsfusion::decl`.
 
-use widgetlab::core::Scalar;
-use widgetlab::decl::{Declarative, Ui};
+use rsfusion::core::Scalar;
+use rsfusion::decl::{Declarative, Ui};
 
 const CLOCK: usize = 0;
 const STATUS: usize = 1;
@@ -42,5 +42,5 @@ fn main() {
     let view = Declarative::new(state, build)
         .field(CLOCK, |app| &app.clock, |app| &mut app.clock)
         .field(STATUS, |app| &app.status, |app| &mut app.status);
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

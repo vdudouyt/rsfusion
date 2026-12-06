@@ -1,6 +1,6 @@
 //! A hierarchical tree with row selection and click reporting.
 
-use widgetlab::core::{Scalar, View};
+use rsfusion::core::{Scalar, View};
 
 #[derive(Default, View)]
 #[view(path = "tree_demo.xml")]
@@ -34,5 +34,5 @@ fn main() {
         vec!["0".into(), "Other root".into(), "4".into()],
     ]);
     app.status.set("Click a tree row".into());
-    widgetlab::runner::run_default(app);
+    rsfusion::runner::run_default(app);
 }

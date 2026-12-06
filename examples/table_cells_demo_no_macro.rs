@@ -1,7 +1,7 @@
 //! Table cells holding native widgets, written directly against `decl`.
 
-use widgetlab::core::{Collection, Scalar};
-use widgetlab::decl::{Declarative, Ui};
+use rsfusion::core::{Collection, Scalar};
+use rsfusion::decl::{Declarative, Ui};
 
 const ROWS: usize = 0;
 const PICKED: usize = 1;
@@ -92,5 +92,5 @@ fn main() {
         .field(LOAD1, |app| &app.load1, |app| &mut app.load1)
         .field(LOAD2, |app| &app.load2, |app| &mut app.load2);
 
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

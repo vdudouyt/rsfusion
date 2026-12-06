@@ -1,8 +1,8 @@
-use widgetlab::*;
-use widgetlab::tree::*;
-use widgetlab::types::*;
-use widgetlab::ports::dummy::DummyBackend;
-use widgetlab::ports::{Backend, Services};
+use rsfusion::*;
+use rsfusion::tree::*;
+use rsfusion::types::*;
+use rsfusion::ports::dummy::DummyBackend;
+use rsfusion::ports::{Backend, Services};
 use std::cell::Cell;
 
 #[test]

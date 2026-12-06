@@ -9,8 +9,8 @@
 //! </VStack>
 //! ```
 
-use widgetlab::core::{Collection, Scalar};
-use widgetlab::decl::{Declarative, Ui};
+use rsfusion::core::{Collection, Scalar};
+use rsfusion::decl::{Declarative, Ui};
 
 const DRAFT: usize = 0;
 const ITEMS: usize = 1;
@@ -59,5 +59,5 @@ fn main() {
         .field(DRAFT, |app| &app.draft, |app| &mut app.draft)
         .field(ITEMS, |app| &app.items, |app| &mut app.items);
 
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

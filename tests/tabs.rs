@@ -1,7 +1,7 @@
-use widgetlab::tree::{WidgetKind, WidgetTree};
-use widgetlab::types::{PropKind, PropValue, Rect};
+use rsfusion::tree::{WidgetKind, WidgetTree};
+use rsfusion::types::{PropKind, PropValue, Rect};
 
-fn is_collapsed(tree: &WidgetTree, id: widgetlab::tree::EltId) -> bool {
+fn is_collapsed(tree: &WidgetTree, id: rsfusion::tree::EltId) -> bool {
     matches!(
         tree.get_prop(id, PropKind::Geometry),
         Some(PropValue::Rect(Rect {
@@ -59,9 +59,9 @@ fn a_tab_bar_click_updates_its_parent_tab_box() {
 
 #[test]
 fn tab_strip_keeps_its_height_when_the_box_grows() {
-    use widgetlab::layout::compute_layout;
-    use widgetlab::ports::dummy::DummyBackend;
-    use widgetlab::types::Policy;
+    use rsfusion::layout::compute_layout;
+    use rsfusion::ports::dummy::DummyBackend;
+    use rsfusion::types::Policy;
 
     let mut tree = WidgetTree::new();
     let root = tree.add_node(WidgetKind::Window, None);
@@ -78,7 +78,7 @@ fn tab_strip_keeps_its_height_when_the_box_grows() {
     let backend = DummyBackend::new();
     let short = compute_layout(&tree, root, 400, 180, 0, &backend);
     let tall = compute_layout(&tree, root, 400, 360, 0, &backend);
-    let rect = |rects: &[(widgetlab::tree::EltId, Rect)], id| {
+    let rect = |rects: &[(rsfusion::tree::EltId, Rect)], id| {
         rects
             .iter()
             .find(|(node, _)| *node == id)

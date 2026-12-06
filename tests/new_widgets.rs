@@ -3,10 +3,10 @@
 //! declarations. This keeps the macro mappings and the declarative structs
 //! honest even when the dummy backend is the only one running.
 
-use widgetlab::core::{Scalar, View};
-use widgetlab::runner::IntoView;
-use widgetlab::tree::{InboundUpdate, WidgetKind};
-use widgetlab::types::{PropKind, PropValue};
+use rsfusion::core::{Scalar, View};
+use rsfusion::runner::IntoView;
+use rsfusion::tree::{InboundUpdate, WidgetKind};
+use rsfusion::types::{PropKind, PropValue};
 
 #[derive(Default, View)]
 #[view(path = "new_widgets.xml")]
@@ -25,8 +25,8 @@ impl NewWidgets {
 
 fn build() -> (
     Vec<(WidgetKind, PropKind, PropValue)>,
-    Option<widgetlab::ToolBarConfig>,
-    Option<widgetlab::TrayIconConfig>,
+    Option<rsfusion::ToolBarConfig>,
+    Option<rsfusion::TrayIconConfig>,
 ) {
     let mut controller = NewWidgets::default();
     controller.tree_rows.set(vec![
@@ -170,6 +170,6 @@ fn every_new_widget_reaches_the_backend() {
     assert!(tool_bar.items[1].separator);
 
     let tray = tray.expect("tray declaration was not read");
-    assert_eq!(tray.tooltip, "WidgetLab");
+    assert_eq!(tray.tooltip, "Rsfusion");
     assert_eq!(tray.items.len(), 3);
 }

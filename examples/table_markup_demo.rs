@@ -6,7 +6,7 @@
 //! The fixed-width columns are wider than the window, so the table scrolls
 //! horizontally instead of clipping.
 
-use widgetlab::core::{Collection, Scalar, View};
+use rsfusion::core::{Collection, Scalar, View};
 
 #[derive(Default, View)]
 #[view(path = "table_markup_demo.xml")]
@@ -48,5 +48,5 @@ fn main() {
         "Markup cells and horizontal scrolling: the fixed-width columns are wider than this window."
             .into(),
     );
-    widgetlab::runner::run_default(app);
+    rsfusion::runner::run_default(app);
 }

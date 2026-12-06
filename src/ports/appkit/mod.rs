@@ -1,4 +1,4 @@
-//! AppKit ("Cocoa") native backend for widgetlab.
+//! AppKit ("Cocoa") native backend for rsfusion.
 //!
 //! The shape is the same as the Qt5 port: every widget is a native `NSView`
 //! and all of them are siblings under the window's content view (a flat
@@ -614,7 +614,7 @@ impl Services for AppKitBackend {
 
     fn msgbox(&mut self, kind: MsgBoxKind, title: &str, msg: &str) {
         if in_snapshot_mode() {
-            eprintln!("widgetlab: snapshot: msgbox {title}: {msg}");
+            eprintln!("rsfusion: snapshot: msgbox {title}: {msg}");
             return;
         }
         let alert = NSAlert::new(self.mtm);
@@ -631,7 +631,7 @@ impl Services for AppKitBackend {
 
     fn confirm(&mut self, title: &str, msg: &str) -> bool {
         if in_snapshot_mode() {
-            eprintln!("widgetlab: snapshot: confirm {title}: {msg}");
+            eprintln!("rsfusion: snapshot: confirm {title}: {msg}");
             return false;
         }
         let alert = NSAlert::new(self.mtm);
@@ -811,7 +811,7 @@ impl Services for AppKitBackend {
         if in_snapshot_mode() {
             // A modal loop would never be dismissed by the harness; leave the
             // dialog unshown so the run can still be captured and exit.
-            eprintln!("widgetlab: snapshot: exec_modal skipped");
+            eprintln!("rsfusion: snapshot: exec_modal skipped");
             return false;
         }
         // From here on the real size is the one to lay out in: a re-layout
@@ -900,7 +900,7 @@ impl Backend for AppKitBackend {
     }
 
     fn run_event_loop(&mut self) {
-        // Screenshot harness: `open --args --widgetlab-snapshot <png>` runs the
+        // Screenshot harness: `open --args --rsfusion-snapshot <png>` runs the
         // real event loop for a moment, captures the window and quits. A real
         // run (rather than a hand-pumped run loop) is what gives AppKit the
         // display pass a scroll bar's knob needs before it paints.
@@ -927,13 +927,13 @@ impl Backend for AppKitBackend {
 impl AppKitBackend {
     fn write_snapshot(&self, path: &std::path::Path) {
         let Some(entry) = self.window_stack.last().and_then(|id| self.windows.get(id)) else {
-            eprintln!("widgetlab: snapshot: no window");
+            eprintln!("rsfusion: snapshot: no window");
             return;
         };
         let view = &entry.content;
         let rect = view.bounds();
         let Some(rep) = view.bitmapImageRepForCachingDisplayInRect(rect) else {
-            eprintln!("widgetlab: snapshot: no bitmap representation");
+            eprintln!("rsfusion: snapshot: no bitmap representation");
             return;
         };
         view.cacheDisplayInRect_toBitmapImageRep(rect, &rep);
@@ -943,12 +943,12 @@ impl AppKitBackend {
             rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &properties)
         };
         let Some(data) = data else {
-            eprintln!("widgetlab: snapshot: PNG encoding failed");
+            eprintln!("rsfusion: snapshot: PNG encoding failed");
             return;
         };
         let wrote = data.writeToFile_atomically(&support::ns_string(&path.to_string_lossy()), true);
         eprintln!(
-            "widgetlab: snapshot {} ({} bytes, {} widgets, content {}x{}) wrote={}",
+            "rsfusion: snapshot {} ({} bytes, {} widgets, content {}x{}) wrote={}",
             path.display(),
             data.length(),
             self.widgets.len(),
@@ -964,16 +964,16 @@ fn in_snapshot_mode() -> bool {
     snapshot_path().is_some()
 }
 
-/// `--widgetlab-snapshot <path>` / `--widgetlab-snapshot=<path>` on the command
+/// `--rsfusion-snapshot <path>` / `--rsfusion-snapshot=<path>` on the command
 /// line. Read directly because the harness passes it through LaunchServices,
 /// which does not forward the caller's environment.
 fn snapshot_path() -> Option<PathBuf> {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        if let Some(path) = arg.strip_prefix("--widgetlab-snapshot=") {
+        if let Some(path) = arg.strip_prefix("--rsfusion-snapshot=") {
             return Some(PathBuf::from(path));
         }
-        if arg == "--widgetlab-snapshot" {
+        if arg == "--rsfusion-snapshot" {
             return args.next().map(PathBuf::from);
         }
     }

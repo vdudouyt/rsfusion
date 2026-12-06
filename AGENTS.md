@@ -1,4 +1,4 @@
-WidgetLab - the reactive native look & feel UI framework for Rust
+Rsfusion - the reactive native look & feel UI framework for Rust
 
 ## Architecture
 * MVVC-like XML-based frontend structure, with angular.js-like data-binding (e.g. <button ng-repeat="..."/>)
@@ -8,10 +8,10 @@ WidgetLab - the reactive native look & feel UI framework for Rust
 When my_mpsc is awaken from another thread, handleMessage is getting fired just like a normal event callback - by using the port's native machinery to do that.
 * For drawing the widgets, the port's native widgets are used. But, layouts are handled completely on our end - so the port knows nothing about them at all, instead it just receives low-level geometric updates. (It's still under question what to do with the widgets that contain another widgets on native level, though - like QSplitter)
 * Qt5 port is using a minimal possible subset of qt - we don't have the plans of making comprehensive qt bindings at all
-* Macro crate: all macros are getting translated into widgetlab::decl API calls, not into unsafe low-level APIs
+* Macro crate: all macros are getting translated into rsfusion::decl API calls, not into unsafe low-level APIs
 * If there's a dialog, it should be in a separate view file - called with run_dialog from Rust code when needed
 * In Qt5 port, no CSS should be used
-* Win32 port: top-level windows use `WS_EX_COMPOSITED`; custom controls paint into a memory DC and geometry changes are batched with `DeferWindowPos`. Every example embeds `widgetlab.manifest`, which activates Common Controls 6.0 and PerMonitorV2 DPI awareness; keep it that way or the native widgets fall back to the classic look.
+* Win32 port: top-level windows use `WS_EX_COMPOSITED`; custom controls paint into a memory DC and geometry changes are batched with `DeferWindowPos`. Every example embeds `rsfusion.manifest`, which activates Common Controls 6.0 and PerMonitorV2 DPI awareness; keep it that way or the native widgets fall back to the classic look.
 
 ## Common caveats to check
 * Min dimensions propagation: the user enters enormously large string => if changed widgets minimal dimensions don't fit the window anymore, it should be resized

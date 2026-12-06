@@ -2,7 +2,7 @@
 //! splitter, tree, rich-text editor, floating-point spin box, scroll bar, time
 //! picker, plus a menu bar, toolbar and tray declaration.
 
-use widgetlab::core::{Scalar, View};
+use rsfusion::core::{Scalar, View};
 
 #[derive(Default, View)]
 #[view(path = "new_widgets.xml")]
@@ -31,5 +31,5 @@ fn main() {
     view.position.set(40);
     view.clock.set("12:34:56".into());
 
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

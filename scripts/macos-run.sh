@@ -3,17 +3,17 @@
 #
 # Run from the repository root on the Mac (or in a synced copy):
 #
-#     scripts/macos-run.sh counter /tmp/widgetlab-shots
+#     scripts/macos-run.sh counter /tmp/rsfusion-shots
 #
 # The example is built, wrapped in a minimal .app bundle (LaunchServices is the
 # only way to reach the GUI session over SSH), launched with
-# `--widgetlab-snapshot`, and the PNG is left in <outdir>/<example>.png.
+# `--rsfusion-snapshot`, and the PNG is left in <outdir>/<example>.png.
 #
 # Exit code is non-zero if the app did not produce a snapshot.
 set -euo pipefail
 
 name="${1:?usage: macos-run.sh <example> [outdir]}"
-out="${2:-/tmp/widgetlab-shots}"
+out="${2:-/tmp/rsfusion-shots}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
@@ -30,7 +30,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>$name</string>
-<key>CFBundleIdentifier</key><string>dev.widgetlab.shot.$name.$$</string>
+<key>CFBundleIdentifier</key><string>dev.rsfusion.shot.$name.$$</string>
 <key>CFBundleName</key><string>$name</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -43,7 +43,7 @@ png="$out/$name.png"
 rm -f "$png"
 # Not `open -W`: a widget that enters a modal loop would hang the harness.
 # The app writes the PNG and exits on its own; the loop is the watchdog.
-open -n "$app" --args --widgetlab-snapshot "$png" >/dev/null 2>&1 || true
+open -n "$app" --args --rsfusion-snapshot "$png" >/dev/null 2>&1 || true
 for _ in $(seq 1 80); do
     [ -s "$png" ] && break
     sleep 0.25

@@ -1,8 +1,8 @@
-//! The font chooser demo written directly against `widgetlab::decl`.
+//! The font chooser demo written directly against `rsfusion::decl`.
 
-use widgetlab::core::Scalar;
-use widgetlab::decl::{Declarative, Ui};
-use widgetlab::types::Font;
+use rsfusion::core::Scalar;
+use rsfusion::decl::{Declarative, Ui};
+use rsfusion::types::Font;
 
 const STATUS: usize = 0;
 
@@ -14,7 +14,7 @@ struct App {
 
 impl App {
     fn pick(&mut self) {
-        match widgetlab::fontdialog::pick(self.font.clone()) {
+        match rsfusion::fontdialog::pick(self.font.clone()) {
             Some(font) => {
                 self.status.set(format!(
                     "{} {}pt{}",
@@ -53,5 +53,5 @@ fn main() {
     };
     let view = Declarative::new(state, build)
         .field(STATUS, |app| &app.status, |app| &mut app.status);
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

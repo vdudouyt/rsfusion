@@ -44,7 +44,7 @@ pub(crate) fn install_default(backend: &mut AppKitBackend) {
     let app_name = NSRunningApplication::currentApplication()
         .localizedName()
         .map(|name| name.to_string())
-        .unwrap_or_else(|| "WidgetLab".to_string());
+        .unwrap_or_else(|| "Rsfusion".to_string());
 
     let main_menu = NSMenu::new(mtm);
     main_menu.setAutoenablesItems(false);
@@ -85,7 +85,7 @@ pub(crate) fn install(backend: &mut AppKitBackend, root: EltId, entries: &[MenuB
     let app_name = NSRunningApplication::currentApplication()
         .localizedName()
         .map(|name| name.to_string())
-        .unwrap_or_else(|| "WidgetLab".to_string());
+        .unwrap_or_else(|| "Rsfusion".to_string());
 
     // The mandatory application menu.
     let app_item = NSMenuItem::new(mtm);

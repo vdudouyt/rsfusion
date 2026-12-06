@@ -1,6 +1,6 @@
-use widgetlab::canvas::{Canvas, SelfDrawn};
-use widgetlab::core::{View, Widget};
-use widgetlab::types::Color;
+use rsfusion::canvas::{Canvas, SelfDrawn};
+use rsfusion::core::{View, Widget};
+use rsfusion::types::Color;
 
 /// A self-drawn widget: `#[prop] color` is converted straight to a `Color` by
 /// `FromAttr`, so there is no string field to re-parse by hand. `width=`/`height=`
@@ -32,5 +32,5 @@ struct App {}
 
 fn main() {
     let view = App {};
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

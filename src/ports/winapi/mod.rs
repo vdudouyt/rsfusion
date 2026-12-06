@@ -1,4 +1,4 @@
-//! Native Win32 backend for widgetlab.
+//! Native Win32 backend for rsfusion.
 //!
 //! The shape follows the Qt5 and AppKit ports: every widget has a native child
 //! window, all of them are siblings under a flat content host (window-absolute
@@ -37,7 +37,7 @@ use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-pub(super) const CLASS_NAME: &str = "WidgetLabWindow";
+pub(super) const CLASS_NAME: &str = "RsfusionWindow";
 
 /// `WM_APP + n` messages owned by the port.
 const WM_WAKE: u32 = WM_APP + 1;
@@ -221,8 +221,8 @@ impl Win32Backend {
         window::register_class(hinstance);
 
         let class = window::class_ptr();
-        let title = support::wide("WidgetLab");
-        let main_ex = if std::env::var_os("WIDGETLAB_NO_COMPOSITED").is_some() {
+        let title = support::wide("Rsfusion");
+        let main_ex = if std::env::var_os("RSFUSION_NO_COMPOSITED").is_some() {
             WS_EX_CONTROLPARENT
         } else {
             WS_EX_COMPOSITED | WS_EX_CONTROLPARENT
@@ -1735,7 +1735,7 @@ impl Backend for Win32Backend {
     fn run_event_loop(&mut self) {
         self.install_self();
         if let Some(path) = self.snapshot_path.clone() {
-            let delay = std::env::var("WIDGETLAB_SNAPSHOT_DELAY")
+            let delay = std::env::var("RSFUSION_SNAPSHOT_DELAY")
                 .ok()
                 .and_then(|s| s.parse::<u32>().ok())
                 .unwrap_or(600);

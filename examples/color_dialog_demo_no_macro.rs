@@ -1,8 +1,8 @@
-//! The colour chooser demo written directly against `widgetlab::decl`.
+//! The colour chooser demo written directly against `rsfusion::decl`.
 
-use widgetlab::core::Scalar;
-use widgetlab::decl::{Declarative, Ui};
-use widgetlab::types::Color;
+use rsfusion::core::Scalar;
+use rsfusion::decl::{Declarative, Ui};
+use rsfusion::types::Color;
 
 const COLOR: usize = 0;
 const STATUS: usize = 1;
@@ -15,7 +15,7 @@ struct App {
 
 impl App {
     fn pick(&mut self) {
-        match widgetlab::colordialog::pick(*self.color.get()) {
+        match rsfusion::colordialog::pick(*self.color.get()) {
             Some(color) => {
                 self.color.set(color);
                 self.status.set(format!("Picked {color:?}"));
@@ -46,5 +46,5 @@ fn main() {
     let view = Declarative::new(state, build)
         .field(COLOR, |app| &app.color, |app| &mut app.color)
         .field(STATUS, |app| &app.status, |app| &mut app.status);
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

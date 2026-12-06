@@ -1,11 +1,11 @@
 [package]
-name = "widgetlab"
+name = "rsfusion"
 version = "0.1.0"
 edition = "2021"
 
 [dependencies]
 indextree = "4.8.1"
-widgetlab_macros = { path = "widgetlab_macros" }
+rsfusion_macros = { path = "rsfusion_macros" }
 
 # AppKit is the macOS port's only native dependency. The feature list is the
 # union the whole port needs, kept here so the widget modules never have to

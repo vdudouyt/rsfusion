@@ -7,7 +7,7 @@
 //! pointers below.
 //!
 //! This is the one non-FFI use of `unsafe` in the crate, and it lives here so the
-//! rest of `widgetlab` can be checked with `unsafe_code = "deny"` (see
+//! rest of `rsfusion` can be checked with `unsafe_code = "deny"` (see
 //! `Cargo.toml`). Callers use [`with_active`] to borrow the live state for the
 //! duration of a callback; only a dialog's save/restore path ever sees the raw
 //! pointers, and it hands them straight back.

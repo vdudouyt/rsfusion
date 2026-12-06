@@ -1,5 +1,5 @@
-use widgetlab::tree::*;
-use widgetlab::types::{Policy, *};
+use rsfusion::tree::*;
+use rsfusion::types::{Policy, *};
 
 #[test]
 fn tree_add_node_produces_create() {

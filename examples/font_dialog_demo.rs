@@ -1,7 +1,7 @@
 //! The native font chooser.
 
-use widgetlab::core::{Scalar, View};
-use widgetlab::types::Font;
+use rsfusion::core::{Scalar, View};
+use rsfusion::types::Font;
 
 #[derive(Default, View)]
 #[view(path = "font_dialog_demo.xml")]
@@ -12,7 +12,7 @@ struct App {
 
 impl App {
     fn pick(&mut self) {
-        match widgetlab::fontdialog::pick(self.font.clone()) {
+        match rsfusion::fontdialog::pick(self.font.clone()) {
             Some(font) => {
                 self.status.set(format!(
                     "{} {}pt{}",
@@ -35,5 +35,5 @@ fn main() {
         ..Font::default()
     };
     app.status.set("No font picked yet".into());
-    widgetlab::runner::run_default(app);
+    rsfusion::runner::run_default(app);
 }

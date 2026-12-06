@@ -13,8 +13,8 @@
 //! expansion out: the two instances own two fields of the controller, and the
 //! helper below is the shared shape.
 
-use widgetlab::core::Scalar;
-use widgetlab::decl::{Declarative, Ui};
+use rsfusion::core::Scalar;
+use rsfusion::decl::{Declarative, Ui};
 
 const FIRST: usize = 0;
 const SECOND: usize = 1;
@@ -82,5 +82,5 @@ fn main() {
         .field(FIRST, |app| &app.first, |app| &mut app.first)
         .field(SECOND, |app| &app.second, |app| &mut app.second);
 
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

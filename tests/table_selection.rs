@@ -9,11 +9,11 @@
 //! The field travels both ways, so the tests come in halves: what the widget reports
 //! reaching the field, and what the program puts in the field reaching the widget.
 
-use widgetlab::core::{Collection, Scalar, View};
-use widgetlab::decl::Declarative;
-use widgetlab::runner::IntoView;
-use widgetlab::tree::{EltId, InboundUpdate, WidgetKind, WidgetTree};
-use widgetlab::types::{PropKind, PropValue};
+use rsfusion::core::{Collection, Scalar, View};
+use rsfusion::decl::Declarative;
+use rsfusion::runner::IntoView;
+use rsfusion::tree::{EltId, InboundUpdate, WidgetKind, WidgetTree};
+use rsfusion::types::{PropKind, PropValue};
 
 #[derive(Default, View)]
 #[view(path = "table_selection.xml")]
@@ -45,7 +45,7 @@ fn built() -> (Declarative<Form>, WidgetTree) {
 /// One update pass, and what it sent — in order, which is the point of two of the
 /// tests below.
 fn pass(view: &mut Declarative<Form>, tree: &mut WidgetTree) -> Vec<(EltId, PropKind)> {
-    widgetlab::runner::run_update_pass_public(view, tree);
+    rsfusion::runner::run_update_pass_public(view, tree);
     tree.pull_updates()
         .into_iter()
         .filter_map(|u| match u {
@@ -56,7 +56,7 @@ fn pass(view: &mut Declarative<Form>, tree: &mut WidgetTree) -> Vec<(EltId, Prop
 }
 
 fn select(view: &mut Declarative<Form>, tree: &mut WidgetTree, id: EltId, rows: Vec<usize>) {
-    widgetlab::runner::write_back_public(
+    rsfusion::runner::write_back_public(
         view,
         tree,
         id,

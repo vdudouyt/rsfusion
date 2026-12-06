@@ -1,5 +1,5 @@
 [package]
-name = "widgetlab_macros"
+name = "rsfusion_macros"
 version = "0.1.0"
 edition = "2021"
 

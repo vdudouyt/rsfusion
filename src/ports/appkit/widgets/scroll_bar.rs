@@ -1,6 +1,6 @@
 //! `<ScrollBar>` — a native `NSScroller`.
 //!
-//! `NSScroller` speaks a 0..1 `doubleValue`, while WidgetLab's scroll bar
+//! `NSScroller` speaks a 0..1 `doubleValue`, while Rsfusion's scroll bar
 //! carries the integer `Min`/`Max`/`Value`/`PageStep` vocabulary of Qt's
 //! `QScrollBar`. This module keeps the template-side range in a side table
 //! (a `HashMap<EltId, ScrollBarState>`, owned by this file rather than by the

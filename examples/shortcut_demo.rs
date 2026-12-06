@@ -1,8 +1,8 @@
 //! Keyboard shortcuts declared in the view file and dispatched back to the
 //! controller. The dialog has its own shortcut set, installed while it runs.
 
-use widgetlab::core::{Scalar, View};
-use widgetlab::dialog::{dialog_accept, dialog_cancel};
+use rsfusion::core::{Scalar, View};
+use rsfusion::dialog::{dialog_accept, dialog_cancel};
 
 #[derive(Default, View)]
 #[view(path = "shortcut_demo.xml")]
@@ -28,7 +28,7 @@ impl App {
     }
 
     fn open_dialog(&mut self) {
-        if let Some(dialog) = widgetlab::run_dialog(ShortcutDialog::default()) {
+        if let Some(dialog) = rsfusion::run_dialog(ShortcutDialog::default()) {
             self.message
                 .set(format!("Dialog accepted: {}", dialog.dialog_message.get()));
         }
@@ -60,5 +60,5 @@ impl ShortcutDialog {
 fn main() {
     let mut app = App::default();
     app.message.set("Press a shortcut".into());
-    widgetlab::runner::run_default(app);
+    rsfusion::runner::run_default(app);
 }

@@ -13,7 +13,7 @@ pub mod active;
 #[cfg(target_os = "macos")]
 pub mod appkit;
 pub mod dummy;
-#[cfg(all(target_os = "linux", widgetlab_qt5))]
+#[cfg(all(target_os = "linux", rsfusion_qt5))]
 pub mod qt5;
 #[cfg(target_os = "windows")]
 pub mod winapi;

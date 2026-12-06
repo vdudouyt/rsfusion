@@ -11,7 +11,7 @@
         <Separator/>
         <MenuItem label="Toggle" action="toggle" checked="true"/>
     </ToolBar>
-    <TrayIcon tooltip="WidgetLab">
+    <TrayIcon tooltip="Rsfusion">
         <MenuItem label="Show" action="show"/>
         <Separator/>
         <MenuItem label="Quit" action="quit"/>

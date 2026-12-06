@@ -197,7 +197,7 @@ fn build(
         }
     }
     if backend.snapshot_path.is_some() {
-        let delay = std::env::var("WIDGETLAB_SNAPSHOT_DELAY")
+        let delay = std::env::var("RSFUSION_SNAPSHOT_DELAY")
             .ok()
             .and_then(|s| s.parse::<u32>().ok())
             .unwrap_or(600);

@@ -1,7 +1,7 @@
 //! Native colour chooser.
 //!
 //! ```ignore
-//! if let Some(color) = widgetlab::colordialog::pick(widgetlab::types::Color::Inherit) {
+//! if let Some(color) = rsfusion::colordialog::pick(rsfusion::types::Color::Inherit) {
 //!     // …
 //! }
 //! ```

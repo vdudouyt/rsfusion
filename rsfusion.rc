@@ -3,4 +3,4 @@
 // The application manifest is what activates Common Controls 6.0 and declares
 // per-monitor DPI awareness. It has to be in every final Windows binary, so the
 // build script links this resource into bins and examples alike.
-1 RT_MANIFEST "widgetlab.manifest"
+1 RT_MANIFEST "rsfusion.manifest"

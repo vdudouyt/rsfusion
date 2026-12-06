@@ -1,7 +1,7 @@
-//! The scroll bar demo written directly against `widgetlab::decl`.
+//! The scroll bar demo written directly against `rsfusion::decl`.
 
-use widgetlab::core::Scalar;
-use widgetlab::decl::{Declarative, Ui};
+use rsfusion::core::Scalar;
+use rsfusion::decl::{Declarative, Ui};
 
 const POSITION: usize = 0;
 const STATUS: usize = 1;
@@ -48,5 +48,5 @@ fn main() {
     let view = Declarative::new(state, build)
         .field(POSITION, |app| &app.position, |app| &mut app.position)
         .field(STATUS, |app| &app.status, |app| &mut app.status);
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

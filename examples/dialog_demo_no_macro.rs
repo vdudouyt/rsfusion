@@ -1,12 +1,12 @@
-//! The dialog example written directly against `widgetlab::decl`.
+//! The dialog example written directly against `rsfusion::decl`.
 //!
 //! Same two separate views as `dialog_demo.rs`, but without the XML/derive
 //! frontend: the main controller and the dialog are each a `Declarative`, and
 //! the dialog is opened with `run_dialog`.
 
-use widgetlab::core::Scalar;
-use widgetlab::decl::{Declarative, Ui};
-use widgetlab::dialog::{dialog_accept, dialog_cancel};
+use rsfusion::core::Scalar;
+use rsfusion::decl::{Declarative, Ui};
+use rsfusion::dialog::{dialog_accept, dialog_cancel};
 
 const GREETING: usize = 0;
 const NAME: usize = 0;
@@ -24,7 +24,7 @@ impl App {
             |dialog: &mut NameDialog| &mut dialog.name,
         );
 
-        if let Some(dialog) = widgetlab::run_dialog(dialog) {
+        if let Some(dialog) = rsfusion::run_dialog(dialog) {
             self.greeting
                 .set(format!("Hello, {}!", dialog.name.get()));
         }
@@ -80,5 +80,5 @@ fn main() {
         |app: &mut App| &mut app.greeting,
     );
 
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

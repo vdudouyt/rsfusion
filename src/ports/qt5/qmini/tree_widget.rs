@@ -4,7 +4,7 @@
 //! widget is cleared or destroyed), so every item we build is allocated with
 //! C++ `operator new` and handed over by `addTopLevelItem` / `addChild`.
 //!
-//! Signals carry a `QTreeWidgetItem*`, while the rest of WidgetLab speaks in
+//! Signals carry a `QTreeWidgetItem*`, while the rest of Rsfusion speaks in
 //! zero-based top-level row indices. The item is mapped back to the root it
 //! hangs from while the hierarchy is built; `tree_top_level_row` consults that
 //! map, falling back to `indexOfTopLevelItem` for a root item.

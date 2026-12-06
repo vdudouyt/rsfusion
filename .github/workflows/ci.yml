@@ -42,8 +42,8 @@ jobs:
       - name: Test
         run: cargo test --locked --verbose
 
-      # widgetlab_macros is a path dependency rather than a workspace member, so
+      # rsfusion_macros is a path dependency rather than a workspace member, so
       # neither `cargo test` nor `cargo test --workspace` reaches its unit tests.
       # No --locked: that crate has no committed lockfile, so it resolves fresh.
-      - name: Test widgetlab_macros
-        run: cargo test --manifest-path widgetlab_macros/Cargo.toml --verbose
+      - name: Test rsfusion_macros
+        run: cargo test --manifest-path rsfusion_macros/Cargo.toml --verbose

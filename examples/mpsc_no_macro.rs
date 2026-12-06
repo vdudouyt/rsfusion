@@ -12,9 +12,9 @@
 
 use std::thread;
 use std::time::Duration;
-use widgetlab::core::Scalar;
-use widgetlab::decl::{Declarative, Ui};
-use widgetlab::mpsc::{channel, Receiver};
+use rsfusion::core::Scalar;
+use rsfusion::decl::{Declarative, Ui};
+use rsfusion::mpsc::{channel, Receiver};
 
 const LAST: usize = 0;
 
@@ -68,6 +68,6 @@ fn main() {
         }
     });
 
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
     let _ = worker.join();
 }

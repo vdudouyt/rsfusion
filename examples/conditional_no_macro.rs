@@ -3,8 +3,8 @@
 //!
 //! The XML equivalent is `views/conditional.xml`.
 
-use widgetlab::core::Scalar;
-use widgetlab::decl::{Declarative, Ui};
+use rsfusion::core::Scalar;
+use rsfusion::decl::{Declarative, Ui};
 
 const SHOW: usize = 0;
 const VISIBLE_LABEL: usize = 1;
@@ -59,5 +59,5 @@ fn main() {
             |app| &mut app.visible_label,
         );
 
-    widgetlab::runner::run_default(view);
+    rsfusion::runner::run_default(view);
 }

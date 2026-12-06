@@ -1,0 +1,9 @@
+<MainWindow title="Embedded icons">
+    <Icons>
+        <Icon path="icons/dot.png"/>
+    </Icons>
+    <VStack spacing="8">
+        <Text>An icon embedded from the view:</Text>
+        <Image model="picture"/>
+    </VStack>
+</MainWindow>

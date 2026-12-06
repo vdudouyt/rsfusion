@@ -9,5 +9,5 @@ struct App {
 }
 
 fn main() {
-    rsfusion::runner::run_default(App::default());
+    rsfusion::runner::run(App::default());
 }

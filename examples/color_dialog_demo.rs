@@ -25,5 +25,5 @@ impl App {
 fn main() {
     let mut app = App::default();
     app.status.set("No color picked yet".into());
-    rsfusion::runner::run_default(app);
+    rsfusion::runner::run(app);
 }

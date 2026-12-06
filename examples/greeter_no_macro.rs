@@ -48,5 +48,5 @@ fn main() {
         |view| &mut view.name,
     );
 
-    rsfusion::runner::run_default(view);
+    rsfusion::runner::run(view);
 }

@@ -47,5 +47,5 @@ fn main() {
     let view = Declarative::new(state, build)
         .field(RATIO, |app| &app.ratio, |app| &mut app.ratio)
         .field(STATUS, |app| &app.status, |app| &mut app.status);
-    rsfusion::runner::run_default(view);
+    rsfusion::runner::run(view);
 }

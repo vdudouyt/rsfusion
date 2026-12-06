@@ -54,5 +54,5 @@ fn build(ui: &mut Ui<App>) {
 fn main() {
     let view = Declarative::new(App::default(), build);
 
-    rsfusion::runner::run_default(view);
+    rsfusion::runner::run(view);
 }

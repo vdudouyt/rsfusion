@@ -31,5 +31,5 @@ fn main() {
     view.position.set(40);
     view.clock.set("12:34:56".into());
 
-    rsfusion::runner::run_default(view);
+    rsfusion::runner::run(view);
 }

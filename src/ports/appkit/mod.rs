@@ -863,7 +863,7 @@ impl Backend for AppKitBackend {
     where
         F: FnMut(&mut AppKitBackend, EltId, Event) + 'static,
     {
-        // This runs inside `runner::run`, after the backend has come to rest
+        // This runs inside `runner::run_with`, after the backend has come to rest
         // in its final stack slot, so the address is safe to hand to native
         // callbacks and to the waker.
         *self.wake_state.backend.lock().expect("wake mutex poisoned") = self as *mut Self as usize;

@@ -49,5 +49,5 @@ fn main() {
     ]);
     app.status.set("Click a row or a column header".into());
     app.selected.set("No row selected".into());
-    rsfusion::runner::run_default(app);
+    rsfusion::runner::run(app);
 }

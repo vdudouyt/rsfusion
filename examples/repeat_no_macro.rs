@@ -59,5 +59,5 @@ fn main() {
         .field(DRAFT, |app| &app.draft, |app| &mut app.draft)
         .field(ITEMS, |app| &app.items, |app| &mut app.items);
 
-    rsfusion::runner::run_default(view);
+    rsfusion::runner::run(view);
 }

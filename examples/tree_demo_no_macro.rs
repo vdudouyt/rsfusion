@@ -62,5 +62,5 @@ fn main() {
         .field(ROWS, |app| &app.rows, |app| &mut app.rows)
         .field(PICKED, |app| &app.picked, |app| &mut app.picked)
         .field(STATUS, |app| &app.status, |app| &mut app.status);
-    rsfusion::runner::run_default(view);
+    rsfusion::runner::run(view);
 }

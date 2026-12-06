@@ -77,5 +77,5 @@ fn main() {
         )
         .field(CITY, |chooser| &chooser.city, |chooser| &mut chooser.city);
 
-    rsfusion::runner::run_default(view);
+    rsfusion::runner::run(view);
 }

@@ -39,30 +39,30 @@ pub fn run_update_pass_public(view: &mut dyn ViewTrait, tree: &mut WidgetTree) {
 
 /// Run with the platform's normal backend.
 ///
-/// On Linux with Qt5 available this is `run(view, Qt5Backend::new())`; on macOS
-/// it is the AppKit backend. A build without either (and every target that is
-/// neither) falls back to the headless
+/// On Linux with Qt5 available this is `run_with(view, Qt5Backend::new())`; on
+/// macOS it is the AppKit backend. A build without either (and every target
+/// that is neither) falls back to the headless
 /// [`DummyBackend`](crate::ports::dummy::DummyBackend), so examples still
 /// type-check and start; they simply have no window to show.
 #[cfg(target_os = "macos")]
-pub fn run_default<V: IntoView + 'static>(view: V) {
-    run(view, crate::ports::appkit::AppKitBackend::new());
+pub fn run<V: IntoView + 'static>(view: V) {
+    run_with(view, crate::ports::appkit::AppKitBackend::new());
 }
 
 /// Run with the platform's normal backend.
 ///
 /// On Windows this is the native Win32 backend.
 #[cfg(target_os = "windows")]
-pub fn run_default<V: IntoView + 'static>(view: V) {
-    run(view, crate::ports::winapi::Win32Backend::new());
+pub fn run<V: IntoView + 'static>(view: V) {
+    run_with(view, crate::ports::winapi::Win32Backend::new());
 }
 
 /// Run with the platform's normal backend.
 ///
-/// With Qt5 available this is exactly `run(view, Qt5Backend::new())`.
+/// With Qt5 available this is exactly `run_with(view, Qt5Backend::new())`.
 #[cfg(all(not(target_os = "macos"), not(target_os = "windows"), rsfusion_qt5))]
-pub fn run_default<V: IntoView + 'static>(view: V) {
-    run(view, crate::ports::qt5::Qt5Backend::new());
+pub fn run<V: IntoView + 'static>(view: V) {
+    run_with(view, crate::ports::qt5::Qt5Backend::new());
 }
 
 /// Run with the platform's normal backend.
@@ -74,16 +74,20 @@ pub fn run_default<V: IntoView + 'static>(view: V) {
     not(target_os = "windows"),
     not(rsfusion_qt5)
 ))]
-pub fn run_default<V: IntoView + 'static>(view: V) {
+pub fn run<V: IntoView + 'static>(view: V) {
     eprintln!("rsfusion: no native backend for this build; running with the headless backend");
-    run(view, crate::ports::dummy::DummyBackend::new());
+    run_with(view, crate::ports::dummy::DummyBackend::new());
 }
 
+/// Run `view` with an explicitly supplied backend.
+///
+/// Most programs want [`run`], which picks the platform's native backend. Use
+/// this to drive a view with a specific or custom backend.
 // Both parameters are `'static` because they are handed to thread-local raw
 // pointers — `*mut dyn Services` in `ports`, and `*mut dyn ViewTrait` in
 // `ports::active` — and those trait objects mean `+ 'static`. Older rustc let
 // `B` through without the bound; it was never sound.
-pub fn run<V: IntoView + 'static, B: Backend + 'static>(view: V, mut backend: B) {
+pub fn run_with<V: IntoView + 'static, B: Backend + 'static>(view: V, mut backend: B) {
     let mut view = view.into_view();
     set_active_services(Some(&mut backend as *mut B as *mut dyn Services));
     set_active_window(backend.window_handle());

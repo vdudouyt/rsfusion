@@ -19,5 +19,5 @@ fn main() {
     let mut app = App::default();
     app.position.set(40);
     app.status.set("Drag the scroll bar".into());
-    rsfusion::runner::run_default(app);
+    rsfusion::runner::run(app);
 }

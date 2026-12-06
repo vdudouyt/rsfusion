@@ -11,5 +11,5 @@ struct Icons {
 fn main() {
     let mut view = Icons::default();
     view.picture.set("icons/dot.png".into());
-    rsfusion::runner::run_default(view);
+    rsfusion::runner::run(view);
 }

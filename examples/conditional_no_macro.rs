@@ -59,5 +59,5 @@ fn main() {
             |app| &mut app.visible_label,
         );
 
-    rsfusion::runner::run_default(view);
+    rsfusion::runner::run(view);
 }

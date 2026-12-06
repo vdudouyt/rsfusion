@@ -19,5 +19,5 @@ fn main() {
     let mut app = App::default();
     app.clock.set("12:34:56".into());
     app.status.set("Change the time".into());
-    rsfusion::runner::run_default(app);
+    rsfusion::runner::run(app);
 }

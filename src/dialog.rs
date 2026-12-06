@@ -46,7 +46,7 @@ pub fn current_outcome() -> DialogOutcome {
 /// it — when accepted, `None` when cancelled.
 pub fn dialog<V: View + 'static>(mut view: V) -> Option<V> {
     // The parent's backend is still active, so this is the same point in the
-    // lifetime as `runner::run`'s prepare call.
+    // lifetime as `runner::run_with`'s prepare call.
     view.prepare();
     let mut tree = view.view();
 
@@ -57,7 +57,7 @@ pub fn dialog<V: View + 'static>(mut view: V) -> Option<V> {
     // Set dialog's tree/view as active
     crate::ports::active::set_active(&mut view, &mut tree);
 
-    // Title the window from the view's config, as `runner::run` does for the
+    // Title the window from the view's config, as `runner::run_with` does for the
     // main window.
     let root = tree.root();
     if let (Some(root), Some(cfg)) = (root, view.window_config()) {

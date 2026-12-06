@@ -19,5 +19,5 @@ fn build(ui: &mut Ui<App>) {
 }
 
 fn main() {
-    rsfusion::runner::run_default(Declarative::new(App::default(), build));
+    rsfusion::runner::run(Declarative::new(App::default(), build));
 }

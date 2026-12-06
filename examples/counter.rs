@@ -15,5 +15,5 @@ impl Counter {
 
 fn main() {
     let view = Counter::default();
-    rsfusion::runner::run_default(view);
+    rsfusion::runner::run(view);
 }

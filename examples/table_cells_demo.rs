@@ -42,5 +42,5 @@ fn main() {
     app.load0.set(20);
     app.load1.set(60);
     app.load2.set(85);
-    rsfusion::runner::run_default(app);
+    rsfusion::runner::run(app);
 }

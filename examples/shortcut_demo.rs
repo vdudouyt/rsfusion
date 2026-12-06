@@ -60,5 +60,5 @@ impl ShortcutDialog {
 fn main() {
     let mut app = App::default();
     app.message.set("Press a shortcut".into());
-    rsfusion::runner::run_default(app);
+    rsfusion::runner::run(app);
 }

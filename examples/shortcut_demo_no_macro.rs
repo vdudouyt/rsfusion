@@ -127,5 +127,5 @@ fn main() {
         .shortcut("F", "Ctrl", "#open_find", App::open_find)
         .shortcut("Escape", "", "#cancel_search", App::cancel_search);
 
-    rsfusion::runner::run_default(view);
+    rsfusion::runner::run(view);
 }

@@ -21,5 +21,5 @@ impl App {
 fn main() {
     let mut app = App::default();
     app.status.set("Use the tray icon menu".into());
-    rsfusion::runner::run_default(app);
+    rsfusion::runner::run(app);
 }

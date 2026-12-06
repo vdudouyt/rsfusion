@@ -41,5 +41,5 @@ impl NameDialog {
 fn main() {
     let mut app = App::default();
     app.greeting.set("No name yet".into());
-    rsfusion::runner::run_default(app);
+    rsfusion::runner::run(app);
 }

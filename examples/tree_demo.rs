@@ -34,5 +34,5 @@ fn main() {
         vec!["0".into(), "Other root".into(), "4".into()],
     ]);
     app.status.set("Click a tree row".into());
-    rsfusion::runner::run_default(app);
+    rsfusion::runner::run(app);
 }

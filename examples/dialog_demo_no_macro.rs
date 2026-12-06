@@ -80,5 +80,5 @@ fn main() {
         |app: &mut App| &mut app.greeting,
     );
 
-    rsfusion::runner::run_default(view);
+    rsfusion::runner::run(view);
 }

@@ -19,5 +19,5 @@ fn main() {
     let mut app = App::default();
     app.ratio.set(1.25);
     app.status.set("Adjust the ratio".into());
-    rsfusion::runner::run_default(app);
+    rsfusion::runner::run(app);
 }

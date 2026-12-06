@@ -35,5 +35,5 @@ fn main() {
         ..Font::default()
     };
     app.status.set("No font picked yet".into());
-    rsfusion::runner::run_default(app);
+    rsfusion::runner::run(app);
 }

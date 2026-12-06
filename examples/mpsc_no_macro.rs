@@ -68,6 +68,6 @@ fn main() {
         }
     });
 
-    rsfusion::runner::run_default(view);
+    rsfusion::runner::run(view);
     let _ = worker.join();
 }

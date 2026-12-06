@@ -22,5 +22,5 @@ impl App {
 fn main() {
     let mut app = App::default();
     app.status.set("Pick something from the menu".into());
-    rsfusion::runner::run_default(app);
+    rsfusion::runner::run(app);
 }

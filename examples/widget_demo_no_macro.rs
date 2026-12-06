@@ -82,5 +82,5 @@ fn main() {
         .field(FIRST, |app| &app.first, |app| &mut app.first)
         .field(SECOND, |app| &app.second, |app| &mut app.second);
 
-    rsfusion::runner::run_default(view);
+    rsfusion::runner::run(view);
 }

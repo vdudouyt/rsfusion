@@ -15,5 +15,5 @@ fn main() {
     view.slider_value.set(0);
     view.progress.set(40);
     view.scroll_value.set(40);
-    rsfusion::runner::run_default(view);
+    rsfusion::runner::run(view);
 }

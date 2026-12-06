@@ -48,5 +48,5 @@ fn main() {
         |counter| &mut counter.count,
     );
 
-    rsfusion::runner::run_default(view);
+    rsfusion::runner::run(view);
 }

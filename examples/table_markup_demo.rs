@@ -48,5 +48,5 @@ fn main() {
         "Markup cells and horizontal scrolling: the fixed-width columns are wider than this window."
             .into(),
     );
-    rsfusion::runner::run_default(app);
+    rsfusion::runner::run(app);
 }

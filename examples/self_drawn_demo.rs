@@ -32,5 +32,5 @@ struct App {}
 
 fn main() {
     let view = App {};
-    rsfusion::runner::run_default(view);
+    rsfusion::runner::run(view);
 }

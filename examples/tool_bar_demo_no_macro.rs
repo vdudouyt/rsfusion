@@ -53,5 +53,5 @@ fn main() {
         .field(STATUS, |app| &app.status, |app| &mut app.status)
         .with_tool_bar(tool_bar)
         .on_menu_action(App::handle_menu_action);
-    rsfusion::runner::run_default(view);
+    rsfusion::runner::run(view);
 }

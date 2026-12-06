@@ -20,5 +20,5 @@ fn main() {
     app.html
         .set("<h2>Hello</h2><p>This is <b>rich</b> text.</p>".into());
     app.status.set("Edit the text".into());
-    rsfusion::runner::run_default(app);
+    rsfusion::runner::run(app);
 }

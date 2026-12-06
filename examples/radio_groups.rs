@@ -29,5 +29,5 @@ fn main() {
     view.colour.set("red".into());
     view.city.set("Paris".into());
 
-    rsfusion::runner::run_default(view);
+    rsfusion::runner::run(view);
 }

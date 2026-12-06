@@ -33,5 +33,5 @@ impl App {
 fn main() {
     let mut app = App::default();
     app.status.set("Start the task".into());
-    rsfusion::runner::run_default(app);
+    rsfusion::runner::run(app);
 }

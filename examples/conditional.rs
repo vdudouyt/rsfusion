@@ -21,5 +21,5 @@ fn main() {
         show: Scalar::new(true),
         visible_label: Scalar::new("yes".into()),
     };
-    rsfusion::runner::run_default(app);
+    rsfusion::runner::run(app);
 }

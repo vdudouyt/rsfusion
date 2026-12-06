@@ -48,5 +48,5 @@ fn main() {
     let view = Declarative::new(state, build)
         .field(POSITION, |app| &app.position, |app| &mut app.position)
         .field(STATUS, |app| &app.status, |app| &mut app.status);
-    rsfusion::runner::run_default(view);
+    rsfusion::runner::run(view);
 }

@@ -27,5 +27,5 @@ impl GreeterView {
 
 fn main() {
     let view = GreeterView::default();
-    rsfusion::runner::run_default(view);
+    rsfusion::runner::run(view);
 }

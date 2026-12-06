@@ -1,0 +1,16 @@
+<MainWindow title="Table markup">
+    <VStack spacing="8">
+        <Text>{{ status }}</Text>
+        <Table model="rows" selection="picked">
+            <Column name="Name" width="220"/>
+            <Column name="State" width="160"/>
+            <Column name="Progress" width="180"/>
+            <Column name="Notes" width="220"/>
+            <Column name="Extra" width="200"/>
+            <Column name="Flex" weight="1" width="140"/>
+        </Table>
+    </VStack>
+    <Icons>
+        <Icon path="icons/dot.png"/>
+    </Icons>
+</MainWindow>

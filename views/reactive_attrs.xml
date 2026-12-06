@@ -1,4 +1,4 @@
-<MainWindow title="Editing {{ doc }}" width="400" height="300">
+<MainWindow title="Editing {{ doc }}">
     <Grid spacing="6">
         <TextField model="name" placeholder="{{ hint }}" password="{{ secret }}"
                    selrange="{{ sel }}"

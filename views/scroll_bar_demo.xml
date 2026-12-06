@@ -1,4 +1,4 @@
-<MainWindow title="Scroll bar demo" width="620" height="200">
+<MainWindow title="Scroll bar demo">
     <VStack spacing="8">
         <Text>Position: {{ position }}</Text>
         <ScrollBar model="position" min="0" max="200" pagestep="20" horizontal="true" onchange="#changed"/>

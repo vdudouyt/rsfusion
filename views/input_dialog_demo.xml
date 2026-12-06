@@ -1,4 +1,4 @@
-<MainWindow title="Input dialog demo" width="560" height="260">
+<MainWindow title="Input dialog demo">
     <VStack spacing="8">
         <Text>{{ status }}</Text>
         <HStack spacing="6">

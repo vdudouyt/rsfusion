@@ -1,4 +1,4 @@
-<Dialog title="Enter name" width="320">
+<Dialog title="Enter name">
     <VStack spacing="8">
         <TextField model="name" placeholder="Name"/>
         <HStack spacing="4">

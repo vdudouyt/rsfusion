@@ -1,4 +1,4 @@
-<MainWindow title="Radio groups" width="300" height="240">
+<MainWindow title="Radio groups">
     <VStack spacing="4">
         <RadioButton model="size" value="small">Small</RadioButton>
         <RadioButton model="size" value="medium">Medium</RadioButton>

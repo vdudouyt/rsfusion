@@ -1,4 +1,4 @@
-<MainWindow title="Tree demo" width="620" height="380">
+<MainWindow title="Tree demo">
     <VStack spacing="6">
         <Text>{{ status }}</Text>
         <Tree model="rows" selection="picked" onrowclick="#row_clicked">

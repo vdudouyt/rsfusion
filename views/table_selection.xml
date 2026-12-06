@@ -1,4 +1,4 @@
-<MainWindow title="Table selection" width="400" height="300">
+<MainWindow title="Table selection">
     <VStack spacing="4">
         <Table model="rows" selection="picked">
             <Column name="Name"/>

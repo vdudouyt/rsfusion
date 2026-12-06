@@ -1,4 +1,4 @@
-<MainWindow title="New widgets" width="640" height="480">
+<MainWindow title="New widgets">
     <MenuBar>
         <Menu label="File">
             <MenuItem label="Open" action="open" tooltip="Open a file"/>

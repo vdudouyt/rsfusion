@@ -1,4 +1,4 @@
-<MainWindow title="Model binding" width="400" height="300">
+<MainWindow title="Model binding">
     <VStack spacing="4">
         <TextField model="name"/>
         <TextArea model="name"/>

@@ -15,6 +15,7 @@ When my_mpsc is awaken from another thread, handleMessage is getting fired just 
 ## Common caveats to check
 * Min dimensions propagation: the user enters enormously large string => if changed widgets minimal dimensions don't fit the window anymore, it should be resized
 * High-DPI screens: some target UI infrastructures, such as qt5, already have high-DPI support - so there's nothing to do from our end. Others, like winapi, require DPI-aware computations on port's side.
+* When writing examples, avoid specifying main window/dialogs width and height - as this prevents us from checking if widgets natural sizes are getting respected
 
 ## Workflow
 * When committing, don't forget to include Co-Authored-By with actual model name. Eg: Co-authored-by: DeepSeek V4.1 Flash 1017 <noreply@deepseek.com>

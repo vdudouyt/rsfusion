@@ -1,4 +1,4 @@
-<MainWindow title="Progress dialog demo" width="520" height="200">
+<MainWindow title="Progress dialog demo">
     <VStack spacing="10">
         <Text>{{ status }}</Text>
         <Button onclick="#run">Run a long task…</Button>

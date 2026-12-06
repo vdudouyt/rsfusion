@@ -1,4 +1,4 @@
-<MainWindow title="Color dialog demo" width="480" height="200">
+<MainWindow title="Color dialog demo">
     <VStack spacing="10">
         <Text>{{ status }}</Text>
         <Button onclick="#pick">Choose a color…</Button>

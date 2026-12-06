@@ -1,4 +1,4 @@
-<MainWindow title="Tool bar demo" width="520" height="220">
+<MainWindow title="Tool bar demo">
     <ToolBar label="Main">
         <MenuItem label="Say hello" action="hello" tooltip="Show a greeting"/>
         <Separator/>

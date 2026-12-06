@@ -34,6 +34,11 @@
 //!   share is remembered, so the rest fills its space and showing it again
 //!   gives it the same share back.
 //!
+//! Panes never collapse: an [`NSSplitViewDelegate`] declines
+//! `splitView:canCollapseSubview:` and keeps each divider at least a few points
+//! away from either end of its neighbouring panes, mirroring Qt's
+//! `childrenCollapsible(false)`.
+//!
 //! A nested splitter is a pane of its outer splitter and only receives its
 //! final frame after the outer one has laid out. Its own first split is derived
 //! from stored pane rectangles once that frame is usable, which
@@ -47,12 +52,106 @@ use super::super::{support, AppKitBackend};
 use crate::tree::EltId;
 use crate::types::{PropKind, PropValue, Rect};
 use objc2::rc::Retained;
-use objc2_app_kit::{NSSplitView, NSSplitViewDividerStyle, NSView};
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2::runtime::ProtocolObject;
+use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{NSSplitView, NSSplitViewDelegate, NSSplitViewDividerStyle, NSView};
+use objc2_foundation::{NSInteger, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize};
+
+/// The smallest slice of a split a divider may leave for a pane, in points.
+/// Qt's `childrenCollapsible(false)` keeps the equivalent floor.
+const MIN_PANE: f64 = 8.0;
 
 /// Compare two divider positions: AppKit rounds frames to whole points, so a
 /// difference below half a point is not a drag.
 const POSITION_EPSILON: f64 = 0.5;
+
+define_class!(
+    /// Keeps panes from collapsing and from being dragged below [`MIN_PANE`].
+    ///
+    /// The protocol is main-thread-only, so the class is too. It carries no
+    /// state: the constraint can be read off the split view's own subviews.
+    // SAFETY: `NSObject` has no subclassing requirements, the class has no
+    // `Drop`, and AppKit only calls it on the main thread.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    struct SplitViewDelegate;
+
+    impl SplitViewDelegate {}
+
+    unsafe impl NSObjectProtocol for SplitViewDelegate {}
+
+    unsafe impl NSSplitViewDelegate for SplitViewDelegate {
+        #[unsafe(method(splitView:canCollapseSubview:))]
+        fn can_collapse(&self, _split_view: &NSSplitView, _subview: &NSView) -> bool {
+            // Mirrors QSplitter's `childrenCollapsible(false)`.
+            false
+        }
+
+        #[unsafe(method(splitView:constrainMinCoordinate:ofSubviewAt:))]
+        fn constrain_min(
+            &self,
+            split_view: &NSSplitView,
+            proposed: f64,
+            divider_index: NSInteger,
+        ) -> f64 {
+            let subviews = split_view.arrangedSubviews();
+            let Ok(index) = usize::try_from(divider_index) else {
+                return proposed;
+            };
+            if index >= subviews.count() {
+                return proposed;
+            }
+            let subview = subviews.objectAtIndex(index);
+            if subview.isHidden() {
+                return proposed;
+            }
+            let frame = subview.frame();
+            let start = if split_view.isVertical() {
+                frame.origin.x
+            } else {
+                frame.origin.y
+            };
+            proposed.max(start + MIN_PANE)
+        }
+
+        #[unsafe(method(splitView:constrainMaxCoordinate:ofSubviewAt:))]
+        fn constrain_max(
+            &self,
+            split_view: &NSSplitView,
+            proposed: f64,
+            divider_index: NSInteger,
+        ) -> f64 {
+            let Ok(index) = usize::try_from(divider_index) else {
+                return proposed;
+            };
+            let Some(index) = index.checked_add(1) else {
+                return proposed;
+            };
+            let subviews = split_view.arrangedSubviews();
+            if index >= subviews.count() {
+                return proposed;
+            }
+            let subview = subviews.objectAtIndex(index);
+            if subview.isHidden() {
+                return proposed;
+            }
+            let frame = subview.frame();
+            let end = if split_view.isVertical() {
+                frame.origin.x + frame.size.width
+            } else {
+                frame.origin.y + frame.size.height
+            };
+            proposed.min(end - MIN_PANE)
+        }
+    }
+);
+
+impl SplitViewDelegate {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = mtm.alloc::<Self>();
+        unsafe { msg_send![this, init] }
+    }
+}
 
 /// The panes, their shares and last layout rectangles of one splitter. Kept
 /// here rather than in the backend because it is entirely a splitter concern,
@@ -121,6 +220,11 @@ pub(super) fn create(backend: &mut AppKitBackend, id: EltId, parent: &NSView) ->
     // pane must take it out of the split without taking the view itself out of
     // the split view.
     split.setArrangesAllSubviews(false);
+
+    let delegate = SplitViewDelegate::new(backend.mtm());
+    split.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    // `delegate` is a weak property, so the backend has to keep it alive.
+    backend.retain_target(id, delegate);
 
     parent.addSubview(&split);
 

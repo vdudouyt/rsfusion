@@ -8,6 +8,9 @@
 //! Clicking is handled by the field's delegate's
 //! `textView:clickedOnLink:atIndex:`, which hands the URL to `NSWorkspace`.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use super::super::{support, AppKitBackend};
 use crate::tree::EltId;
 use crate::types::{PropKind, PropValue};
@@ -23,6 +26,12 @@ use objc2_foundation::{
     NSAttributedString, NSMutableAttributedString, NSNumber, NSObject, NSObjectProtocol, NSRange,
     NSString, NSUInteger, NSURL,
 };
+
+thread_local! {
+    /// The URL each `<Hyperlink>` was last given. It may arrive before or after
+    /// the text, so both messages rebuild the label from this plus `texts`.
+    static HREFS: RefCell<HashMap<EltId, String>> = RefCell::new(HashMap::new());
+}
 
 define_class!(
     /// Opens the clicked link with the workspace's default application.
@@ -65,6 +74,9 @@ impl HyperlinkDelegate {
 
 pub(super) fn create(backend: &mut AppKitBackend, id: EltId, parent: &NSView) -> Retained<NSView> {
     let mtm = backend.mtm();
+    HREFS.with(|hrefs| {
+        hrefs.borrow_mut().remove(&id);
+    });
     let field = NSTextField::labelWithString(&NSString::from_str(""), mtm);
     // QA1487: both are needed, or a hyperlink will not accept a mouse-down.
     field.setSelectable(true);
@@ -109,7 +121,17 @@ pub(super) fn apply(
             if unchanged {
                 return true;
             }
-            let attributed = link_text(text);
+            let href = HREFS.with(|hrefs| hrefs.borrow().get(&id).cloned());
+            let attributed = link_text(text, href.as_deref());
+            field.setAttributedStringValue(&attributed);
+            true
+        }
+        (PropKind::Href, PropValue::Text(url)) => {
+            HREFS.with(|hrefs| {
+                hrefs.borrow_mut().insert(id, url.clone());
+            });
+            let text = backend.texts.get(&id).cloned().unwrap_or_default();
+            let attributed = link_text(&text, Some(url));
             field.setAttributedStringValue(&attributed);
             true
         }
@@ -117,31 +139,27 @@ pub(super) fn apply(
     }
 }
 
-/// A blue, underlined string carrying the link attribute. The URL is the text
-/// itself: `href` is parse-validated by the macro but reaches no backend.
-fn link_text(text: &str) -> Retained<NSAttributedString> {
+/// The label's attributed string: an anchor when `href` names a URL, plain
+/// text otherwise. Before `href` existed the visible text doubled as the URL,
+/// which made `"a link"` a broken link.
+fn link_text(text: &str, href: Option<&str>) -> Retained<NSAttributedString> {
     let string = support::ns_string(text);
     let attributed =
         NSMutableAttributedString::initWithString(NSMutableAttributedString::alloc(), &string);
     let length = attributed.length();
-    if length > 0 {
+    let url = href.and_then(|href| {
+        if href.is_empty() {
+            None
+        } else {
+            NSURL::URLWithString(&support::ns_string(href))
+        }
+    });
+    if let (Some(url), true) = (url, length > 0) {
         let range = NSRange::from(0..length);
-        let url = NSURL::URLWithString(&string);
         let color = NSColor::linkColor();
         let underline = NSNumber::numberWithInt(1);
         unsafe {
-            match &url {
-                Some(url) => {
-                    attributed.addAttribute_value_range(NSLinkAttributeName, as_object(url), range);
-                }
-                None => {
-                    attributed.addAttribute_value_range(
-                        NSLinkAttributeName,
-                        as_object(&string),
-                        range,
-                    );
-                }
-            }
+            attributed.addAttribute_value_range(NSLinkAttributeName, as_object(&url), range);
             attributed.addAttribute_value_range(
                 NSForegroundColorAttributeName,
                 as_object(&color),

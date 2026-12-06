@@ -162,6 +162,8 @@ pub enum PropKind {
     Orientation,
     /// The page step of a scroll bar, in the same units as its value.
     PageStep,
+    /// The URL a `<Hyperlink>` opens.
+    Href,
 }
 
 /// A font chosen through `FontDialog`. Only the portable subset that maps onto

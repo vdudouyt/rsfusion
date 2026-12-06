@@ -114,7 +114,7 @@ pub struct Text {
 pub struct Hyperlink {
     #[prop(text, message = Text)]
     pub text: Scalar<String>,
-    #[prop]
+    #[prop(message = Href)]
     pub href: Scalar<String>,
 }
 

@@ -396,9 +396,10 @@ impl Ctx {
                 let value = LitStr::new(value, Span::call_site());
                 Ok(quote!(#expr.rowmenu(#value)))
             }
-            // The current Hyperlink declaration accepts `href` but no backend
-            // message carries it, so it is parse-validated and otherwise inert.
-            "href" => Ok(expr),
+            "href" => {
+                let value = LitStr::new(value, Span::call_site());
+                Ok(quote!(#expr.attr(widgetlab::types::PropKind::Href, #value)))
+            }
             "spacing" => {
                 let value = int_i32(value)?;
                 Ok(quote!(#expr.spacing(#value)))

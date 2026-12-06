@@ -110,6 +110,12 @@ fn content_props_reach_the_backend() {
         PropKind::Text,
         PropValue::Text("a link".into())
     ));
+    assert!(has(
+        &props,
+        WidgetKind::Hyperlink,
+        PropKind::Href,
+        PropValue::Text("https://example.invalid".into())
+    ));
 
     // `#[items]` fields: `<Option>`/`<Tab>` text and `<Column name=…>`.
     assert!(has(

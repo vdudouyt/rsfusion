@@ -1293,6 +1293,11 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
         self.text_attr(PropKind::Placeholder, value)
     }
 
+    /// The URL a `<Hyperlink>` opens.
+    pub fn href(self, value: impl Into<TextSource<S>>) -> Self {
+        self.text_attr(PropKind::Href, value)
+    }
+
     pub fn password(self, value: bool) -> Self {
         self.attr(PropKind::Password, value)
     }

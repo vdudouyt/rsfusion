@@ -163,6 +163,8 @@ pub struct Qt5Backend {
     font_metrics: *mut QFontMetrics,
     window_size: Option<(c_int, c_int)>,
     texts: HashMap<EltId, String>,
+    /// The URL of each `<Hyperlink>`, so a later `Text` update keeps its anchor.
+    hrefs: HashMap<EltId, String>,
     /// Window widgets from the main window outwards, one entry per open dialog.
     /// New widgets are parented to the top entry, and `exec_modal`/`end_modal`
     /// act on it, so nested dialogs unwind in order.
@@ -212,6 +214,7 @@ impl Qt5Backend {
             font_metrics: std::ptr::null_mut(),
             window_size: None,
             texts: HashMap::new(),
+            hrefs: HashMap::new(),
             window_stack: Vec::new(),
             resize_filter: None,
             wake_state: Arc::new(WakeState::new()),
@@ -740,9 +743,12 @@ impl Qt5Backend {
                         let qs = QString::from_str(&s);
                         QAbstractButton_setText(widget as *mut QPushButton, &qs);
                     }
-                    WidgetKind::Text | WidgetKind::Image | WidgetKind::Hyperlink => {
+                    WidgetKind::Text | WidgetKind::Image => {
                         let qs = QString::from_str(&s);
                         QLabel_setText(widget as *mut QLabel, &qs);
+                    }
+                    WidgetKind::Hyperlink => {
+                        self.update_hyperlink(id, widget);
                     }
                     WidgetKind::TextField => {
                         let qs = QString::from_str(&s);
@@ -773,6 +779,12 @@ impl Qt5Backend {
                         }
                     }
                     _ => {}
+                }
+            }
+            (PropKind::Href, PropValue::Text(url)) => {
+                if widget_kind == WidgetKind::Hyperlink {
+                    self.hrefs.insert(id, url);
+                    self.update_hyperlink(id, widget);
                 }
             }
             (PropKind::Title, PropValue::Text(s)) => match widget_kind {
@@ -1764,6 +1776,7 @@ impl Services for Qt5Backend {
                     }
                     self.kinds.remove(&id);
                     self.texts.remove(&id);
+                    self.hrefs.remove(&id);
                     self.combo_options.remove(&id);
                     self.ranges.remove(&id);
                     self.tab_selected.remove(&id);
@@ -2433,6 +2446,22 @@ impl Backend for Qt5Backend {
 }
 
 impl Qt5Backend {
+    /// Render a hyperlink label as rich text: an anchor when the template gave
+    /// it an `href=`, plain (escaped) text otherwise.
+    unsafe fn update_hyperlink(&self, id: EltId, widget: *mut c_void) {
+        let text = self.texts.get(&id).cloned().unwrap_or_default();
+        let markup = match self.hrefs.get(&id) {
+            Some(href) if !href.is_empty() => format!(
+                "<a href=\"{}\">{}</a>",
+                html_escape(href),
+                html_escape(&text)
+            ),
+            _ => html_escape(&text),
+        };
+        let qs = QString::from_str(&markup);
+        QLabel_setText(widget as *mut QLabel, &qs);
+    }
+
     fn get_text_for_widget(&self, id: EltId) -> String {
         self.texts.get(&id).cloned().unwrap_or_default()
     }
@@ -2506,4 +2535,20 @@ mod tests {
         let markup = parse_cell_markup("\u{1}progress=9999\u{2}");
         assert_eq!(markup.progress, Some(1000));
     }
+}
+
+/// Escape the five characters that would otherwise be read as rich-text markup.
+fn html_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
 }

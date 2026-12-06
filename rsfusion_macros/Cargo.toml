@@ -2,6 +2,8 @@
 name = "rsfusion_macros"
 version = "0.1.0"
 edition = "2021"
+description = "Procedural macros for rsfusion, the reactive native UI framework for Rust"
+license = "MIT"
 
 [lib]
 proc-macro = true

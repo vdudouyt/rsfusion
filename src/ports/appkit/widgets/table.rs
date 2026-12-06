@@ -17,25 +17,42 @@
 //! They scroll with the document because the table is the scroll view's
 //! document view, and they are detached when their table is destroyed or
 //! refilled away.
+//!
+//! Cell strings may also carry the decoration markup Qt's table understands:
+//! `\u{1}icon=…;fg=#rrggbb;bg=#rrggbb;bold=1;align=right;progress=123\u{2}text`.
+//! The prefix is parsed here (the Qt5 port is the specification) and turned
+//! into a real `NSTableCellView` with an optional background box, icon view,
+//! styled label or `NSProgressIndicator`. `rowheight` overrides are collected
+//! per row and reported through the delegate's `tableView:heightOfRow:`.
+//!
+//! A column set with fixed widths wider than the viewport scrolls sideways:
+//! the table's frame grows to the sum of the columns and the scroll view keeps
+//! a horizontal scroller. Legacy scrollers are requested so the vertical one
+//! reserves its own strip instead of covering the rightmost column.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use super::super::{support, AppKitBackend};
 use crate::tree::{EltId, Event};
-use crate::types::{PropKind, PropValue, QueryKind};
+use crate::types::{Color, PropKind, PropValue, QueryKind};
 
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
-use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBorderType, NSControlTextEditingDelegate, NSEvent,
-    NSLineBreakMode, NSScrollView, NSTableColumn, NSTableColumnResizingOptions, NSTableHeaderView,
-    NSTableView, NSTableViewColumnAutoresizingStyle, NSTableViewDataSource, NSTableViewDelegate,
-    NSTableViewGridLineStyle, NSTextAlignment, NSTextField, NSView, NSWindowOrderingMode,
+    NSAutoresizingMaskOptions, NSBorderType, NSBox, NSBoxType, NSColor, NSControlSize,
+    NSControlTextEditingDelegate, NSEvent, NSFont, NSFontAttributeName,
+    NSForegroundColorAttributeName, NSImage, NSImageView, NSLineBreakMode, NSProgressIndicator,
+    NSProgressIndicatorStyle, NSScrollView, NSScrollerStyle, NSTableCellView, NSTableColumn,
+    NSTableColumnResizingOptions, NSTableHeaderView, NSTableView,
+    NSTableViewColumnAutoresizingStyle, NSTableViewDataSource, NSTableViewDelegate,
+    NSTableViewGridLineStyle, NSTextAlignment, NSTextField, NSTitlePosition, NSView,
+    NSWindowOrderingMode,
 };
 use objc2_foundation::{
-    NSMutableIndexSet, NSNotification, NSObjectProtocol, NSPoint, NSRect, NSSize,
+    NSAttributedString, NSData, NSMutableAttributedString, NSMutableIndexSet, NSNotification,
+    NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize,
 };
 
 /// One column's declaration. Kept here because a native column only stores its
@@ -64,6 +81,9 @@ struct TableState {
     no_selection: bool,
     /// Native widgets placed in cells, keyed by `(row, column)`.
     cells: HashMap<(usize, usize), EltId>,
+    /// Per-row heights carried by a cell's `rowheight=` markup. A row that
+    /// declares the table's default height has no entry.
+    row_height_overrides: HashMap<usize, i32>,
 }
 
 impl Default for TableState {
@@ -81,6 +101,7 @@ impl Default for TableState {
             header: true,
             no_selection: false,
             cells: HashMap::new(),
+            row_height_overrides: HashMap::new(),
         }
     }
 }
@@ -138,7 +159,7 @@ define_class!(
         #[unsafe(method_id(tableView:viewForTableColumn:row:))]
         fn view_for(
             &self,
-            _table_view: &NSTableView,
+            table_view: &NSTableView,
             table_column: Option<&NSTableColumn>,
             row: isize,
         ) -> Option<Retained<NSView>> {
@@ -146,8 +167,8 @@ define_class!(
                 let row = usize::try_from(row).ok()?;
                 let column = column_index(table_column)?;
                 let id = self.ivars().id;
-                let (mut text, align, wrap, has_widget) = with_state(id, |state| {
-                    let text = state
+                let (raw, align, wrap, has_widget) = with_state(id, |state| {
+                    let raw = state
                         .rows
                         .get(row)
                         .and_then(|row| row.get(column))
@@ -158,28 +179,22 @@ define_class!(
                         .get(column)
                         .map_or(NSTextAlignment::Left, |spec| spec.align);
                     (
-                        text,
+                        raw,
                         align,
                         state.word_wrap,
                         state.cells.contains_key(&(row, column)),
                     )
                 });
+                let mut markup = parse_cell_markup(&raw);
                 // A native cell widget draws the cell; the label underneath must
                 // not show its text around the widget's edges.
                 if has_widget {
-                    text.clear();
+                    markup.text.clear();
                 }
                 let mtm = MainThreadMarker::new().expect("table delegate runs on the main thread");
-                let label = NSTextField::labelWithString(&support::ns_string(&text), mtm);
-                label.setAlignment(align);
-                label.setUsesSingleLineMode(!wrap);
-                label.setLineBreakMode(if wrap {
-                    NSLineBreakMode::ByWordWrapping
-                } else {
-                    NSLineBreakMode::ByTruncatingTail
-                });
-                label.setMaximumNumberOfLines(if wrap { 0 } else { 1 });
-                Some(Retained::into_super(Retained::into_super(label)))
+                Some(make_cell_view(
+                    table_view, row, column, &markup, align, wrap, mtm,
+                ))
             })()
         }
 
@@ -207,6 +222,16 @@ define_class!(
         #[unsafe(method(tableView:shouldSelectRow:))]
         fn should_select_row(&self, _table_view: &NSTableView, _row: isize) -> bool {
             with_state(self.ivars().id, |state| !state.no_selection)
+        }
+
+        #[unsafe(method(tableView:heightOfRow:))]
+        fn height_of_row(&self, _table_view: &NSTableView, row: isize) -> f64 {
+            with_state(self.ivars().id, |state| {
+                usize::try_from(row)
+                    .ok()
+                    .and_then(|row| state.row_height_overrides.get(&row).copied())
+                    .map_or(state.row_height, |height| height as f64)
+            })
         }
 
         #[unsafe(method(tableView:didClickTableColumn:))]
@@ -359,6 +384,9 @@ pub(super) fn create(backend: &mut AppKitBackend, id: EltId, parent: &NSView) ->
     );
     scroll.setHasVerticalScroller(true);
     scroll.setHasHorizontalScroller(false);
+    // Legacy scrollers reserve their own strip, so an overlay vertical scroller
+    // cannot hide the rightmost column of a wide table.
+    scroll.setScrollerStyle(NSScrollerStyle::Legacy);
     scroll.setBorderType(NSBorderType::BezelBorder);
     scroll.setDrawsBackground(true);
     scroll.setAutohidesScrollers(true);
@@ -456,6 +484,7 @@ pub(super) fn apply(
             let resized = with_state(id, |state| {
                 let resized = state.rows.len() != rows.len();
                 state.rows = rows.clone();
+                state.row_height_overrides = collect_row_heights(rows, state.row_height);
                 resized
             });
             let was_suppressed = backend.suppress_echo;
@@ -524,6 +553,16 @@ pub(super) fn apply(
             let height = (*height).clamp(0, i32::MAX as i64) as f64;
             with_state(id, |state| state.row_height = height);
             table.setRowHeight(height);
+            // Rows without an override follow the delegate back to the new
+            // default; overriding rows keep their marked height.
+            let row_count = with_state(id, |state| state.rows.len());
+            if row_count > 0 {
+                let indexes = NSMutableIndexSet::indexSet();
+                for row in 0..row_count {
+                    indexes.addIndex(row);
+                }
+                table.noteHeightOfRowsWithIndexesChanged(&indexes);
+            }
             layout_cells(backend, id, scroll, false);
             true
         }
@@ -549,6 +588,333 @@ fn parse_alignment(value: Option<&str>) -> NSTextAlignment {
     }
 }
 
+/// A cell string's optional decoration prefix, mirroring the Qt5 port:
+/// `\u{1}icon=…;fg=#rrggbb;bg=#rrggbb;bold=1;align=right;progress=123\u{2}text`.
+#[derive(Default)]
+struct CellMarkup {
+    icon: Option<String>,
+    fg: Option<Color>,
+    bg: Option<Color>,
+    bold: bool,
+    align: Option<NSTextAlignment>,
+    /// Tenths of a percent, as the progress bar's 0..1000 range.
+    progress: Option<i32>,
+    /// Draw the progress bar disabled/grey (paused or errored torrents).
+    disabled: bool,
+    /// Explicit height for this row.
+    rowheight: Option<i32>,
+    text: String,
+}
+
+fn parse_cell_markup(raw: &str) -> CellMarkup {
+    let Some(rest) = raw.strip_prefix('\u{1}') else {
+        return CellMarkup {
+            text: raw.to_string(),
+            ..CellMarkup::default()
+        };
+    };
+    let Some(end) = rest.find('\u{2}') else {
+        // An opening marker without its closing one is literal text.
+        return CellMarkup {
+            text: raw.to_string(),
+            ..CellMarkup::default()
+        };
+    };
+    let mut markup = CellMarkup {
+        text: rest[end + 1..].to_string(),
+        ..CellMarkup::default()
+    };
+    for pair in rest[..end].split(';') {
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim() {
+            "icon" => markup.icon = Some(value.to_string()),
+            "fg" => markup.fg = parse_hex_color(value),
+            "bg" => markup.bg = parse_hex_color(value),
+            "bold" => markup.bold = value == "1" || value == "true",
+            "align" => markup.align = Some(parse_alignment(Some(value))),
+            "progress" => markup.progress = value.parse::<i32>().ok().map(|v| v.clamp(0, 1000)),
+            "disabled" => markup.disabled = value == "1" || value == "true",
+            "rowheight" => markup.rowheight = value.parse::<i32>().ok().filter(|v| *v > 0),
+            _ => {}
+        }
+    }
+    markup
+}
+
+/// `#rrggbb`, or `#aarrggbb` (the alpha is ignored: the cell's colours are
+/// opaque).
+fn parse_hex_color(value: &str) -> Option<Color> {
+    let hex = value.strip_prefix('#')?;
+    let hex = if hex.len() == 8 { &hex[2..] } else { hex };
+    if hex.len() != 6 {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some(Color::Custom(byte(0)?, byte(2)?, byte(4)?))
+}
+
+/// Collect the explicit row heights from the cells of `rows`. The last cell in
+/// a row carrying `rowheight=` wins, and a value equal to the table's default
+/// needs no override.
+fn collect_row_heights(rows: &[Vec<String>], default: f64) -> HashMap<usize, i32> {
+    let mut heights = HashMap::new();
+    for (row, cells) in rows.iter().enumerate() {
+        let mut height = None;
+        for raw in cells {
+            let markup = parse_cell_markup(raw);
+            if markup.rowheight.is_some() {
+                height = markup.rowheight;
+            }
+        }
+        if let Some(height) = height {
+            if height as f64 != default {
+                heights.insert(row, height);
+            }
+        }
+    }
+    heights
+}
+
+/// Build the `NSTableCellView` one cell asks for: background, icon, styled
+/// label, or a progress bar when the markup carries `progress=`.
+fn make_cell_view(
+    table_view: &NSTableView,
+    row: usize,
+    column: usize,
+    markup: &CellMarkup,
+    column_align: NSTextAlignment,
+    wrap: bool,
+    mtm: MainThreadMarker,
+) -> Retained<NSView> {
+    let cell = table_view.frameOfCellAtColumn_row(column as isize, row as isize);
+    let width = if cell.size.width > 0.0 {
+        cell.size.width
+    } else {
+        table_view.rectOfColumn(column as isize).size.width.max(1.0)
+    };
+    let height = if cell.size.height > 0.0 {
+        cell.size.height
+    } else {
+        table_view.rowHeight().max(1.0)
+    };
+    let bounds = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, height));
+    let view = NSTableCellView::initWithFrame(mtm.alloc(), bounds);
+
+    if let Some(bg) = markup.bg {
+        let background = NSBox::initWithFrame(mtm.alloc(), bounds);
+        background.setBoxType(NSBoxType::Custom);
+        background.setTitlePosition(NSTitlePosition::NoTitle);
+        background.setTransparent(false);
+        background.setBorderWidth(0.0);
+        background.setCornerRadius(0.0);
+        background.setContentViewMargins(NSSize::new(0.0, 0.0));
+        background.setFillColor(&ns_color(bg));
+        background.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        view.addSubview(&background);
+    }
+
+    if let Some(progress) = markup.progress {
+        let bar_height = (height - 6.0).clamp(6.0, 20.0);
+        let bar = NSProgressIndicator::initWithFrame(
+            mtm.alloc(),
+            NSRect::new(
+                NSPoint::new(4.0, (height - bar_height) / 2.0),
+                NSSize::new((width - 8.0).max(1.0), bar_height),
+            ),
+        );
+        bar.setStyle(NSProgressIndicatorStyle::Bar);
+        bar.setIndeterminate(false);
+        bar.setMinValue(0.0);
+        bar.setMaxValue(1000.0);
+        bar.setDoubleValue(progress as f64);
+        bar.setControlSize(NSControlSize::Small);
+        // `NSProgressIndicator` is a plain `NSView` (no `setEnabled:`), so a
+        // disabled cell is shown dimmed, which is how the Qt bar reads too.
+        if markup.disabled {
+            bar.setAlphaValue(0.4);
+        }
+        bar.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewMinYMargin
+                | NSAutoresizingMaskOptions::ViewMaxYMargin,
+        );
+        view.addSubview(&bar);
+        return Retained::into_super(view);
+    }
+
+    let label = NSTextField::labelWithString(&support::ns_string(&markup.text), mtm);
+    label.setUsesSingleLineMode(!wrap);
+    label.setLineBreakMode(if wrap {
+        NSLineBreakMode::ByWordWrapping
+    } else {
+        NSLineBreakMode::ByTruncatingTail
+    });
+    label.setMaximumNumberOfLines(if wrap { 0 } else { 1 });
+    label.sizeToFit();
+    let natural = label.frame().size.height.max(1.0);
+
+    let mut icon_width = 0.0;
+    let mut icon_view = None;
+    if let Some(name) = &markup.icon {
+        if let Some(bytes) = crate::icon::icon_bytes(name) {
+            let data = NSData::with_bytes(bytes);
+            if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
+                let (pixel_width, pixel_height) = png_pixels(bytes).unwrap_or_else(|| {
+                    let size = image.size();
+                    (size.width as u32, size.height as u32)
+                });
+                // Embedded PNGs are 1x. Shrink an icon that would not fit the
+                // row, but never stretch a small one.
+                let scale = ((height - 8.0) / pixel_height as f64).clamp(0.1, 1.0);
+                let icon_height = (pixel_height as f64 * scale).max(1.0);
+                icon_width = (pixel_width as f64 * scale).max(1.0);
+                image.setSize(NSSize::new(icon_width, icon_height));
+                let image_view = NSImageView::initWithFrame(
+                    mtm.alloc(),
+                    NSRect::new(NSPoint::new(4.0, 0.0), NSSize::new(icon_width, icon_height)),
+                );
+                image_view.setImage(Some(&image));
+                icon_view = Some((image_view, icon_height));
+                icon_width += 4.0;
+            }
+        }
+    }
+
+    let text_x = if icon_width > 0.0 {
+        icon_width + 4.0
+    } else {
+        4.0
+    };
+    let label_width = (width - text_x - 4.0).max(1.0);
+    // `NSTextField` draws its line at the top of a frame taller than the text,
+    // so a row made tall by `rowheight=` would leave the text hanging above a
+    // centred icon. A single line (the common case) is therefore given its
+    // natural height and centred; a block that really wraps keeps filling the
+    // cell and starts at its top, like the rest of the port's labels.
+    let fitted = label.sizeThatFits(NSSize::new(label_width, height));
+    let centered = !wrap || fitted.height <= natural * 1.25;
+    let block_height = if centered {
+        natural.min(height)
+    } else {
+        height
+    };
+    let block_y = if centered {
+        (height - block_height) / 2.0
+    } else {
+        0.0
+    };
+
+    if let Some((image_view, icon_height)) = icon_view {
+        let icon_y = if centered {
+            block_y + ((block_height - icon_height) / 2.0).max(0.0)
+        } else {
+            ((natural - icon_height) / 2.0).max(0.0)
+        };
+        image_view.setFrame(NSRect::new(
+            NSPoint::new(4.0, icon_y),
+            NSSize::new(icon_width - 4.0, icon_height),
+        ));
+        image_view.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewMaxXMargin
+                | NSAutoresizingMaskOptions::ViewMinYMargin
+                | NSAutoresizingMaskOptions::ViewMaxYMargin,
+        );
+        view.addSubview(&image_view);
+    }
+
+    label.setFrame(NSRect::new(
+        NSPoint::new(text_x, block_y),
+        NSSize::new(label_width, block_height),
+    ));
+    label.setAutoresizingMask(if centered {
+        NSAutoresizingMaskOptions::ViewWidthSizable
+            | NSAutoresizingMaskOptions::ViewMinYMargin
+            | NSAutoresizingMaskOptions::ViewMaxYMargin
+    } else {
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable
+    });
+    if markup.bold || markup.fg.is_some() {
+        let styled = styled_text(&markup.text, markup.bold, markup.fg, &label);
+        label.setAttributedStringValue(&styled);
+    }
+    label.setAlignment(markup.align.unwrap_or(column_align));
+    view.addSubview(&label);
+    Retained::into_super(view)
+}
+
+/// The label text with a bold face and/or a foreground colour. The paragraph
+/// alignment is left to the label's own `alignment` property.
+fn styled_text(
+    text: &str,
+    bold: bool,
+    fg: Option<Color>,
+    label: &NSTextField,
+) -> Retained<NSAttributedString> {
+    let string = support::ns_string(text);
+    let attributed =
+        NSMutableAttributedString::initWithString(NSMutableAttributedString::alloc(), &string);
+    let length = attributed.length();
+    if length > 0 {
+        let range = NSRange::from(0..length);
+        let size = label
+            .font()
+            .map_or(NSFont::labelFontSize(), |font| font.pointSize());
+        let font = if bold {
+            NSFont::boldSystemFontOfSize(size)
+        } else {
+            NSFont::systemFontOfSize(size)
+        };
+        let color = fg.map_or_else(NSColor::labelColor, ns_color);
+        unsafe {
+            attributed.addAttribute_value_range(NSFontAttributeName, as_object(&*font), range);
+            attributed.addAttribute_value_range(
+                NSForegroundColorAttributeName,
+                as_object(&*color),
+                range,
+            );
+        }
+    }
+    Retained::into_super(attributed)
+}
+
+fn ns_color(color: Color) -> Retained<NSColor> {
+    match color {
+        Color::Custom(red, green, blue) => NSColor::colorWithCalibratedRed_green_blue_alpha(
+            red as f64 / 255.0,
+            green as f64 / 255.0,
+            blue as f64 / 255.0,
+            1.0,
+        ),
+        Color::White => NSColor::whiteColor(),
+        Color::Red => NSColor::redColor(),
+        Color::Green => NSColor::greenColor(),
+        Color::Blue => NSColor::blueColor(),
+        Color::Inherit | Color::Black => NSColor::blackColor(),
+    }
+}
+
+/// Erase the static type of an object for an untyped attribute value.
+fn as_object<T: objc2::Message>(object: &T) -> &AnyObject {
+    unsafe { &*(object as *const T as *const AnyObject) }
+}
+
+/// The pixel dimensions in a PNG's IHDR chunk, like the `<Image>` widget.
+fn png_pixels(bytes: &[u8]) -> Option<(u32, u32)> {
+    const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+    if bytes.len() < 24 || &bytes[..8] != SIGNATURE || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let width = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+    let height = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+    Some((width, height))
+}
+
 fn parse_columns(columns: &[Vec<String>]) -> Vec<ColumnSpec> {
     columns
         .iter()
@@ -568,20 +934,22 @@ fn parse_columns(columns: &[Vec<String>]) -> Vec<ColumnSpec> {
         .collect()
 }
 
-/// Divide the viewport width among the columns.
+/// Divide the viewport width among the columns and report the document width
+/// they need.
 ///
 /// With no fixed widths the weights split the whole width. Once a column pins
 /// a width, the columns are sized exactly: the last one takes any remainder
 /// while the total still fits. A total that does not fit keeps its widths and
-/// is clipped; the demos only use weights, so this is the conservative arm.
-fn column_widths(specs: &[ColumnSpec], usable: i32) -> Vec<i32> {
+/// becomes the document width, which is what makes the table scroll sideways
+/// instead of clipping.
+fn column_widths(specs: &[ColumnSpec], usable: i32) -> (Vec<i32>, i32) {
     if specs.is_empty() || usable <= 0 {
-        return vec![0; specs.len()];
+        return (vec![0; specs.len()], 0);
     }
     let has_fixed = specs.iter().any(|spec| spec.width > 0);
     if !has_fixed {
         let weights: Vec<i32> = specs.iter().map(|spec| spec.weight).collect();
-        return crate::layout::column_widths(&weights, usable);
+        return (crate::layout::column_widths(&weights, usable), usable);
     }
 
     let mut widths: Vec<i32> = specs.iter().map(|spec| spec.width.max(0)).collect();
@@ -610,13 +978,14 @@ fn column_widths(specs: &[ColumnSpec], usable: i32) -> Vec<i32> {
         }
     }
 
-    let total: i32 = widths.iter().sum();
+    let mut total: i32 = widths.iter().sum();
     if total <= usable {
         if let Some(last) = widths.len().checked_sub(1) {
             widths[last] += usable - total;
         }
+        total = usable;
     }
-    widths
+    (widths, total)
 }
 
 /// Recompute the native column widths against the scroll view's viewport.
@@ -641,7 +1010,7 @@ fn refit_columns(id: EltId, scroll: &NSScrollView) {
         }
     }
 
-    let widths = column_widths(&specs, usable);
+    let (widths, total) = column_widths(&specs, usable);
     let columns = table.tableColumns();
     if columns.count() != widths.len() {
         return;
@@ -650,6 +1019,17 @@ fn refit_columns(id: EltId, scroll: &NSScrollView) {
         let column = columns.objectAtIndex(i);
         column.setWidth(width.max(1) as f64);
     }
+
+    // A fixed-width set wider than the viewport grows the document view and
+    // asks for a horizontal scroller; one that fits shrinks back to the
+    // viewport so no stale scroll range remains.
+    let document_width = total.max(usable) as f64;
+    let current = table.frame().size;
+    if (current.width - document_width).abs() > 0.5 {
+        table.setFrameSize(NSSize::new(document_width, current.height));
+    }
+    scroll.setHasHorizontalScroller(total > usable);
+
     with_state(id, |state| state.refit = Some((usable, specs)));
 }
 
@@ -771,4 +1151,52 @@ pub(super) fn forget(backend: &mut AppKitBackend, id: EltId) {
             state.cells.retain(|_, child| *child != id);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cell_prefix_is_split_into_its_parts() {
+        let markup = parse_cell_markup(
+            "\u{1}icon=/tmp/x.png;fg=#2da44e;bg=#aaf7f7f7;bold=1;align=right;progress=123;disabled=1;rowheight=31\u{2}hello",
+        );
+        assert_eq!(markup.icon.as_deref(), Some("/tmp/x.png"));
+        assert_eq!(markup.fg, Some(Color::Custom(0x2d, 0xa4, 0x4e)));
+        // Eight-digit colours drop their alpha.
+        assert_eq!(markup.bg, Some(Color::Custom(0xf7, 0xf7, 0xf7)));
+        assert!(markup.bold);
+        assert_eq!(markup.align, Some(NSTextAlignment::Right));
+        assert_eq!(markup.progress, Some(123));
+        assert!(markup.disabled);
+        assert_eq!(markup.rowheight, Some(31));
+        assert_eq!(markup.text, "hello");
+    }
+
+    #[test]
+    fn a_plain_cell_is_all_text() {
+        let markup = parse_cell_markup("plain");
+        assert_eq!(markup.text, "plain");
+        assert!(markup.progress.is_none() && markup.icon.is_none());
+    }
+
+    #[test]
+    fn a_progress_value_is_clamped() {
+        let markup = parse_cell_markup("\u{1}progress=9999\u{2}");
+        assert_eq!(markup.progress, Some(1000));
+    }
+
+    #[test]
+    fn a_row_height_equal_to_the_default_needs_no_override() {
+        let rows = vec![
+            vec!["\u{1}rowheight=40\u{2}a".to_string()],
+            vec!["\u{1}rowheight=24\u{2}b".to_string()],
+            vec!["plain".to_string()],
+        ];
+        let heights = collect_row_heights(&rows, 24.0);
+        assert_eq!(heights.get(&0), Some(&40));
+        assert_eq!(heights.get(&1), None);
+        assert_eq!(heights.get(&2), None);
+    }
 }

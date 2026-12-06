@@ -12,8 +12,8 @@
 use super::super::{support, targets, AppKitBackend};
 use crate::tree::EltId;
 use crate::types::{PropKind, PropValue};
+use objc2::msg_send;
 use objc2::rc::Retained;
-use objc2::{msg_send, MainThreadMarker};
 use objc2_app_kit::{NSSecureTextField, NSTextField, NSView};
 use objc2_foundation::NSString;
 

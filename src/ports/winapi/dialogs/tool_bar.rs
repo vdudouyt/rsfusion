@@ -6,7 +6,7 @@
 //! Common Controls 6.0 look as the rest of the window, and makes the click path
 //! a normal `WM_COMMAND`.
 
-use super::super::{sm, support, Win32Backend};
+use super::super::{icons, sm, support, Win32Backend};
 use crate::toolbar::ToolBarConfig;
 use crate::tree::{EltId, Event};
 use std::cell::RefCell;
@@ -114,6 +114,21 @@ pub(crate) fn install(backend: &mut Win32Backend, root: EltId, config: &ToolBarC
         if item.checked == Some(true) {
             sm(hwnd, BM_SETCHECK, WPARAM(BST_CHECKED.0 as usize), LPARAM(0));
         }
+        let mut icon_width = 0;
+        if let Some(name) = &item.icon {
+            if let Some(image) = crate::icon::icon_bytes(name).and_then(icons::Rgba::from_png) {
+                if let Some(icon) = image.to_icon() {
+                    sm(
+                        hwnd,
+                        BM_SETIMAGE,
+                        WPARAM(IMAGE_ICON.0 as usize),
+                        LPARAM(icon.0 as isize),
+                    );
+                    backend.window_icons.push(icon);
+                    icon_width = 22;
+                }
+            }
+        }
         let width = {
             let mut size = windows::Win32::Foundation::SIZE::default();
             let dc = unsafe { GetDC(Some(hwnd)) };
@@ -125,7 +140,7 @@ pub(crate) fn install(backend: &mut Win32Backend, root: EltId, config: &ToolBarC
                 SelectObject(dc, old);
                 ReleaseDC(Some(hwnd), dc);
             }
-            (size.cx + 18).max(48)
+            (size.cx + 18 + icon_width).max(48)
         };
         buttons.push(Button {
             hwnd,

@@ -176,6 +176,7 @@ pub(crate) fn on_size(backend: &mut Win32Backend, hwnd: HWND) {
             Some(WidgetKind::Table) => table::on_size(backend, id, hwnd),
             Some(WidgetKind::Tree) => tree::on_size(backend, id, hwnd),
             Some(WidgetKind::Splitter) => splitter::on_size(backend, id, hwnd),
+            Some(WidgetKind::ProgressBar) => progress_bar::on_size(backend, hwnd),
             _ => {}
         }
     }

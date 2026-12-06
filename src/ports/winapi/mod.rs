@@ -109,6 +109,7 @@ pub(super) enum Role {
     DoubleSpin,
     ProgressDialog,
     ToolBar,
+    Progress,
 }
 
 /// One open window: the top-level HWND, the content host (main window only),
@@ -1213,6 +1214,7 @@ impl Win32Backend {
             Role::Spin | Role::DoubleSpin => {
                 widgets::spin_box::on_message(self, hwnd, msg, wparam, lparam)
             }
+            Role::Progress => widgets::progress_bar::on_message(self, hwnd, msg, wparam, lparam),
             _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
         }
     }
@@ -1227,6 +1229,7 @@ impl Win32Backend {
             Some(Role::Image) => widgets::image::paint(self, hwnd),
             Some(Role::Spin | Role::DoubleSpin) => widgets::spin_box::paint(self, hwnd),
             Some(Role::ToolBar) => dialogs::tool_bar::paint(self, hwnd),
+            Some(Role::Progress) => widgets::progress_bar::paint(self, hwnd),
             Some(Role::Main | Role::Host | Role::Dialog) => paint_background(self, hwnd),
             // An unregistered window of our class (the modal input prompts) is
             // still a paint surface. Leaving WM_PAINT unvalidated here makes

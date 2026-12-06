@@ -2,8 +2,14 @@
 // rule is enforced package-wide (tests, examples, build script) from Cargo.toml.
 #![deny(unsafe_code)]
 // The README is ordinary GitHub-flavoured Markdown; rustdoc renders it as the
-// crate root page, so `cargo doc` and docs.rs show the same introduction.
-#![doc = include_str!("../README.md")]
+// crate root page, so `cargo doc` and docs.rs show the same introduction. Skip
+// it while collecting doctests: its tutorial example expects a view file the
+// reader creates, so it cannot run as a test.
+#![cfg_attr(not(doctest), doc = include_str!("../README.md"))]
+
+// The derive macros emit paths rooted at `rsfusion::`, so make that name resolve
+// inside the crate itself as well (needed to compile and document `widgets`).
+extern crate self as rsfusion;
 
 pub mod canvas;
 pub mod clipboard;
@@ -29,6 +35,7 @@ pub mod tray;
 pub mod tree;
 pub mod types;
 pub mod ui;
+pub mod widgets;
 
 pub use canvas::{Canvas, SelfDrawn};
 pub use core::{Callback, Children, RowCallback, Scalar, Widget, WidgetInstance};

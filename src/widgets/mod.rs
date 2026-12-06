@@ -2,8 +2,8 @@
 //!
 //! Each element the XML templates can name is a struct here, and its fields *are*
 //! its accepted attributes — there is no second table to keep in sync. A tag with
-//! no struct fails to resolve (`cannot find type `Buton` in module
-//! `rsfusion::widgets``), and an attribute with no field fails the const assertion
+//! no struct fails to resolve (a misspelled `Buton` is reported against
+//! `rsfusion::widgets`), and an attribute with no field fails the const assertion
 //! the view macro emits against [`Widget::PROP_NAMES`].
 //!
 //! Field roles:
@@ -47,6 +47,7 @@ use crate::types::{Color, SelRange};
 
 #[derive(Default, Widget)]
 #[widget(kind = Container)]
+/// Lays its children out in a vertical column.
 pub struct VStack {
     #[prop(message = Spacing)]
     pub spacing: Scalar<i32>,
@@ -56,6 +57,7 @@ pub struct VStack {
 
 #[derive(Default, Widget)]
 #[widget(kind = Container)]
+/// Lays its children out in a horizontal row.
 pub struct HStack {
     #[prop(message = Spacing)]
     pub spacing: Scalar<i32>,
@@ -65,6 +67,7 @@ pub struct HStack {
 
 #[derive(Default, Widget)]
 #[widget(kind = Container)]
+/// Lays its children out on a grid; children place themselves with `row=`, `column=` and `colspan=`.
 pub struct Grid {
     #[prop(message = Spacing)]
     pub spacing: Scalar<i32>,
@@ -85,6 +88,7 @@ pub struct Splitter {
 
 #[derive(Default, Widget)]
 #[widget(kind = GroupBox)]
+/// A labelled frame around a group of children.
 pub struct GroupBox {
     /// `label=` is the documented spelling; `title=` was the original and still works.
     #[prop(message = Title)]
@@ -101,6 +105,7 @@ pub struct GroupBox {
 
 #[derive(Default, Widget)]
 #[widget(kind = Text)]
+/// A static text label. Put the text in the element body, not in a `text=` attribute.
 pub struct Text {
     #[prop(text, message = Text)]
     pub text: Scalar<String>,
@@ -111,6 +116,7 @@ pub struct Text {
 
 #[derive(Default, Widget)]
 #[widget(kind = Hyperlink)]
+/// A clickable link; `href=` names the destination.
 pub struct Hyperlink {
     #[prop(text, message = Text)]
     pub text: Scalar<String>,
@@ -120,6 +126,7 @@ pub struct Hyperlink {
 
 #[derive(Default, Widget)]
 #[widget(kind = Image)]
+/// An image loaded from an embedded icon name or file path.
 pub struct Image {
     #[model(message = Text)]
     pub source: Scalar<String>,
@@ -127,20 +134,24 @@ pub struct Image {
 
 #[derive(Default, Widget)]
 #[widget(kind = HLine)]
+/// A horizontal separator line.
 pub struct HLine {}
 
 #[derive(Default, Widget)]
 #[widget(kind = VLine)]
+/// A vertical separator line.
 pub struct VLine {}
 
 #[derive(Default, Widget)]
 #[widget(kind = Spacer)]
+/// Flexible empty space that absorbs the layout's spare room.
 pub struct Spacer {}
 
 // ── Buttons ───────────────────────────────────────────────────────────────
 
 #[derive(Default, Widget)]
 #[widget(kind = Button)]
+/// A push button. `onclick="#method"` invokes a controller method.
 pub struct Button {
     #[prop(text, message = Text)]
     pub label: Scalar<String>,
@@ -166,6 +177,7 @@ pub struct Button {
 
 #[derive(Default, Widget)]
 #[widget(kind = CheckBox)]
+/// An independent on/off check box.
 pub struct CheckBox {
     #[prop(text, message = Text)]
     pub label: Scalar<String>,
@@ -177,6 +189,7 @@ pub struct CheckBox {
 
 #[derive(Default, Widget)]
 #[widget(kind = RadioButton)]
+/// One member of a radio group; every button sharing a `model=` is in the same group.
 pub struct RadioButton {
     #[prop(text, message = Text)]
     pub label: Scalar<String>,
@@ -194,6 +207,7 @@ pub struct RadioButton {
 
 #[derive(Default, Widget)]
 #[widget(kind = TextField)]
+/// A single-line text field.
 pub struct TextField {
     #[model(message = Text)]
     pub value: Scalar<String>,
@@ -216,6 +230,7 @@ pub struct TextField {
 
 #[derive(Default, Widget)]
 #[widget(kind = TextArea)]
+/// A multi-line plain-text field.
 pub struct TextArea {
     #[model(message = Text)]
     pub value: Scalar<String>,
@@ -253,6 +268,7 @@ pub type Editor = RichTextArea;
 
 #[derive(Default, Widget)]
 #[widget(kind = Slider)]
+/// A horizontal slider.
 pub struct Slider {
     #[model(message = Value)]
     pub value: Scalar<i64>,
@@ -264,6 +280,7 @@ pub struct Slider {
 
 #[derive(Default, Widget)]
 #[widget(kind = SpinBox)]
+/// An integer spin box.
 pub struct SpinBox {
     #[model(message = Value)]
     pub value: Scalar<i64>,
@@ -279,6 +296,7 @@ pub struct SpinBox {
 
 #[derive(Default, Widget)]
 #[widget(kind = DoubleSpinBox)]
+/// A floating-point spin box.
 pub struct DoubleSpinBox {
     #[model(message = Value)]
     pub value: Scalar<f64>,
@@ -297,6 +315,7 @@ pub struct DoubleSpinBox {
 
 #[derive(Default, Widget)]
 #[widget(kind = ProgressBar)]
+/// A progress indicator.
 pub struct ProgressBar {
     #[prop(message = Progress)]
     pub progress: Scalar<i64>,
@@ -306,6 +325,7 @@ pub struct ProgressBar {
 
 #[derive(Default, Widget)]
 #[widget(kind = DatePicker)]
+/// A date field.
 pub struct DatePicker {
     #[model(message = Text)]
     pub value: Scalar<String>,
@@ -317,6 +337,7 @@ pub struct DatePicker {
 
 #[derive(Default, Widget)]
 #[widget(kind = TimePicker)]
+/// A time field.
 pub struct TimePicker {
     #[model(message = Text)]
     pub value: Scalar<String>,
@@ -351,6 +372,7 @@ pub struct ScrollBar {
 
 #[derive(Default, Widget)]
 #[widget(kind = ComboBox)]
+/// A drop-down list; its `<Option>` children are the choices.
 pub struct ComboBox {
     #[model(message = Text)]
     pub value: Scalar<String>,
@@ -366,6 +388,7 @@ pub struct ComboBox {
 
 #[derive(Default, Widget)]
 #[widget(kind = ListBox)]
+/// A list of selectable rows.
 pub struct ListBox {
     #[model(message = Options)]
     pub items: Scalar<Vec<String>>,
@@ -381,6 +404,7 @@ pub struct ListBox {
 
 #[derive(Default, Widget)]
 #[widget(kind = TabBar)]
+/// A tab strip; its `<Tab>` children are the page labels.
 pub struct TabBar {
     #[model(message = SelectedIndex)]
     pub selected: Scalar<i64>,
@@ -392,6 +416,7 @@ pub struct TabBar {
 
 #[derive(Default, Widget)]
 #[widget(kind = Table)]
+/// A table with `<Column>` children and row data supplied by `model=`.
 pub struct Table {
     #[model(message = Rows)]
     pub rows: Scalar<Vec<Vec<String>>>,
@@ -485,6 +510,7 @@ pub struct Tree {
 
 #[derive(Default, Widget)]
 #[widget(structural)]
+/// The top-level window element. Its attributes configure the native window.
 pub struct MainWindow {
     #[prop]
     pub title: Scalar<String>,
@@ -509,6 +535,7 @@ pub struct MainWindow {
 
 #[derive(Default, Widget)]
 #[widget(structural)]
+/// A modal dialog root, shown from Rust with `run_dialog`.
 pub struct Dialog {
     #[prop]
     pub title: Scalar<String>,
@@ -551,18 +578,22 @@ pub struct Column {
 
 #[derive(Default, Widget)]
 #[widget(structural)]
+/// One choice inside a `<ComboBox>`.
 pub struct Option_ {}
 
 #[derive(Default, Widget)]
 #[widget(structural)]
+/// One page label inside a `<TabBar>`.
 pub struct Tab {}
 
 #[derive(Default, Widget)]
 #[widget(structural)]
+/// The window's menu bar; its `<Menu>` children become menus.
 pub struct MenuBar {}
 
 #[derive(Default, Widget)]
 #[widget(structural)]
+/// A menu or submenu containing `<MenuItem>` and `<Separator>` children.
 pub struct Menu {
     #[prop]
     pub id: Scalar<String>,
@@ -570,6 +601,7 @@ pub struct Menu {
 
 #[derive(Default, Widget)]
 #[widget(structural)]
+/// One action in a `<Menu>`, `<ToolBar>` or `<TrayIcon>`.
 pub struct MenuItem {
     #[prop]
     pub label: Scalar<String>,
@@ -619,14 +651,17 @@ pub struct TrayIcon {
 
 #[derive(Default, Widget)]
 #[widget(structural)]
+/// A separator between menu or toolbar items.
 pub struct Separator {}
 
 #[derive(Default, Widget)]
 #[widget(structural)]
+/// Container for `<Shortcut>` declarations.
 pub struct Shortcuts {}
 
 #[derive(Default, Widget)]
 #[widget(structural)]
+/// A keyboard shortcut bound to an action.
 pub struct Shortcut {
     #[prop]
     pub key: Scalar<String>,
@@ -639,6 +674,7 @@ pub struct Shortcut {
 #[derive(Default, Widget)]
 #[widget(structural)]
 #[allow(non_camel_case_types)]
+/// A channel endpoint that delivers messages to a controller method; wake it from another thread.
 pub struct mpsc {
     #[prop]
     pub name: Scalar<String>,

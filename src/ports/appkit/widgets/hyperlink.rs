@@ -93,6 +93,14 @@ pub(super) fn apply(
     };
 
     match (prop, value) {
+        (PropKind::Geometry, PropValue::Rect(rect)) => {
+            view.setFrame(support::centered_frame(
+                view,
+                *rect,
+                backend.content_height(),
+            ));
+            true
+        }
         (PropKind::Text, PropValue::Text(text)) => {
             // The label is never edited, so writing the same string again is
             // only wasted layout; skip it like the other text widgets do.

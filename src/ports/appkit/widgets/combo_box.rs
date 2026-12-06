@@ -118,6 +118,14 @@ pub(super) fn apply(
     };
 
     match (prop, value) {
+        (PropKind::Geometry, PropValue::Rect(rect)) => {
+            view.setFrame(super::super::support::centered_frame(
+                view,
+                *rect,
+                backend.content_height(),
+            ));
+            true
+        }
         (PropKind::Options, PropValue::Options(options)) => {
             let strings: Vec<Retained<NSString>> = options
                 .iter()

@@ -1,6 +1,6 @@
 //! `<Text>` — a non-editable `NSTextField` label.
 
-use super::super::AppKitBackend;
+use super::super::{support, AppKitBackend};
 use crate::tree::EltId;
 use crate::types::{PropKind, PropValue};
 use objc2::rc::Retained;
@@ -14,11 +14,19 @@ pub(super) fn create(backend: &mut AppKitBackend, _id: EltId, parent: &NSView) -
 }
 
 pub(super) fn apply(
-    _backend: &mut AppKitBackend,
+    backend: &mut AppKitBackend,
     _id: EltId,
-    _view: &NSView,
-    _prop: PropKind,
-    _value: &PropValue,
+    view: &NSView,
+    prop: PropKind,
+    value: &PropValue,
 ) -> bool {
+    if let (PropKind::Geometry, PropValue::Rect(rect)) = (prop, value) {
+        view.setFrame(support::centered_frame(
+            view,
+            *rect,
+            backend.content_height(),
+        ));
+        return true;
+    }
     false
 }

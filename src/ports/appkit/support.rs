@@ -3,6 +3,7 @@
 use crate::tree::WidgetKind;
 use crate::types::{QueryKind, Rect};
 use objc2::rc::Retained;
+use objc2_app_kit::NSView;
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 /// An autoreleased `NSString` for a Rust string.
@@ -48,4 +49,22 @@ pub(super) fn fallback_query(kind: Option<WidgetKind>, what: QueryKind) -> (i32,
             _ => (40, 20),
         },
     }
+}
+
+/// The frame a single-line control should occupy inside the cell the layout
+/// gave it.
+///
+/// AppKit's text controls draw their content at the top of a frame taller than
+/// their native height, so a field stretched to a row's height (a row made tall
+/// by the button beside it, say) shows its text floating near the top edge.
+/// Keep the control at its natural height and centre it in the cell instead,
+/// which is how Qt's fixed-height editors look.
+pub(super) fn centered_frame(view: &NSView, rect: Rect, parent_height: f64) -> NSRect {
+    let mut frame = ns_rect(rect, parent_height);
+    let natural = view.intrinsicContentSize().height;
+    if natural > 0.0 && frame.size.height > natural {
+        frame.origin.y += (frame.size.height - natural) / 2.0;
+        frame.size.height = natural;
+    }
+    frame
 }

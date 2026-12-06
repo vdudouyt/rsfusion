@@ -72,6 +72,7 @@ impl WidgetKind {
             | WidgetKind::CheckBox
             | WidgetKind::RadioButton
             | WidgetKind::Hyperlink
+            | WidgetKind::Image
             | WidgetKind::VLine
             | WidgetKind::Container
             | WidgetKind::Splitter
@@ -102,6 +103,7 @@ impl WidgetKind {
             | WidgetKind::DoubleSpinBox
             | WidgetKind::TimePicker
             | WidgetKind::ScrollBar
+            | WidgetKind::Image
             | WidgetKind::Container => Policy::Minimum,
             _ => Policy::Expanding,
         }

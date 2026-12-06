@@ -80,6 +80,38 @@ objc2-app-kit = { version = "0.3.2", features = [
     "block2",
 ] }
 
+# The Win32 port's native dependencies. The `windows` crate gives the generated
+# bindings and safe wrappers for windowing, GDI and the common controls;
+# `windows-sys` covers the large shell/dialog surfaces that only a few calls
+# need. `png` decodes the icons the view macro embeds (Win32 itself has no PNG
+# decoder) and encodes the optional snapshot used by the visual test harness.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_Storage_Xps",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# The high-level crate is used for widgets and windowing. The shell/dialog
+# modules are large generated surfaces that only a handful of functions need;
+# windows-sys keeps that part of the build small.
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+png = "0.18"
+
 [dev-dependencies]
 
 # Unsafe is confined to the native backend boundary in src/ports/, where the Qt5

@@ -51,8 +51,16 @@ pub fn run_default<V: IntoView + 'static>(view: V) {
 
 /// Run with the platform's normal backend.
 ///
+/// On Windows this is the native Win32 backend.
+#[cfg(target_os = "windows")]
+pub fn run_default<V: IntoView + 'static>(view: V) {
+    run(view, crate::ports::winapi::Win32Backend::new());
+}
+
+/// Run with the platform's normal backend.
+///
 /// With Qt5 available this is exactly `run(view, Qt5Backend::new())`.
-#[cfg(all(not(target_os = "macos"), widgetlab_qt5))]
+#[cfg(all(not(target_os = "macos"), not(target_os = "windows"), widgetlab_qt5))]
 pub fn run_default<V: IntoView + 'static>(view: V) {
     run(view, crate::ports::qt5::Qt5Backend::new());
 }
@@ -61,7 +69,11 @@ pub fn run_default<V: IntoView + 'static>(view: V) {
 ///
 /// See the Qt-enabled variant above; this is the headless fallback used when the
 /// build script could not find Qt5.
-#[cfg(all(not(target_os = "macos"), not(widgetlab_qt5)))]
+#[cfg(all(
+    not(target_os = "macos"),
+    not(target_os = "windows"),
+    not(widgetlab_qt5)
+))]
 pub fn run_default<V: IntoView + 'static>(view: V) {
     eprintln!("widgetlab: no native backend for this build; running with the headless backend");
     run(view, crate::ports::dummy::DummyBackend::new());

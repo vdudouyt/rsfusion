@@ -94,20 +94,13 @@ fn main() {
         println!("cargo:rerun-if-changed=build.rs");
     } else if target_os == "windows" {
         write_dummy_qt5_sizes();
+        build_win32_manifest();
 
-        // Compile the manifest resource
-        let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
-        let rc_obj = out_dir.join("rustfx_manifest.o");
-        let status = Command::new("x86_64-w64-mingw32-windres")
-            .arg("rustfx.rc")
-            .arg("-o")
-            .arg(&rc_obj)
-            .status()
-            .expect("Failed to run windres");
-        assert!(status.success(), "windres failed");
-
-        println!("cargo:rustc-link-arg={}", rc_obj.display());
-        println!("cargo:rustc-link-arg=-mwindows");
+        // Every windowed example is a GUI-subsystem executable. Tests and
+        // benches stay console programs so their output is visible. (This
+        // package has no `[[bin]]` targets, so `rustc-link-arg-bins` is not a
+        // valid instruction here.)
+        println!("cargo:rustc-link-arg-examples=-mwindows");
         println!("cargo:rustc-link-lib=dylib=user32");
         println!("cargo:rustc-link-lib=dylib=gdi32");
         println!("cargo:rustc-link-lib=dylib=kernel32");
@@ -115,9 +108,70 @@ fn main() {
         println!("cargo:rustc-link-lib=dylib=comdlg32");
         println!("cargo:rustc-link-lib=dylib=shell32");
         println!("cargo:rustc-link-lib=dylib=ole32");
-        println!("cargo:rerun-if-changed=rustfx.rc");
-        println!("cargo:rerun-if-changed=rustfx.manifest");
+        println!("cargo:rustc-link-lib=dylib=uxtheme");
+        println!("cargo:rustc-link-lib=dylib=msimg32");
+        println!("cargo:rerun-if-changed=widgetlab.rc");
+        println!("cargo:rerun-if-changed=widgetlab.manifest");
     }
+}
+
+/// Compile the manifest resource into an object file and hand it to the final
+/// link of every binary and example. `windres` comes from the GNU toolchain the
+/// `*-pc-windows-gnu` target already needs, so no extra build dependency is
+/// required.
+fn build_win32_manifest() {
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let rc = manifest_dir.join("widgetlab.rc");
+    let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+    let rc_obj = out_dir.join("widgetlab_manifest.o");
+
+    let target = env::var("TARGET").unwrap_or_default();
+    let prefix = if target.starts_with("i686") || target.starts_with("i586") {
+        "i686-w64-mingw32"
+    } else if target.starts_with("aarch64") {
+        "aarch64-w64-mingw32"
+    } else {
+        "x86_64-w64-mingw32"
+    };
+    let mut candidates = Vec::new();
+    if let Ok(explicit) = env::var("WINDRES") {
+        candidates.push(explicit);
+    }
+    candidates.push(format!("{prefix}-windres"));
+    // MSYS2 and native GNU toolchains usually expose the unprefixed name.
+    candidates.push("windres".to_string());
+
+    let mut last_error = None;
+    let mut built = false;
+    for windres in candidates {
+        match Command::new(&windres)
+            .current_dir(&manifest_dir)
+            .arg(&rc)
+            .arg("-I")
+            .arg(&manifest_dir)
+            .arg("-o")
+            .arg(&rc_obj)
+            .status()
+        {
+            Ok(status) if status.success() => {
+                built = true;
+                break;
+            }
+            Ok(status) => panic!("{windres} failed with {status}"),
+            Err(e) => last_error = Some(format!("{windres}: {e}")),
+        }
+    }
+    assert!(
+        built,
+        "no working windres found ({}); install the MinGW tools or set WINDRES",
+        last_error.unwrap_or_default()
+    );
+
+    // The manifest belongs in examples (the only final executables this crate
+    // produces). Tests are console programs and do not need it.
+    println!("cargo:rustc-link-arg-examples={}", rc_obj.display());
+    println!("cargo:rerun-if-changed=widgetlab.rc");
+    println!("cargo:rerun-if-changed=widgetlab.manifest");
 }
 
 fn qt5_available() -> bool {

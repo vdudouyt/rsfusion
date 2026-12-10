@@ -445,7 +445,24 @@ impl Win32Backend {
     pub(super) fn record_geometry(&mut self, id: EltId, hwnd: HWND, rect: Rect) {
         self.geometry.insert(id, rect);
         let scale = self.scale();
-        let r = support::rect_to_native(rect, scale);
+        let mut r = support::rect_to_native(rect, scale);
+        if self.kinds.get(&id) == Some(&WidgetKind::Text) {
+            widgets::text::sync_centerimage(hwnd, Some(r.right - r.left));
+        }
+        if self.kinds.get(&id) == Some(&WidgetKind::ComboBox) {
+            // A Win32 combo box keeps its closed height from the font and item
+            // metrics; the height passed to SetWindowPos only sizes the drop
+            // list. The layout gives it a slot like every other widget, so
+            // move the shorter native control to the middle of that slot.
+            let mut current = RECT::default();
+            if unsafe { GetWindowRect(hwnd, &mut current) }.is_ok() {
+                let native = current.bottom - current.top;
+                let slot = r.bottom - r.top;
+                if native > 0 && slot > native {
+                    r.top += (slot - native) / 2;
+                }
+            }
+        }
         self.pending_moves.push((hwnd, r));
     }
 
@@ -699,6 +716,9 @@ impl Win32Backend {
                     if widget_kind == Some(WidgetKind::Button) {
                         let icon_only = self.icons.contains_key(&id) && s.is_empty();
                         widgets::set_style_bits(widget, BS_ICON, icon_only);
+                    }
+                    if widget_kind == Some(WidgetKind::Text) {
+                        widgets::text::sync_centerimage(widget, None);
                     }
                 }
             }
@@ -1421,7 +1441,7 @@ impl Services for Win32Backend {
         }
         let text = self.texts.get(&id).cloned().unwrap_or_default();
         let scale = self.scale();
-        let (w, h) = unsafe { widgets::fallback_hint(self, kind, &text, what) };
+        let (w, h) = unsafe { widgets::fallback_hint(self, hwnd, kind, &text, what) };
         (
             support::physical_to_logical(w, scale),
             support::physical_to_logical(h, scale),

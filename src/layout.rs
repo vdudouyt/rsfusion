@@ -456,9 +456,15 @@ fn layout_node(
             let pin_w = node
                 .fixed_width
                 .or_else(|| node.min_width.map(|_| size_hints[i].0));
+            // A fixed or minimum size is a request. So is the measured size of
+            // any child that has not explicitly opted into expanding: that is
+            // what makes a centered row align a label or a native combo box,
+            // whose real height is smaller than the row, instead of stretching
+            // it to the whole track.
             let pin_h = node
                 .fixed_height
-                .or_else(|| node.min_height.map(|_| size_hints[i].1));
+                .or_else(|| node.min_height.map(|_| size_hints[i].1))
+                .or_else(|| pinned_vert.then_some(size_hints[i].1));
             if let Some(w) = pin_w {
                 if pinned_hor && w < cw {
                     cx += (cw - w) / 2;

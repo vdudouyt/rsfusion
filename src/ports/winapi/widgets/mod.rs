@@ -31,6 +31,7 @@ pub(super) mod time_picker;
 pub(super) mod tree;
 pub(super) mod v_line;
 
+use super::sm;
 use super::support;
 use super::Win32Backend;
 use crate::tree::{EltId, WidgetKind};
@@ -118,17 +119,39 @@ pub(crate) fn query(
 /// Returns physical pixels; `Services::query` converts to logical.
 pub(super) unsafe fn fallback_hint(
     _backend: &Win32Backend,
+    hwnd: HWND,
     kind: Option<WidgetKind>,
     text: &str,
     what: QueryKind,
 ) -> (i32, i32) {
-    let dc = GetDC(None);
-    let old = SelectObject(dc, HGDIOBJ(GetStockObject(DEFAULT_GUI_FONT).0));
+    // Measure with the font the control actually uses. The system message font
+    // (`lfMessageFont`, applied by `apply_control_font`) is not the same as the
+    // DEFAULT_GUI_FONT stock object, and the difference is enough to make a
+    // label narrower than its own text and wrap it.
+    let (dc, release) = if hwnd.0.is_null() {
+        (GetDC(None), None)
+    } else {
+        (GetDC(Some(hwnd)), Some(hwnd))
+    };
+    let font = if hwnd.0.is_null() {
+        GetStockObject(DEFAULT_GUI_FONT)
+    } else {
+        let font = sm(hwnd, WM_GETFONT, WPARAM(0), LPARAM(0)).0;
+        if font == 0 {
+            GetStockObject(DEFAULT_GUI_FONT)
+        } else {
+            HGDIOBJ(font as *mut core::ffi::c_void)
+        }
+    };
+    let old = SelectObject(dc, font);
     let mut size = SIZE::default();
     let wide = support::wide(text);
     let _ = GetTextExtentPoint32W(dc, &wide[..wide.len().saturating_sub(1)], &mut size);
     SelectObject(dc, old);
-    ReleaseDC(None, dc);
+    match release {
+        Some(hwnd) => ReleaseDC(Some(hwnd), dc),
+        None => ReleaseDC(None, dc),
+    };
 
     let line = size.cy.max(16);
     let text_w = size.cx.max(1);

@@ -32,6 +32,13 @@ pub(crate) fn apply(
                         if let Some(old) = backend.icons.insert(id, icon) {
                             unsafe { icons::destroy_icon(old) };
                         }
+                        // An icon-only button needs BS_ICON to have a content
+                        // size at all: without it the classic control lays out
+                        // no text and paints no image. A button that also has
+                        // text keeps the style off, which is the combination
+                        // that renders both.
+                        let icon_only = super::get_text(hwnd).is_empty();
+                        set_style_bits(hwnd, BS_ICON, icon_only);
                         unsafe {
                             SendMessageW(
                                 hwnd,
@@ -40,6 +47,7 @@ pub(crate) fn apply(
                                 Some(LPARAM(icon.0 as isize)),
                             );
                         }
+                        invalidate(hwnd);
                     }
                 }
             }

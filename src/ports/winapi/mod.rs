@@ -694,6 +694,12 @@ impl Win32Backend {
                 }
                 if !widget.0.is_null() {
                     self.set_text_silent(widget, &s);
+                    // An icon-only button relies on BS_ICON to lay the image
+                    // out; once there is text, drop it so both are painted.
+                    if widget_kind == Some(WidgetKind::Button) {
+                        let icon_only = self.icons.contains_key(&id) && s.is_empty();
+                        widgets::set_style_bits(widget, BS_ICON, icon_only);
+                    }
                 }
             }
             (PropKind::Title, PropValue::Text(s)) => {

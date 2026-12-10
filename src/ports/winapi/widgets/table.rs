@@ -434,10 +434,21 @@ pub(crate) fn paint(backend: &Win32Backend, hwnd: HWND) -> LRESULT {
                     s.header,
                     s.show_grid,
                     s.no_selection,
+                    s.row_height,
                 )
             })
         });
-        if let Some((columns, rows, selected, scroll, header, show_grid, no_selection)) = data {
+        if let Some((
+            columns,
+            rows,
+            selected,
+            scroll,
+            header,
+            show_grid,
+            no_selection,
+            row_height,
+        )) = data
+        {
             let header_h = if header {
                 grid::header_height(hwnd, scale)
             } else {
@@ -447,7 +458,10 @@ pub(crate) fn paint(backend: &Win32Backend, hwnd: HWND) -> LRESULT {
             let mut y = header_h - scroll;
             for (index, row) in rows.iter().enumerate() {
                 let rh = grid::row_height(
-                    row.iter().filter_map(|c| c.row_height).max().unwrap_or(0),
+                    row.iter()
+                        .filter_map(|c| c.row_height)
+                        .max()
+                        .unwrap_or(row_height),
                     scale,
                 );
                 if y + rh <= header_h {

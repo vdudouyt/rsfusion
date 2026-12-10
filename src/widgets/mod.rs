@@ -448,6 +448,9 @@ pub struct Table {
     pub rowheight: Scalar<i32>,
     #[prop(message = NoSelection)]
     pub noselection: Scalar<bool>,
+    /// Whether the vertical scrollbar is shown. Omit to keep it.
+    #[prop(message = ScrollBar)]
+    pub scrollbar: Scalar<bool>,
     #[prop(message = FgColor)]
     pub fgcolor: Scalar<Color>,
     #[prop(message = BgColor)]

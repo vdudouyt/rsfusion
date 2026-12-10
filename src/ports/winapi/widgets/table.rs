@@ -13,6 +13,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::Controls::ShowScrollBar;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -26,6 +27,7 @@ struct TableState {
     show_grid: bool,
     word_wrap: bool,
     no_selection: bool,
+    scrollbar: bool,
     cells: HashMap<(usize, usize), EltId>,
 }
 
@@ -41,6 +43,7 @@ impl Default for TableState {
             show_grid: true,
             word_wrap: true,
             no_selection: false,
+            scrollbar: true,
             cells: HashMap::new(),
         }
     }
@@ -143,6 +146,12 @@ fn scroll_updated(backend: &Win32Backend, id: EltId, hwnd: HWND, delta: i32) {
     });
     let pos = TABLES.with(|t| t.borrow().get(&id).map(|s| s.scroll).unwrap_or(0));
     let newpos = grid::set_scroll(hwnd, total, page, pos + delta);
+    let visible = TABLES.with(|t| t.borrow().get(&id).map(|s| s.scrollbar).unwrap_or(true));
+    // `set_scroll` may show the bar again for its new range, so the declared
+    // visibility is restated after every scrollbar update.
+    unsafe {
+        let _ = ShowScrollBar(hwnd, SB_VERT, visible);
+    }
     TABLES.with(|t| {
         if let Some(s) = t.borrow_mut().get_mut(&id) {
             s.scroll = newpos;
@@ -301,6 +310,21 @@ pub(crate) fn apply(
                     s.no_selection = *b;
                 }
             });
+            invalidate(hwnd);
+            true
+        }
+        (PropKind::ScrollBar, PropValue::Bool(show)) => {
+            TABLES.with(|t| {
+                if let Some(s) = t.borrow_mut().get_mut(&id) {
+                    s.scrollbar = *show;
+                }
+            });
+            unsafe {
+                let _ = ShowScrollBar(hwnd, SB_VERT, *show);
+            }
+            // Hiding the bar widens the client area the columns divide.
+            scroll_updated(backend, id, hwnd, 0);
+            layout_cells(backend, id, hwnd);
             invalidate(hwnd);
             true
         }

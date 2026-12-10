@@ -319,6 +319,11 @@ extern "C" {
     #[link_name = "_ZN19QAbstractScrollArea28setHorizontalScrollBarPolicyEN2Qt15ScrollBarPolicyE"]
     pub fn QAbstractScrollArea_setHorizontalScrollBarPolicy(this: *mut c_void, policy: c_int);
 
+    // QAbstractScrollArea::setVerticalScrollBarPolicy(Qt::ScrollBarPolicy) —
+    // always-off is what hides the bar for a table declared `scrollbar="false"`.
+    #[link_name = "_ZN19QAbstractScrollArea26setVerticalScrollBarPolicyEN2Qt15ScrollBarPolicyE"]
+    pub fn QAbstractScrollArea_setVerticalScrollBarPolicy(this: *mut c_void, policy: c_int);
+
     // QTableWidget::removeRow(int)
     #[link_name = "_ZN12QTableWidget9removeRowEi"]
     pub fn QTableWidget_removeRow(this: *mut QTableWidget, row: c_int);

@@ -124,6 +124,8 @@ pub enum PropKind {
     /// Turn off Qt's highlight selection so the view can paint selected rows
     /// itself (the filters sidebar does this).
     NoSelection,
+    /// Whether a table shows its vertical scrollbar (default: on).
+    ScrollBar,
     Options,
     Tabs,
     /// The selected tab index of a `TabBar` or `TabBox` page host.

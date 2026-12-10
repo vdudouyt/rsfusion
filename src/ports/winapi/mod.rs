@@ -796,6 +796,7 @@ impl Win32Backend {
             | (PropKind::Header, _)
             | (PropKind::RowHeight, _)
             | (PropKind::NoSelection, _)
+            | (PropKind::ScrollBar, _)
             | (PropKind::Default, _)
             | (PropKind::SortCol, _)
             | (PropKind::SortAsc, _)

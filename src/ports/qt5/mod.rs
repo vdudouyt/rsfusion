@@ -935,6 +935,17 @@ impl Qt5Backend {
                     );
                 }
             }
+            (PropKind::ScrollBar, PropValue::Bool(show)) => {
+                if widget_kind == WidgetKind::Table {
+                    // AsNeeded (0) is Qt's default; AlwaysOff (1) hides it.
+                    QAbstractScrollArea_setVerticalScrollBarPolicy(
+                        widget as *mut c_void,
+                        if show { 0 } else { 1 },
+                    );
+                    // The viewport just changed width, which the columns divide.
+                    self.refit_columns(id);
+                }
+            }
             (PropKind::Progress, PropValue::Int(v)) => {
                 if widget_kind == WidgetKind::ProgressBar {
                     let (lo, hi) = self.ranges.get(&id).copied().unwrap_or((0, 100));

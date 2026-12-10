@@ -497,6 +497,15 @@ impl Ctx {
                     )))
                 }
             }
+            "scrollbar" => {
+                if exact_expr(value).is_some() {
+                    let value = self.prop_source(value)?;
+                    Ok(quote!(#expr.attr(rsfusion::types::PropKind::ScrollBar, #value)))
+                } else {
+                    let value = bool_value(value)?;
+                    Ok(quote!(#expr.attr(rsfusion::types::PropKind::ScrollBar, #value)))
+                }
+            }
             "align" => {
                 let text = self.text_source(value)?;
                 Ok(quote!(#expr.align(#text)))

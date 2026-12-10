@@ -576,6 +576,14 @@ pub(super) fn apply(
             }
             true
         }
+        (PropKind::ScrollBar, PropValue::Bool(show)) => {
+            scroll.setHasVerticalScroller(*show);
+            // The legacy scroller reserves a strip, so hiding it widens the
+            // area the columns divide.
+            refit_columns(id, scroll);
+            layout_cells(backend, id, scroll, false);
+            true
+        }
         _ => false,
     }
 }

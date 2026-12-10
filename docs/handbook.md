@@ -545,6 +545,7 @@ column); columns are declared with `<Column>` children.
 | `onheaderclick` | Handler for column-header clicks (sorting). |
 | `selection` | Field for the current multi-selection (`Scalar<Vec<usize>>`). |
 | `header`, `showgrid`, `wordwrap`, `noselection` | Bindable booleans. |
+| `scrollbar` | Bindable boolean; `false` hides the vertical scrollbar. Omit for the default (shown). |
 | `rowheight` | Bindable row height. |
 | `fgcolor`, `bgcolor` | Colours. |
 
@@ -968,7 +969,8 @@ The built-in tag structs are also listed in the [`widgets`](crate::widgets) modu
 - **Typed** (must be the pure form `attr="{{ field }}"`, nothing around it):
   `width`, `height`, `min`, `max`, `progress`, `password`, `selrange`, `fgcolor`,
   `bgcolor`, `flat`, `iconsize`, `down`, `showgrid`, `wordwrap`, `header`,
-  `noselection`, `textvisible`, `rowheight`, `decimals`, `horizontal`, `pagestep`,
+  `noselection`, `scrollbar`, `textvisible`, `rowheight`, `decimals`, `horizontal`,
+  `pagestep`,
   `row`, `column`.
 - Everything else (including `model`, `selection`, `if`, `spacing`, `colspan`,
   `fixed-align`, `hstretch`, `vstretch`, `resizable`, `margin`, `minwidth`,

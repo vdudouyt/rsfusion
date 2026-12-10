@@ -17,6 +17,20 @@ mod support;
 mod widgets;
 mod window;
 
+// Every binary linking rsfusion gets the Common Controls 6.0 resource. The
+// build script puts `rsfusion.manifest` and this marker symbol in one object
+// archived as `librsfusion_manifest.a`; calling the marker below makes the
+// linker pull that object into the final executable, resource section included.
+#[cfg(target_env = "gnu")]
+extern "C" {
+    fn rsfusion_manifest_marker();
+}
+
+#[cfg(target_env = "gnu")]
+fn keep_manifest() {
+    unsafe { rsfusion_manifest_marker() }
+}
+
 use crate::menu::MenuItem;
 use crate::ports::{Backend, MsgBoxKind, Services};
 use crate::tree::{EltId, Event, EventKind, InboundUpdate, OutboundUpdate, WidgetKind};
@@ -194,6 +208,7 @@ pub struct Win32Backend {
 
 impl Win32Backend {
     pub fn new() -> Self {
+        keep_manifest();
         unsafe { Self::new_inner() }
     }
 

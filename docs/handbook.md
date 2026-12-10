@@ -936,9 +936,10 @@ See the `tests/` directory for complete examples.
   dialogs.
 - **Dynamic linking.** The platform toolkit (Qt5) is linked dynamically against the
   system libraries — rsfusion never vendors or bundles Qt.
-- **Windows build.** The Win32 port targets the GNU toolchain; `build.rs` embeds
-  `rsfusion.manifest` with `windres`, which also activates Common Controls 6.0 and
-  PerMonitorV2 DPI awareness.
+- **Windows build.** The Win32 port targets the GNU toolchain; `build.rs` archives
+  `rsfusion.manifest` with `windres` and links it into every binary that uses
+  rsfusion, activating Common Controls 6.0 and PerMonitorV2 DPI awareness without
+  client code having to embed a manifest.
 - **One `view()`, fine-grained updates.** The widget tree is built once and mutated
   in place; there is no per-event re-render. This keeps updates cheap and the UI
   responsive even for large windows.

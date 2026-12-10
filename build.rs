@@ -115,8 +115,10 @@ fn main() {
     }
 }
 
-/// Compile the manifest resource into an object file and hand it to the final
-/// link of every binary and example. `windres` comes from the GNU toolchain the
+/// Compile the manifest resource into a static library and tell Cargo to link
+/// it into every binary that depends on rsfusion. A marker symbol, called from
+/// the backend, keeps the otherwise-unreferenced resource object from being
+/// discarded. `windres`, `gcc`, `ld` and `ar` come from the GNU toolchain the
 /// `*-pc-windows-gnu` target already needs, so no extra build dependency is
 /// required.
 fn build_win32_manifest() {
@@ -167,11 +169,112 @@ fn build_win32_manifest() {
         last_error.unwrap_or_default()
     );
 
-    // The manifest belongs in examples (the only final executables this crate
-    // produces). Tests are console programs and do not need it.
-    println!("cargo:rustc-link-arg-examples={}", rc_obj.display());
-    println!("cargo:rerun-if-changed=rsfusion.rc");
-    println!("cargo:rerun-if-changed=rsfusion.manifest");
+    // The resource object has no symbol of its own, so a static library would
+    // be skipped as unused. Compile a tiny marker function and merge both into
+    // one object: rsfusion calls the marker, which makes the linker pull in the
+    // object and, with it, the `.rsrc` section.
+    let marker_c = out_dir.join("rsfusion_manifest_marker.c");
+    std::fs::write(&marker_c, "void rsfusion_manifest_marker(void) {}\n").unwrap();
+    let marker_obj = out_dir.join("rsfusion_manifest_marker.o");
+    let combined_obj = out_dir.join("rsfusion_manifest_combined.o");
+
+    let mut compilers = Vec::new();
+    if let Ok(explicit) = env::var("CC") {
+        compilers.push(explicit);
+    }
+    compilers.push(format!("{prefix}-gcc"));
+    compilers.push("gcc".to_string());
+    let mut last_error = None;
+    let mut compiled = false;
+    for cc in compilers {
+        match Command::new(&cc)
+            .current_dir(&out_dir)
+            .args(["-c", "rsfusion_manifest_marker.c", "-o"])
+            .arg(&marker_obj)
+            .status()
+        {
+            Ok(status) if status.success() => {
+                compiled = true;
+                break;
+            }
+            Ok(status) => panic!("{cc} failed with {status}"),
+            Err(e) => last_error = Some(format!("{cc}: {e}")),
+        }
+    }
+    assert!(
+        compiled,
+        "no working compiler found ({}); install the MinGW tools or set CC",
+        last_error.unwrap_or_default()
+    );
+
+    let mut linkers = Vec::new();
+    if let Ok(explicit) = env::var("LD") {
+        linkers.push(explicit);
+    }
+    linkers.push(format!("{prefix}-ld"));
+    linkers.push("ld".to_string());
+    let mut last_error = None;
+    let mut merged = false;
+    for ld in linkers {
+        match Command::new(&ld)
+            .current_dir(&out_dir)
+            .args(["-r", "-o"])
+            .arg(&combined_obj)
+            .arg(&rc_obj)
+            .arg(&marker_obj)
+            .status()
+        {
+            Ok(status) if status.success() => {
+                merged = true;
+                break;
+            }
+            Ok(status) => panic!("{ld} failed with {status}"),
+            Err(e) => last_error = Some(format!("{ld}: {e}")),
+        }
+    }
+    assert!(
+        merged,
+        "no working linker found ({}); install the MinGW tools or set LD",
+        last_error.unwrap_or_default()
+    );
+
+    let mut archivers = Vec::new();
+    if let Ok(explicit) = env::var("AR") {
+        archivers.push(explicit);
+    }
+    archivers.push(format!("{prefix}-ar"));
+    archivers.push("ar".to_string());
+    archivers.push("llvm-ar".to_string());
+
+    // Rebuild the archive from scratch: `ar r` would keep the old resource-only
+    // member from an earlier build next to the combined one, embedding the
+    // manifest twice.
+    let _ = std::fs::remove_file(out_dir.join("librsfusion_manifest.a"));
+
+    let mut last_error = None;
+    for archiver in archivers {
+        match Command::new(&archiver)
+            .current_dir(&out_dir)
+            .arg("crs")
+            .arg("librsfusion_manifest.a")
+            .arg("rsfusion_manifest_combined.o")
+            .status()
+        {
+            Ok(status) if status.success() => {
+                println!("cargo:rustc-link-search=native={}", out_dir.display());
+                println!("cargo:rustc-link-lib=static=rsfusion_manifest");
+                println!("cargo:rerun-if-changed=rsfusion.rc");
+                println!("cargo:rerun-if-changed=rsfusion.manifest");
+                return;
+            }
+            Ok(status) => panic!("{archiver} failed with {status}"),
+            Err(e) => last_error = Some(format!("{archiver}: {e}")),
+        }
+    }
+    panic!(
+        "no working ar found ({}); install the MinGW tools or set AR",
+        last_error.unwrap_or_default()
+    );
 }
 
 fn qt5_available() -> bool {

@@ -1022,8 +1022,9 @@ in the usual way:
 </MainWindow>
 ```
 
-`<Children/>` is where the caller's children are spliced. It is optional: a
-compound widget whose template has no `<Children/>` simply takes no children.
+`<Children/>` is where the caller's children are spliced. It has no attributes
+and creates no node. It is optional: a compound widget whose template has no
+`<Children/>` simply takes no children.
 A component template is content, not a window: its root is a container or leaf
 widget such as `<VStack>`, not `<MainWindow>`/`<Dialog>`.
 
@@ -1747,7 +1748,7 @@ A drop-down; the body of each `<Option>` child is one choice.
 Native widgets: Qt5 `QComboBox`; Win32 `COMBOBOX` with `CBS_DROPDOWNLIST`;
 AppKit `NSComboBox`.
 
-## Option
+**Option**
 
 One choice inside a `<ComboBox>`. It has no attributes; its text is the label
 and may be interpolated. It is not a standalone widget.
@@ -1806,42 +1807,7 @@ double-buffered, owner-painted grid window with native child widgets reparented
 into cells; AppKit an `NSTableView` inside an `NSScrollView`, with native cell
 views and cell widget subviews.
 
-## Tree
-
-A hierarchical table. Each row is `[depth, cell, cell, …]`: the first string is
-the zero-based nesting level, and the remaining strings are the column cells.
-The root rows have depth 0; a row at depth `n + 1` becomes a child of the most
-recent row at depth `n`.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `model` | `field` (`Collection<Vec<String>>` or `Scalar<Vec<Vec<String>>>`) | The rows, each starting with its depth. |
-| `selection` | `field` (`Scalar<Vec<usize>>`) | Selected top-level row indexes, two-way. |
-| `onrowclick` | `#method` | Receives the top-level row index. |
-| `onrowdoubleclick` | `#method` | Receives the top-level row index. |
-| `onrowrightclick` | `#method` | Receives the top-level row index. |
-| `onheaderclick` | `#method` | Receives the clicked column index. |
-| `header` | `bool` | Show the column header. |
-| `showgrid` | `bool` | Draw grid lines. |
-| `rowheight` | `int` | Default row height in pixels. |
-| `fgcolor`, `bgcolor` | `color` | Colour overrides. |
-| `rowmenu` | `string` (literal) | Id of a context menu for row right-clicks. |
-
-```xml
-<Tree model="rows" selection="picked" onrowclick="#row_clicked">
-    <Column name="Name" weight="2"/>
-    <Column name="Value" weight="1"/>
-</Tree>
-```
-
-Native widgets: Qt5 `QTreeWidget`; Win32 a double-buffered, owner-painted grid
-with an outline column; AppKit an `NSOutlineView` inside an `NSScrollView`.
-
-> `rowmenu=` on `<Table>` and `<Tree>` names a menu by id. The menu definition
-> itself is supplied by the application; the XML frontend does not synthesize
-> context menus from it.
-
-## Column
+**Column**
 
 One column inside `<Table>` or `<Tree>`.
 
@@ -1858,7 +1824,7 @@ not bindings. `name` is a string rope and can contain `{{ field }}`.
 Native representation: a `QTableWidget`/`QTreeWidget` column; a column spec in
 the Win32 owner-painted grid; an `NSTableColumn` on AppKit.
 
-## Cell
+**Cell**
 
 A native widget placed into one table cell. It is valid only inside `<Table>`
 and must contain exactly one visual child.
@@ -1898,6 +1864,43 @@ impl App {
     }
 }
 ```
+
+## Tree
+
+A hierarchical table. Each row is `[depth, cell, cell, …]`: the first string is
+the zero-based nesting level, and the remaining strings are the column cells.
+The root rows have depth 0; a row at depth `n + 1` becomes a child of the most
+recent row at depth `n`.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `model` | `field` (`Collection<Vec<String>>` or `Scalar<Vec<Vec<String>>>`) | The rows, each starting with its depth. |
+| `selection` | `field` (`Scalar<Vec<usize>>`) | Selected top-level row indexes, two-way. |
+| `onrowclick` | `#method` | Receives the top-level row index. |
+| `onrowdoubleclick` | `#method` | Receives the top-level row index. |
+| `onrowrightclick` | `#method` | Receives the top-level row index. |
+| `onheaderclick` | `#method` | Receives the clicked column index. |
+| `header` | `bool` | Show the column header. |
+| `showgrid` | `bool` | Draw grid lines. |
+| `rowheight` | `int` | Default row height in pixels. |
+| `fgcolor`, `bgcolor` | `color` | Colour overrides. |
+| `rowmenu` | `string` (literal) | Id of a context menu for row right-clicks. |
+
+```xml
+<Tree model="rows" selection="picked" onrowclick="#row_clicked">
+    <Column name="Name" weight="2"/>
+    <Column name="Value" weight="1"/>
+</Tree>
+```
+
+The `<Column>` child is declared exactly as under `<Table>`.
+
+Native widgets: Qt5 `QTreeWidget`; Win32 a double-buffered, owner-painted grid
+with an outline column; AppKit an `NSOutlineView` inside an `NSScrollView`.
+
+> `rowmenu=` on `<Table>` and `<Tree>` names a menu by id. The menu definition
+> itself is supplied by the application; the XML frontend does not synthesize
+> context menus from it.
 
 ## MenuBar
 
@@ -2002,7 +2005,7 @@ Native representation: Qt5 installs `QShortcut` objects on the window; Win32
 creates an `ACCEL` accelerator table; AppKit installs a local `NSEvent` key
 monitor scoped to the active window.
 
-## Shortcut
+**Shortcut**
 
 One keyboard shortcut.
 
@@ -2045,7 +2048,7 @@ A root-level list of image paths to embed at compile time. It has no attributes
 and no native widget; its children are `<Icon>` elements. Declare runtime-chosen
 paths here so that `<Image model="…">` can display them.
 
-## Icon
+**Icon**
 
 One embedded image path, inside `<Icons>`.
 
@@ -2053,13 +2056,6 @@ One embedded image path, inside `<Icons>`.
 |---|---|---|
 | `path` | path (literal) | The file to embed, relative to the crate root. |
 
-## Children
-
-The splice point for a compound widget's caller-provided children. It has no
-attributes and creates no node. It is only meaningful inside a compound widget's
-own template; see [Custom widgets](#custom-widgets).
-
----
 # Appendix
 
 ### All tags

@@ -1,275 +1,110 @@
-# The rsfusion Handbook
+# The RSFusion handbook
 
-rsfusion is a **native look-and-feel, reactive GUI framework for Rust**. You
-describe your window in a small **XML dialect**, back it with a plain Rust struct
-whose fields hold reactive state, and rsfusion renders **real native widgets** —
-Qt5 on Linux, Win32 on Windows, AppKit on macOS — keeping them in sync with your
-state through fine-grained updates.
+RSFusion is a **native look-and-feel** reactive GUI framework for Rust.
+For defining the views, it puts an emphasis on the compact XUL-inspired XML dialect - so think of it like a statically-typed compiled dialect of XUL with Angular-like data binding capabilities.
 
-The programming model borrows the good parts of several toolkits: an XML-first UI
-like JavaFX/XUL and reactive `Scalar`/`Collection` wrappers like SwiftUI. You write
-*what the UI is*; rsfusion figures out *what to change* when your data changes.
+When rendering the widgets, it **actually** uses the underlying OS libraries instead of mocking them: [WinAPI](https://crates.io/crates/winapi) on Windows, [AppKit](https://crates.io/crates/objc2-app-kit) on macOS, and a minimal subset of Qt5 on Linux (which we consider a **lingua franca** tookit of the Linux world UIs, among with GTK).
+
+## Getting started
+
+Let's write a simple greeter app to evaluate the essential rsfusion concepts.
+Start a new project with ``cargo new``, create ``./views/mainwindow.xml`` and add one button and one textfield for asking person's name, stacked into a VStack:
+
+```xml
+<MainWindow>
+   <HStack>
+       <TextField model="name" placeholder="Enter name"/>
+       <Button onclick="#greet">Greet</Button>
+   </HStack>
+</MainWindow>
+```
+
+In ``./src/main.rs``, tie the view to ``struct GreeterApp``, define ``fn greet()`` that actually greets a person and start the runner. If this resembles you the [Askama](https://crates.io/crates/askama) templates engine - then yes, you're pretty close.
 
 ```rust,ignore
 use rsfusion::core::{Scalar, View};
+use rsfusion::msgbox_info;
 
 #[derive(Default, View)]
-#[view(path = "counter.xml")]
-struct Counter {
-    count: Scalar<u32>,
+#[view(path = "mainwindow.xml")]
+struct GreeterApp {
+    name: Scalar<String>,
 }
 
-impl Counter {
-    fn increment(&mut self) {
-        self.count.set(*self.count.get() + 1);
+impl GreeterApp {
+    fn greet(&mut self) {
+        msgbox_info!("Hello, {}!", self.name.get());
     }
 }
 
 fn main() {
-    rsfusion::runner::run(Counter::default());
+    rsfusion::runner::run(GreeterApp::default());
 }
 ```
+Now, just start the app with ``cargo run`` (don't forget about ``cargo add rsfusion``, of course) - and you'll see the main screen.
+
+## Propagating updates
+
+In the previous example, we created a simple static GUI that greets a user with specified username. Now, let's see how the updates can be propagated back from the model into an UI by implementing a counter app.
+Define a MainWindow containing a label (pay attention to string interpolation) and a button:
 
 ```xml
-<!-- views/counter.xml -->
 <MainWindow>
-    <VStack spacing="30">
+    <VStack>
         <Text>Clicked times: {{ count }}</Text>
         <Button onclick="#increment">Click me</Button>
     </VStack>
 </MainWindow>
 ```
 
-That is a complete, running application. The rest of this handbook explains every
-piece of it and everything else the toolkit offers. The widget reference below
-also lists every tag's attributes and the native widget each port creates.
-
----
-
-## Getting started
-
-### Add the dependency
-
-rsfusion links your system Qt5 (Linux) or uses the native Win32/AppKit
-libraries, so you need the platform's development packages installed
-(`qtbase5-dev` on Debian/Ubuntu, MinGW-w64 for the Windows GNU toolchain).
-Then add the crate to your `Cargo.toml`:
-
-```toml
-[dependencies]
-rsfusion = "0.1"
-```
-
-### The `views/` convention
-
-Every template lives in a **`views/` directory at your crate root** (next to
-`Cargo.toml`). A struct is paired with its template by path:
-
-```text
-my-app/
-├── Cargo.toml
-├── src/
-│   └── main.rs        // #[view(path = "counter.xml")]
-└── views/
-    └── counter.xml    // resolved as <crate root>/views/counter.xml
-```
-
-The `#[view(path = "…")]` value is always resolved relative to `views/`.
-
-### Write the app
-
-A view is three things that travel together:
-
-1. a **struct** deriving [`View`](crate::core::View), with an attribute pointing at
-   its template;
-2. an **XML template** in `views/`;
-3. an `impl` block with the **handler methods** the template refers to.
+When onclick callback is fired, update the model by using ``counter.set()``:
 
 ```rust,ignore
-use rsfusion::core::{Scalar, View};
-
 #[derive(Default, View)]
-#[view(path = "counter.xml")]
-struct Counter {
-    count: Scalar<u32>,   // reactive: the UI re-renders when this changes
+#[view(path = "mainwindow.xml")]
+struct CounterApp {
+    count: Scalar<u32>,
 }
 
-impl Counter {
-    // Handlers take `&mut self`. Mutate fields directly.
+impl CounterApp {
     fn increment(&mut self) {
-        self.count.set(*self.count.get() + 1);
+        self.count.set(*self.count.get() + 1); // or simply self.count.update(|x| x + 1)
     }
 }
 
 fn main() {
-    rsfusion::runner::run(Counter::default());
+    rsfusion::runner::run(CounterApp::default());
 }
 ```
 
-[`rsfusion::runner::run`](crate::runner::run) creates the platform backend, builds
-the window, and enters the event loop. Run it like any binary:
+Now, start that example with ``cargo run`` and try clicking the button - you'll see how the label automatically updated.
 
-```console
-$ cargo run
-```
+**RSFusion** also can do interpolation for the most of supported XML attributes provided the following conditions are met:
 
-A view attribute can also name a one-shot `prepare` hook:
-`#[view(path = "app.xml", prepare = "#prepare")]`. It runs before the template is
-mounted, which is the place to size style-dependent state.
+* Ropes (e.g. ``myarg="{{ first_name }} {{ last_name }}"``) are only supported for String attributes
+* For non-String attributes, interpolated args should look exactly like ``myarg="{{ my_value }}"``
+* Attribute type should match exactly
 
----
+Failure to comply with any of this rules results in a compilation error.
 
-## How rsfusion works
+### Dealing with collections
 
-Understanding three ideas makes everything else fall into place.
-
-**1. A view is a struct plus a template.** The struct holds your data; the XML
-template describes the widget tree and refers back to struct fields (`{{ count }}`)
-and methods (`onclick="#increment"`). `#[derive(View)]` reads the XML at *compile
-time* and generates the code that builds the widget tree.
-
-**2. `view()` runs once.** When the app starts, rsfusion builds the native widget
-tree a single time. It does **not** re-run your view or diff a virtual DOM on every
-event. Instead, the tree is *retained* and mutated in place.
-
-**3. Updates are fine-grained and reactive.** Reading a `Scalar` inside a `{{ }}`
-binding records a dependency; replacing it with `set` marks it changed. After a
-handler returns, rsfusion re-evaluates exactly the bindings and regions whose
-dependencies changed — nothing else. A `<Text>{{ count }}</Text>` updates its
-label; a collection bound to a table resends only the rows the widget needs.
-
-```text
-   your struct (data)                 native widgets (Qt5 / Win32 / AppKit)
-   ┌───────────────┐   view() once   ┌───────────────────────────┐
-   │ count: Scalar │ ──────────────► │  label  "Clicked times: 0" │
-   └──────┬────────┘                 │  button "Click me"         │
-          │ handler: count.set(…)    └───────────────┬────────────┘
-          │  (marks `count` changed)                 │ fine-grained update
-          └──────────────────────────────────────────┘ (only the label)
-```
-
-The payoff: native performance and appearance, with a declarative,
-reactive authoring model and no manual widget wiring.
-
----
-
-## Views and templates
-
-Each template file has **exactly one root window** — `<MainWindow>` or
-`<Dialog>` — containing **exactly one visual child** (usually a layout container)
-plus any number of *non-visual* children (`<MenuBar>`, `<ToolBar>`,
-`<TrayIcon>`, `<Shortcuts>`, `<mpsc>`, `<Icons>`):
+For collections, the things are also pretty straightforward:
 
 ```xml
-<MainWindow title="My App" width="640" height="480">
-    <VStack spacing="8">
-        <!-- ...your UI... -->
-    </VStack>
-
-    <Shortcuts>
-        <Shortcut key="Q" mods="Ctrl" action="#quit"/>
-    </Shortcuts>
+<MainWindow>
+<Table>
+    <Header>
+        <Column>Name</Column>
+        <Column>Age</Column>
+    </Header>
+    <Row repeat="row in rows">
+        <Cell>{{ row.name }}</Cell>
+        <Cell>{{ row.age }}</Cell>
+    </Row>
+</Table>
 </MainWindow>
 ```
-
-XML comments are ignored. Unknown tags, wrong child types, unsupported attributes
-and malformed bindings are **compile errors** — the template is validated when your
-crate builds.
-
-A struct field is bound to a widget by the widget's `model` (or a `{{ }}`
-expression, or a handler). Fields that the template never references can be plain
-Rust values (see [Reactive state](#reactive-state)).
-
----
-
-## Reactive state
-
-Two wrapper types make a field reactive. Everything the UI *reads* lives in one of
-them; everything else can be a plain field.
-
-### `Scalar<T>` — a single reactive value
-
-[`Scalar<T>`](crate::core::Scalar) holds one value plus a dirty flag. `get`
-returns a reference, and `set` replaces the value and marks the field changed.
-
-| Method | Purpose |
-|---|---|
-| `Scalar::new(v)` | Create with an initial value. |
-| `scalar.get()` | Read — returns `&T` and records a dependency. |
-| `scalar.set(v)` | Replace the value and mark it changed. |
-| `scalar.is_dirty()` | Whether the field changed since the last update pass. |
-| `scalar.clear_dirty()` | Mark the field clean. |
-
-```rust,ignore
-let n = Scalar::new(0u32);
-
-let cur: u32 = *n.get();       // read (deref)
-n.set(42);                     // replace
-n.set(*n.get() + 1);           // in-place arithmetic
-```
-
-`Scalar<T>` implements `Default` when `T: Default` (so `#[derive(Default)]` works).
-A `{{ field }}` interpolation formats the inner value with `Display`.
-
-### `Collection<T>` — a reactive list
-
-[`Collection<T>`](crate::core::Collection) is the sequence counterpart of `Scalar`.
-It journals per-item changes so a list widget can update only the affected rows
-instead of rebuilding the whole list.
-
-| Method | Purpose |
-|---|---|
-| `Collection::new(vec)` | Create from a `Vec<T>`. |
-| `push` / `insert(i, x)` / `remove(i)` | Add/remove items. |
-| `update(i, x)` | Replace one item. |
-| `set(vec)` / `clear()` | Replace or empty the whole list. |
-| `get()` / `len()` / `is_empty()` | Read (records a dependency). |
-
-```rust,ignore
-let items = Collection::new(vec!["a".to_string()]);
-items.push("b".to_string());
-items.update(0, "first".to_string());
-let n = items.len();
-```
-
-### Plain vs. reactive fields
-
-Handlers receive the **real `&mut self`**, so a field only needs a wrapper if the
-UI observes it:
-
-- **Bound to the UI** (shown in `{{ }}`, an `if=`, or a widget's `model`) → use
-  `Scalar<T>` or `Collection<T>`.
-- **Internal, non-reactive data** the UI never reads directly (a database handle, a
-  cache, a counter used only by logic) → a **plain field**. Mutate it normally in
-  handlers.
-
-```rust,ignore
-#[derive(View)]
-#[view(path = "app.xml")]
-struct App {
-    rows:   Collection<Vec<String>>,  // shown in a <Table> → reactive
-    filter: Scalar<String>,           // bound to a <TextField> → reactive
-    db:     Database,                 // internal only → plain
-    last_query: String,               // internal only → plain
-}
-```
-
-> **Rule:** a plain field must **not** appear in a `{{ }}`, `if=`, or other
-> binding. Bindings track changes through the reactive wrapper's dirty flag; a plain
-> field has none, so a binding on it could never update. Anything the template
-> reads must be `Scalar`/`Collection`.
-
-### Interpolation and two-way binding
-
-- **`{{ field }}`** interpolates a field into text. Only a bare field name is
-  accepted — write `{{ count }}`, not `{{ items.len() }}`. The field's inner value
-  must implement `Display`. Literal text around one or more interpolations is
-  allowed in string attributes and element text.
-- **`model="field"`** two-way-binds an input widget to a `Scalar`/`Collection`
-  field: the widget shows the field, and user edits flow back into it.
-- **Handlers** are `fn name(&mut self)` methods, referenced as `#name`, invoked on
-  the live view. Callback arguments (a row index, an `onchange` value) are supplied
-  by the widget, not written in the template.
 
 ---
 

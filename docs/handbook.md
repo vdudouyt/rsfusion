@@ -139,7 +139,7 @@ fn main() {
 As soon as the messages arrive, ``onmessage`` will be called and any requested UI propagations will be handled afterwards.
 
 * Although **RSFusion** is synchronous by design, don't worry about calling tx.send() from asynchronous runtimes like [tokio](https://crates.io/crates/tokio) as it shouldn't be IO-bound in any way
-* For sending messages from UI thread, which is the opposite operation, use any channel implementation convenient for you (e.g. std::sync::mpsc or tokio::sync::mpsc)
+* For sending messages from UI thread (the opposite operation), use any channel flavor which is convenient for you. It can be std::sync::mpsc, tokio::sync::mpsc, or whatever else.
 
 ---
 

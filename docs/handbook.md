@@ -1232,7 +1232,7 @@ called out in the tag's section.
 
 **Windows**
 
-## `MainWindow`
+## MainWindow
 
 The root of an ordinary application window. A template has exactly one root
 window and exactly one visual child (plus any root-level non-visual
@@ -1270,7 +1270,7 @@ host; AppKit `NSWindow`.
 > currently changes the native style from it, so native window styles decide
 > resizability.
 
-## `Dialog`
+## Dialog
 
 A modal dialog root. It is a view exactly like `<MainWindow>`, but it is opened
 from Rust with [`run_dialog`](crate::run_dialog) (or the lower-level
@@ -1299,7 +1299,7 @@ by `#[view(path = "…", prepare = "#prepare")]`.
 
 **Layout and containers**
 
-## `VStack`, `HStack`, `Grid`
+## VStack, HStack, Grid
 
 Plain layout containers. They create no native layout manager of their own:
 rsfusion computes the child rectangles and sends low-level geometry updates.
@@ -1315,7 +1315,7 @@ on a row/column grid. A grid child places itself with `row`, `column` and
 Native widgets: Qt5 `QWidget`; Win32 no native window (logical container only);
 AppKit a plain `NSView` used as a layout rectangle.
 
-## `GroupBox`
+## GroupBox
 
 A titled frame whose children are laid out vertically.
 
@@ -1330,7 +1330,7 @@ accepted for the vertical gap.
 Native widgets: Qt5 `QGroupBox`; Win32 `BUTTON` with `BS_GROUPBOX`; AppKit
 `NSBox` in its primary framed style.
 
-## `Splitter`
+## Splitter
 
 Resizable panes.
 
@@ -1343,7 +1343,7 @@ The direct visual children are the panes.
 Native widgets: Qt5 `QSplitter`; Win32 a custom child window that owns and
 positions its panes and paints the divider; AppKit `NSSplitView`.
 
-## `Spacer`
+## Spacer
 
 Empty space that absorbs layout room. It has no own attributes. Its default
 horizontal policy is expanding, so a `<Spacer/>` in an `<HStack>` pushes the
@@ -1353,7 +1353,7 @@ vertical space.
 Native widgets: Qt5 `QWidget`; Win32 no native window (logical only); AppKit a
 plain `NSView`.
 
-## `HLine`, `VLine`
+## HLine, VLine
 
 Static horizontal and vertical dividers. They have no own attributes.
 
@@ -1365,7 +1365,7 @@ a small custom `NSView` that paints the separator for `<VLine>`.
 
 **Tabs**
 
-## `TabBox`
+## TabBox
 
 A tabbed page container. It is assembled from a `<TabBar>` plus one page
 container per tab; it is not a single native tab widget.
@@ -1400,7 +1400,7 @@ Native widgets: Qt5 a `QWidget` host containing a `QTabBar` and page
 no native window of their own; AppKit an `NSView` host with an
 `NSSegmentedControl` strip and `NSView` pages.
 
-## `TabBar`
+## TabBar
 
 A bare tab strip without pages.
 
@@ -1425,7 +1425,7 @@ Native widgets: Qt5 `QTabBar`; Win32 `SysTabControl32`; AppKit
 
 **Static content**
 
-## `Text`
+## Text
 
 A static label; its body is the text to display and may contain interpolations.
 
@@ -1440,7 +1440,7 @@ A static label; its body is the text to display and may contain interpolations.
 Native widgets: Qt5 `QLabel`; Win32 `STATIC` (`SS_LEFT`/`SS_CENTER`/`SS_RIGHT`);
 AppKit `NSTextField` created as a label.
 
-## `Hyperlink`
+## Hyperlink
 
 A clickable link. The body is the visible text and may be interpolated.
 
@@ -1457,7 +1457,7 @@ Win32 `STATIC` with `SS_NOTIFY` and link colour, opening the URL with
 `ShellExecuteW`; AppKit `NSTextField` with an attributed link, opening it through
 `NSWorkspace`.
 
-## `Image`
+## Image
 
 Shows an embedded image or icon by path.
 
@@ -1490,7 +1490,7 @@ that draws the decoded PNG; AppKit `NSImageView`.
 
 **Buttons and toggles**
 
-## `Button`
+## Button
 
 A push button; the body is its label.
 
@@ -1512,7 +1512,7 @@ A push button; the body is its label.
 Native widgets: Qt5 `QPushButton`; Win32 `BUTTON` with `BS_PUSHBUTTON`
 (`BS_FLAT`, `BS_ICON`, `BS_DEFPUSHBUTTON` as needed); AppKit `NSButton`.
 
-## `CheckBox`
+## CheckBox
 
 An independent on/off box; the body is its label.
 
@@ -1528,7 +1528,7 @@ An independent on/off box; the body is its label.
 Native widgets: Qt5 `QCheckBox`; Win32 `BUTTON` with `BS_AUTOCHECKBOX`; AppKit
 `NSButton` with the switch button type.
 
-## `RadioButton`
+## RadioButton
 
 One member of a radio group. All radios sharing a `model=` belong to the same
 group; each must have a distinct `value=`.
@@ -1556,7 +1556,7 @@ native radio grouping does not fight the model-driven group.
 
 **Text entry**
 
-## `TextField`
+## TextField
 
 A single-line text field.
 
@@ -1579,7 +1579,7 @@ Native widgets: Qt5 `QLineEdit` (a leading icon becomes a `QAction`); Win32 an
 `EDIT` control with a subclass that vertically centres its text; AppKit
 `NSTextField`, or `NSSecureTextField` when `password` is set.
 
-## `TextArea`
+## TextArea
 
 A multi-line plain-text editor.
 
@@ -1596,7 +1596,7 @@ documents out of a bound `TextArea`.
 Native widgets: Qt5 `QPlainTextEdit`; Win32 a multi-line `EDIT` control; AppKit
 an `NSTextView` inside an `NSScrollView`.
 
-## `RichTextArea` / `Editor`
+## RichTextArea / Editor
 
 A rich-text editor. Its model contains HTML rather than plain text.
 
@@ -1619,7 +1619,7 @@ is preserved by Qt5 and AppKit. AppKit uses an `NSTextView` inside an
 
 **Numeric and date/time**
 
-## `Slider`
+## Slider
 
 A horizontal slider.
 
@@ -1632,7 +1632,7 @@ A horizontal slider.
 Native widgets: Qt5 `QSlider`; Win32 `msctls_trackbar32` (`TRACKBAR_CLASSW`)
 with `TBS_HORZ`; AppKit `NSSlider`.
 
-## `SpinBox`
+## SpinBox
 
 An integer spin box.
 
@@ -1647,7 +1647,7 @@ Native widgets: Qt5 `QSpinBox`; Win32 a custom composite window containing an
 `EDIT` control and a `msctls_updown32` (`UPDOWN_CLASSW`) buddy; AppKit a plain
 `NSView` containing an `NSTextField` and an `NSStepper`.
 
-## `DoubleSpinBox`
+## DoubleSpinBox
 
 A floating-point spin box.
 
@@ -1663,7 +1663,7 @@ Native widgets: Qt5 `QDoubleSpinBox`; Win32 the same composite as `<SpinBox>`,
 formatted with fractional digits; AppKit an `NSTextField` plus `NSStepper` in an
 `NSView`.
 
-## `ScrollBar`
+## ScrollBar
 
 A standalone scroll bar.
 
@@ -1680,7 +1680,7 @@ A standalone scroll bar.
 Native widgets: Qt5 `QScrollBar`; Win32 the `SCROLLBAR` (`WC_SCROLLBAR`) class;
 AppKit `NSScroller`.
 
-## `ProgressBar`
+## ProgressBar
 
 A progress indicator over a fixed 0–100 range. It is one-way: use
 `progress="{{ field }}"`, not `model=`.
@@ -1697,7 +1697,7 @@ A progress indicator over a fixed 0–100 range. It is one-way: use
 Native widgets: Qt5 `QProgressBar`; Win32 a custom-painted child window (so the
 percentage text is available); AppKit `NSProgressIndicator` in bar style.
 
-## `DatePicker`
+## DatePicker
 
 A date field. The model is an ISO `yyyy-mm-dd` string.
 
@@ -1710,7 +1710,7 @@ Native widgets: Qt5 `QDateEdit` with a calendar popup; Win32
 `SysDateTimePick32` (`DATETIMEPICK_CLASSW`) with a `yyyy-MM-dd` format; AppKit
 `NSDatePicker` with year/month/day elements.
 
-## `TimePicker`
+## TimePicker
 
 A time field. The model is an `hh:mm:ss` string.
 
@@ -1727,7 +1727,7 @@ with hour/minute/second elements.
 
 **Choices and lists**
 
-## `ComboBox`
+## ComboBox
 
 A drop-down; the body of each `<Option>` child is one choice.
 
@@ -1747,7 +1747,7 @@ A drop-down; the body of each `<Option>` child is one choice.
 Native widgets: Qt5 `QComboBox`; Win32 `COMBOBOX` with `CBS_DROPDOWNLIST`;
 AppKit `NSComboBox`.
 
-## `Option`
+## Option
 
 One choice inside a `<ComboBox>`. It has no attributes; its text is the label
 and may be interpolated. It is not a standalone widget.
@@ -1755,7 +1755,7 @@ and may be interpolated. It is not a standalone widget.
 Native representation: a `QComboBox` item, a `COMBOBOX` `CB_ADDSTRING` entry, or
 an `NSComboBox` item.
 
-## `ListBox`
+## ListBox
 
 A list of selectable rows.
 
@@ -1768,7 +1768,7 @@ A list of selectable rows.
 Native widgets: Qt5 `QListWidget`; Win32 `LISTBOX` with `LBS_NOTIFY`; AppKit an
 `NSTableView` inside an `NSScrollView`.
 
-## `Table`
+## Table
 
 A multi-column, selectable table. Rows are `Vec<String>`, one string per
 column; the columns are declared with `<Column>` children. Header clicks are
@@ -1806,7 +1806,7 @@ double-buffered, owner-painted grid window with native child widgets reparented
 into cells; AppKit an `NSTableView` inside an `NSScrollView`, with native cell
 views and cell widget subviews.
 
-## `Tree`
+## Tree
 
 A hierarchical table. Each row is `[depth, cell, cell, …]`: the first string is
 the zero-based nesting level, and the remaining strings are the column cells.
@@ -1841,7 +1841,7 @@ with an outline column; AppKit an `NSOutlineView` inside an `NSScrollView`.
 > itself is supplied by the application; the XML frontend does not synthesize
 > context menus from it.
 
-## `Column`
+## Column
 
 One column inside `<Table>` or `<Tree>`.
 
@@ -1858,7 +1858,7 @@ not bindings. `name` is a string rope and can contain `{{ field }}`.
 Native representation: a `QTableWidget`/`QTreeWidget` column; a column spec in
 the Win32 owner-painted grid; an `NSTableColumn` on AppKit.
 
-## `Cell`
+## Cell
 
 A native widget placed into one table cell. It is valid only inside `<Table>`
 and must contain exactly one visual child.
@@ -1899,7 +1899,7 @@ impl App {
 }
 ```
 
-## `MenuBar`
+## MenuBar
 
 A native menu bar. It has no attributes; its children are `<Menu>` entries.
 
@@ -1919,7 +1919,7 @@ Native widgets: Qt5 `QMenuBar` installed on the `QMainWindow`; Win32 an `HMENU`
 installed with `SetMenu`; AppKit `NSApp.mainMenu` (`NSMenu`), with a synthetic
 application menu containing Quit ahead of the declared menus.
 
-## `Menu`
+## Menu
 
 One menu or submenu.
 
@@ -1935,7 +1935,7 @@ Children are `<MenuItem>`, `<Separator>`, or a nested `<Menu>` for a submenu.
 
 Native widgets: Qt5 `QMenu`; Win32 an `HMENU` popup; AppKit `NSMenu`.
 
-## `MenuItem`
+## MenuItem
 
 One leaf action in a menu, toolbar or tray menu.
 
@@ -1951,7 +1951,7 @@ One leaf action in a menu, toolbar or tray menu.
 Native widgets: Qt5 `QAction`; Win32 a menu item (`AppendMenuW`/`MENUITEMINFO`)
 or a toolbar `BUTTON`; AppKit `NSMenuItem` or an `NSToolbarItem`/`NSButton`.
 
-## `Separator`
+## Separator
 
 A divider between menu, toolbar or tray entries. It has no attributes.
 
@@ -1959,7 +1959,7 @@ Native representation: `QMenu::addSeparator`/`QToolBar::addSeparator`; a Win32
 menu separator or etched `STATIC` in the toolbar; an `NSMenuItem` separator or
 an `NSToolbarSpaceItemIdentifier`.
 
-## `ToolBar`
+## ToolBar
 
 A native toolbar at the root of a view.
 
@@ -1977,7 +1977,7 @@ Children are `<MenuItem>` and `<Separator>` entries. Actions are routed through
 Native widgets: Qt5 `QToolBar`; Win32 a custom child window containing stock
 `BUTTON` children; AppKit `NSToolbar`.
 
-## `TrayIcon`
+## TrayIcon
 
 A system-tray/status-bar icon at the root of a view.
 
@@ -1993,7 +1993,7 @@ Children are `<MenuItem>` and `<Separator>` entries. Actions are routed through
 Native widgets: Qt5 `QSystemTrayIcon`; Win32 `Shell_NotifyIconW`; AppKit
 `NSStatusBar`/`NSStatusItem`.
 
-## `Shortcuts`
+## Shortcuts
 
 A root-level container for keyboard shortcuts. It has no attributes; its
 children are `<Shortcut>` entries.
@@ -2002,7 +2002,7 @@ Native representation: Qt5 installs `QShortcut` objects on the window; Win32
 creates an `ACCEL` accelerator table; AppKit installs a local `NSEvent` key
 monitor scoped to the active window.
 
-## `Shortcut`
+## Shortcut
 
 One keyboard shortcut.
 
@@ -2029,7 +2029,7 @@ The handler takes `&mut self` and no arguments; it is not routed through
 
 **Other non-visual tags**
 
-## `mpsc`
+## mpsc
 
 Declares a cross-thread message channel. The detailed guide is in
 [Threads and MPSC](#threads-and-mpsc) below.
@@ -2039,13 +2039,13 @@ Declares a cross-thread message channel. The detailed guide is in
 | `name` | identifier | The view field holding the `Receiver<T>`. |
 | `onmessage` | `#method` | Handler called on the UI thread for each message. |
 
-## `Icons`
+## Icons
 
 A root-level list of image paths to embed at compile time. It has no attributes
 and no native widget; its children are `<Icon>` elements. Declare runtime-chosen
 paths here so that `<Image model="…">` can display them.
 
-## `Icon`
+## Icon
 
 One embedded image path, inside `<Icons>`.
 
@@ -2053,7 +2053,7 @@ One embedded image path, inside `<Icons>`.
 |---|---|---|
 | `path` | path (literal) | The file to embed, relative to the crate root. |
 
-## `Children`
+## Children
 
 The splice point for a compound widget's caller-provided children. It has no
 attributes and creates no node. It is only meaningful inside a compound widget's

@@ -106,6 +106,41 @@ For collections, the things are also pretty straightforward:
 </MainWindow>
 ```
 
+## Threads & ASync
+
+**RSFusion** follows the message-passing concurrency model that may be familiar to you if you have any experience in developing Google Chrome or XUL apps. For passing messages from an external thread or asynchronous runtime to rsfusion UI thread, first of all define a message handler:
+```xml
+<MainWindow>
+    <mpsc name="messenger" onmessage="#onmessage"/>
+</MainWindow>
+```
+In controller, create ``rsfusion::mpsc::channel`` and put the receiver part into model:
+
+```rust,ignore
+struct MyApp {
+    messenger: Receiver<MyMessageType>,
+}
+
+impl MyApp {
+    fn onmessage(&mut self, msg: MyMessageType) {
+        // ... any updates you need ...
+    }
+}
+
+fn main() {
+    let (tx, rx) = rsfusion::mpsc::channel::<MyMessageType>();
+    let app = MyApp { messenger: rx };
+    std::thread::spawn(move || {
+        // ... call tx.send(message) when you need ...
+    });
+    rsfusion::runner::run(app);
+}
+```
+As soon as the messages arrive, ``onmessage`` will be called and any requested UI propagations will be handled afterwards.
+
+* Although **RSFusion** is synchronous by design, don't worry about calling tx.send() from asynchronous runtimes like [tokio](https://crates.io/crates/tokio) as it shouldn't be IO-bound in any way
+* For sending messages from UI thread, which is the opposite operation, use any channel implementation convenient for you (e.g. std::sync::mpsc or tokio::sync::mpsc)
+
 ---
 
 ## Dynamic UI
@@ -535,179 +570,6 @@ Platform widgets: Qt5 `QProgressDialog`; Win32 a custom modeless window with a
 | File open/save/directory | `QFileDialog` | `GetOpenFileNameW` / `GetSaveFileNameW` / `SHBrowseForFolderW` | `NSOpenPanel` / `NSSavePanel` |
 | Message/confirm | `QMessageBox` | `MessageBoxW` | `NSAlert` |
 | Progress | `QProgressDialog` | custom window + `PROGRESS_CLASSW` | `NSWindow` + `NSProgressIndicator` |
-
----
-
-## Threads and MPSC
-
-The UI is strictly single-threaded. Worker threads and async runtimes must not
-touch widgets, `Scalar`s or `Collection`s. They send a value through
-[`rsfusion::mpsc`](crate::mpsc) instead; the port wakes the UI loop, the
-`onmessage` handler runs on the UI thread, and the normal update pass pushes the
-result to the native widgets.
-
-### The channel API
-
-```rust,ignore
-use rsfusion::mpsc::{self, Receiver, Sender};
-
-let (tx, rx) = mpsc::channel::<Message>();
-```
-
-| Item | Meaning |
-|---|---|
-| [`Sender<T>`](crate::mpsc::Sender) | `Send + Clone`. `send(value)` queues the value and wakes the UI. |
-| [`Receiver<T>`](crate::mpsc::Receiver) | Stays in the view as a field. The runner drains it on the UI thread. |
-| `send_and_wake` | Old spelling of `send`; both always wake. |
-| [`Waker`](crate::mpsc::Waker) | The lower-level native wake handle. The runner installs it automatically. |
-
-`send` returns `Result<(), T>`: the value comes back if the receiver has gone
-away (for example because the window closed). The channel is unbounded, so
-`send` does not block and does not need to be `async`. A burst of sends is
-coalesced into one native wake; the resulting `Tick` drains everything queued.
-
-### XML wiring
-
-Put a root-level `<mpsc>` beside the window's visual child:
-
-```xml
-<MainWindow title="Worker">
-    <VStack spacing="8">
-        <ProgressBar progress="{{ percent }}"/>
-        <Text>{{ status }}</Text>
-    </VStack>
-
-    <mpsc name="progress" onmessage="#on_progress"/>
-</MainWindow>
-```
-
-The `name` must be the Rust field holding the `Receiver`, and `onmessage` names
-a method with exactly one message argument:
-
-```rust,ignore
-use rsfusion::core::{Scalar, View};
-use rsfusion::mpsc::{self, Receiver};
-
-#[derive(View)]
-#[view(path = "worker.xml")]
-struct App {
-    percent: Scalar<i64>,
-    status: Scalar<String>,
-    progress: Receiver<i64>,
-}
-
-impl App {
-    fn on_progress(&mut self, value: i64) {
-        self.percent.set(value);
-    }
-}
-
-fn main() {
-    let (tx, rx) = mpsc::channel::<i64>();
-    let view = App {
-        percent: Scalar::new(0),
-        status: Scalar::new("Starting".into()),
-        progress: rx,
-    };
-
-    std::thread::spawn(move || {
-        for percent in (0..=100).step_by(10) {
-            if tx.send(percent).is_err() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-    });
-
-    rsfusion::runner::run(view);
-}
-```
-
-The runner installs the port's waker when the view is mounted, drains all
-queued messages on a `Tick`, and flushes bindings/layout once after the drain.
-Sending before the event loop starts is fine: the queue is drained by the first
-tick.
-
-### Async runtimes
-
-An async task can hold a cloned `Sender` and call `send` directly. The call is
-non-blocking, so it does not stall the executor:
-
-```rust,ignore
-// `tx` is a rsfusion::mpsc::Sender<Message>.
-tokio::spawn(async move {
-    for percent in (0..=100).step_by(5) {
-        let _ = tx.send(Message::Progress(percent));
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    let _ = tx.send(Message::Finished("done".into()));
-});
-```
-
-If the rest of the application already uses a Tokio (or async-std) channel,
-forward it into the rsfusion channel from an async task:
-
-```rust,ignore
-let (ui_tx, ui_rx) = rsfusion::mpsc::channel::<Message>();
-let (work_tx, mut work_rx) = tokio::sync::mpsc::unbounded_channel::<Message>();
-
-tokio::spawn(async move {
-    while let Some(message) = work_rx.recv().await {
-        if ui_tx.send(message).is_err() {
-            break;
-        }
-    }
-});
-```
-
-The GUI event loop must still run on the main thread. A portable pattern is to
-keep the UI thread free and run the async runtime on a worker thread:
-
-```rust,ignore
-fn main() {
-    let (tx, rx) = rsfusion::mpsc::channel::<Message>();
-    let view = App {
-        percent: Scalar::new(0),
-        status: Scalar::new("Starting".into()),
-        events: rx,
-    };
-
-    std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("Tokio runtime");
-        runtime.block_on(async move {
-            // async work; tx.send(...) as above
-        });
-    });
-
-    rsfusion::runner::run(view);
-}
-```
-
-This is especially important on macOS and Windows, where AppKit/Win32 expect
-the event loop on the thread that created the process window. Do not move the
-`Receiver` to a worker; only `Sender` handles are meant to cross threads.
-
-### Relation-level spelling
-
-Without XML, register the same relation with
-[`Declarative::mpsc`](crate::decl::Declarative::mpsc):
-
-```rust,ignore
-let view = Declarative::new(state, build)
-    .mpsc(
-        |app: &App| &app.events,
-        |app: &mut App, message| app.handle_message(message),
-    )
-    // Register ordinary Scalar/Collection fields separately with `.field(...)`.
-    .field(PERCENT, |app| &app.percent, |app| &mut app.percent);
-```
-
-The runner installs the waker automatically. If you drive a `Receiver` outside
-the runner, you can install one yourself with `Receiver::set_waker` /
-`clear_waker`, or use `Waker::noop()` in a headless test.
 
 ---
 

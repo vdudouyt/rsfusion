@@ -388,956 +388,6 @@ A child with no `row` is auto-placed. Window `margin` (on
 ---
 
 
-## Widget reference
-
-This is the exhaustive lookup for the XML vocabulary: each tag, its
-attributes, and the native widget the Qt5, Win32 and AppKit ports create.
-The tutorial sections above explain the reactive model; this part is for
-finding the exact spelling.
-
-### Tag and attribute conventions
-
-**Platforms.** The three ports are named after the toolkit they use:
-
-| Port | Platform | Native toolkit |
-|---|---|---|
-| Qt5 | Linux | A minimal FFI subset of Qt 5 (`QWidget` and friends) |
-| Win32 | Windows | User32, GDI and the common controls |
-| AppKit | macOS | `NSView` and the rest of AppKit |
-
-**Attribute types.** The tables use the following shorthand:
-
-| Type | Meaning |
-|---|---|
-| `string` | Text. A string attribute may contain `{{ field }}` interpolations. |
-| `int` | A decimal integer. Some accept the typed form `attr="{{ field }}"`. |
-| `bool` | A bare attribute (`<Button default>`), `true`/`false`, or `1`/`0`. |
-| `color` | `inherit` (the default), `black`, `white`, `red`, `green`, `blue`, or `#rrggbb`. Accepts the pure binding form. |
-| `field` | A bare Rust field name (for example `name`), not a `{{ … }}` expression. |
-| `#method` | A method on the view/component controller, written with a leading `#`. |
-
-Most `bool` attributes accept the pure binding form as well; the bare layout
-flags (`hstretch`, `vstretch`) and the root chrome switches (`resizable`,
-`hidden`, `visible`, `checked`) are literals.
-
-**String ropes vs. typed bindings.** A string attribute accepts interpolations
-anywhere in its text:
-
-```xml
-<Text>Hello, {{ name }}! You have {{ count }} messages.</Text>
-```
-
-A non-string attribute accepts a binding only in the *pure* form, with nothing
-around the interpolation:
-
-```xml
-<Slider model="volume" min="0" max="{{ max_volume }}"/>
-```
-
-`min="0–{{ max_volume }}"` is a compile error, not a value with surrounding
-text.
-
-**`model=` is always a field name.** The model field's Rust type is chosen by
-the widget (for example `Scalar<String>` for a text field). `if=` is likewise a
-field name holding a `bool`. Neither takes an expression.
-
-**Common layout attributes.** Unless a tag says otherwise, every visual element
-accepts these attributes in addition to its own:
-
-| Attribute | Type | Meaning |
-|---|---|---|
-| `id` | `string` (literal) | A stable name for the generated node. |
-| `if` | `field` (`Scalar<bool>`) | Show the element only while the field is true. |
-| `width`, `height` | `int` or pure binding | Fixed size in logical pixels. On a window root, the initial window size. |
-| `minwidth`, `minheight` | `int` | Minimum size in logical pixels. |
-| `hstretch`, `vstretch` | bare flag | Let the element absorb leftover space on that axis. |
-| `row`, `column` | `usize` or pure binding | Grid cell position; meaningful under `<Grid>`. |
-| `colspan` | `usize` (literal) | Number of grid columns to span; default 1. |
-| `fixed-align` | `center` or `fill` (literal) | Centre fixed/minimum-sized children in their cells. |
-
-**Root-level declarations.** `<MenuBar>`, `<ToolBar>`, `<TrayIcon>`,
-`<Shortcuts>`, `<mpsc>` and `<Icons>` are read from the **direct children of
-the root window element**. They are not visual nodes and are ignored if nested
-inside a layout container. This is how a template can have one visual child and
-still declare window chrome. These declarations are expanded into configuration
-at compile time, so their labels, tooltips, actions and shortcuts are literals,
-not `{{ }}` bindings.
-
-**Text content.** Tags that take a label or text use their element body, not a
-`text=` attribute:
-
-```xml
-<Text>Save changes</Text>
-<Button>Save</Button>
-```
-
-Only `Text`, `Button`, `CheckBox`, `RadioButton`, `Hyperlink`, `Option` and the
-two `Tab` forms accept body text; putting text inside a container or table is a
-compile error.
-
-**Unknown names are compile-time errors.** A misspelled tag, an unsupported
-attribute, or a malformed interpolation fails the build while the template is
-expanded. A custom widget tag must be a qualified Rust path such as
-`<crate::MyWidget>`; an unqualified name resolves against the built-in
-vocabulary.
-
-**Accepted is not always implemented everywhere.** The tables describe the XML
-vocabulary; the ports occasionally lag behind. In particular, the current
-AppKit port does not apply the generic `fgcolor`/`bgcolor`, `leadingicon` or
-`selrange` properties, while Qt5 and Win32 implement them where their native
-controls allow. Platform-specific gaps that change the meaning of a tag are
-called out in the tag's section.
-
----
-
-### Windows
-
-#### `<MainWindow>`
-
-The root of an ordinary application window. A template has exactly one root
-window and exactly one visual child (plus any root-level non-visual
-declarations).
-
-```xml
-<MainWindow title="Editor" icon="icons/app.png" margin="12" oninit="#ready">
-    <VStack spacing="8">
-        <!-- the one visual child -->
-    </VStack>
-
-    <Shortcuts>
-        <Shortcut key="Q" mods="Ctrl" action="#quit"/>
-    </Shortcuts>
-</MainWindow>
-```
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `title` | `string` | Window title. Interpolations are live. |
-| `width`, `height` | `int` | Initial content size. Omit to let the natural size decide. |
-| `minwidth`, `minheight` | `int` | Minimum window size. |
-| `resizable` | `bool` | Accepted; current ports do not consult it (see note below). |
-| `margin` | `int` | Content inset on all sides. Default is 10. |
-| `icon` | embedded path | Window and taskbar icon. |
-| `oninit` | `#method` | Runs once, after the window is on screen and before the event loop starts. |
-
-Native widgets: Qt5 `QMainWindow` (with its central widget); Win32 a custom
-top-level window class (`WS_OVERLAPPEDWINDOW`, `WS_EX_COMPOSITED`) with a content
-host; AppKit `NSWindow`.
-
-> **Sizing note.** The framework deliberately does not require a declared
-> `width`/`height`; natural and minimum sizes are propagated automatically. The
-> `resizable` attribute is parsed into the window configuration but no port
-> currently changes the native style from it, so native window styles decide
-> resizability.
-
-#### `<Dialog>`
-
-A modal dialog root. It is a view exactly like `<MainWindow>`, but it is opened
-from Rust with [`run_dialog`](crate::run_dialog) (or the lower-level
-[`dialog`](crate::dialog::dialog)) and usually lives in its own `views/*.xml`
-file.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `title` | `string` | Dialog title. |
-| `width`, `height` | `int` | Initial content size. |
-| `minwidth`, `minheight` | `int` | Minimum size. |
-| `resizable` | `bool` | Accepted; not applied by the current ports. |
-| `margin` | `int` | Content inset. Default is 10. |
-| `icon` | embedded path | Accepted; `run_dialog` does not currently apply it. |
-
-Native widgets: Qt5 `QDialog`; Win32 a custom modal top-level window
-(`WS_EX_DLGMODALFRAME`) with its own nested message loop; AppKit an `NSWindow`
-run with `runModalForWindow:`.
-
-`<Dialog>` does **not** run an `oninit` hook in the current implementation:
-[`run_dialog`](crate::run_dialog) calls `prepare` and builds/sizes the dialog
-directly. Put dialog setup in its constructor or in the `prepare` method named
-by `#[view(path = "…", prepare = "#prepare")]`.
-
----
-
-### Layout and containers
-
-#### `<VStack>`, `<HStack>`, `<Grid>`
-
-Plain layout containers. They create no native layout manager of their own:
-rsfusion computes the child rectangles and sends low-level geometry updates.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `spacing` | `int` (literal) | Gap between children, in logical pixels. Default 0. |
-
-`<VStack>` lays children out vertically, `<HStack>` horizontally, and `<Grid>`
-on a row/column grid. A grid child places itself with `row`, `column` and
-`colspan`; a child with no `row` is auto-placed.
-
-Native widgets: Qt5 `QWidget`; Win32 no native window (logical container only);
-AppKit a plain `NSView` used as a layout rectangle.
-
-#### `<GroupBox>`
-
-A titled frame whose children are laid out vertically.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `label` | `string` | Frame title. |
-| `title` | `string` | Original spelling; same meaning as `label`. |
-
-Both spellings are accepted; use whichever reads better. `spacing` is also
-accepted for the vertical gap.
-
-Native widgets: Qt5 `QGroupBox`; Win32 `BUTTON` with `BS_GROUPBOX`; AppKit
-`NSBox` in its primary framed style.
-
-#### `<Splitter>`
-
-Resizable panes.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `horizontal` | `bool` | `true` = side-by-side panes; `false`/omitted = stacked top-to-bottom. |
-
-The direct visual children are the panes.
-
-Native widgets: Qt5 `QSplitter`; Win32 a custom child window that owns and
-positions its panes and paints the divider; AppKit `NSSplitView`.
-
-#### `<Spacer>`
-
-Empty space that absorbs layout room. It has no own attributes. Its default
-horizontal policy is expanding, so a `<Spacer/>` in an `<HStack>` pushes the
-following children to the right. Add `vstretch` when you also want it to absorb
-vertical space.
-
-Native widgets: Qt5 `QWidget`; Win32 no native window (logical only); AppKit a
-plain `NSView`.
-
-#### `<HLine>`, `<VLine>`
-
-Static horizontal and vertical dividers. They have no own attributes.
-
-Native widgets: Qt5 `QFrame` with the `HLine`/`VLine` shape; Win32 `STATIC`
-with `SS_ETCHEDHORZ`/`SS_ETCHEDVERT`; AppKit `NSBox` separator for `<HLine>` and
-a small custom `NSView` that paints the separator for `<VLine>`.
-
----
-
-### Tabs
-
-#### `<TabBox>`
-
-A tabbed page container. It is assembled from a `<TabBar>` plus one page
-container per tab; it is not a single native tab widget.
-
-```xml
-<TabBox model="active">
-    <Tab label="General">
-        <VStack spacing="6">
-            <TextField model="name" placeholder="Name"/>
-        </VStack>
-    </Tab>
-    <Tab label="Advanced">
-        <VStack spacing="6">
-            <CheckBox model="debug">Debug mode</CheckBox>
-        </VStack>
-    </Tab>
-</TabBox>
-```
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `model` | `field` (integer `Scalar`, e.g. `Scalar<i64>` or `Scalar<usize>`) | Two-way selected page index. |
-| `selectedIndex` | `int` (literal) | Initial selected page when no `model` is used. |
-| `selected-index` | `int` (literal) | Kebab-case spelling of the same attribute. |
-
-`model` and either literal spelling are mutually exclusive. The children must
-be `<Tab>` pages; each page requires `label=` and may contain ordinary visual
-children. Each page also accepts the common layout attributes.
-
-Native widgets: Qt5 a `QWidget` host containing a `QTabBar` and page
-`QWidget`s; Win32 a logical host with a `SysTabControl32` strip and pages with
-no native window of their own; AppKit an `NSView` host with an
-`NSSegmentedControl` strip and `NSView` pages.
-
-#### `<TabBar>`
-
-A bare tab strip without pages.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `model` | `field` (integer `Scalar`, e.g. `Scalar<i64>` or `Scalar<usize>`) | Selected tab index. |
-
-Its `<Tab>` children supply the labels. A tab can put its label in the element
-body or in `label=`:
-
-```xml
-<TabBar model="tab">
-    <Tab>General</Tab>
-    <Tab label="Advanced"/>
-</TabBar>
-```
-
-Native widgets: Qt5 `QTabBar`; Win32 `SysTabControl32`; AppKit
-`NSSegmentedControl`.
-
-#### `<Tab>`
-
-The meaning depends on the parent:
-
-* **Inside `<TabBar>`:** a tab label. Body text or `label=` is accepted.
-* **Inside `<TabBox>`:** a page. `label=` is required, body text must be empty,
-  and the children are the page contents. Page children accept the common
-  layout attributes.
-
-Native widgets: a tab label becomes a `QTabBar` tab, a `SysTabControl32` item,
-or an `NSSegmentedControl` segment. A `<TabBox>` page is a plain container
-(`QWidget`, logical container, or `NSView`).
-
-`<TabPanel>` is the generated page-container tag produced by `<TabBox>`; it is
-not normally written by hand. It is a plain container: `QWidget` on Qt5, a
-logical container with no native window on Win32, and `NSView` on AppKit.
-
----
-
-### Static content
-
-#### `<Text>`
-
-A static label; its body is the text to display and may contain interpolations.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `align` | `left` \| `right` \| `center` | Text alignment. Binding is allowed. |
-
-```xml
-<Text align="center">{{ heading }}</Text>
-```
-
-Native widgets: Qt5 `QLabel`; Win32 `STATIC` (`SS_LEFT`/`SS_CENTER`/`SS_RIGHT`);
-AppKit `NSTextField` created as a label.
-
-#### `<Hyperlink>`
-
-A clickable link. The body is the visible text and may be interpolated.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `href` | `string` | Destination URL. The current XML frontend takes this as a literal, not a binding. |
-
-```xml
-<Hyperlink href="https://example.com/docs">Documentation</Hyperlink>
-```
-
-Native widgets: Qt5 `QLabel` in rich-text mode with external links enabled;
-Win32 `STATIC` with `SS_NOTIFY` and link colour, opening the URL with
-`ShellExecuteW`; AppKit `NSTextField` with an attributed link, opening it through
-`NSWorkspace`.
-
-#### `<Image>`
-
-Shows an embedded image or icon by path.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `model` | `field` (`Scalar<String>`) | The embedded path to show. |
-
-The view macro embeds every static `icon=`/`leadingicon=`/`<Icon path=…>` path at
-compile time. To show a path selected at runtime, declare it in the root-level
-`<Icons>` block first:
-
-```xml
-<MainWindow title="Images">
-    <Image model="picture"/>
-    <Icons>
-        <Icon path="icons/dot.png"/>
-        <Icon path="icons/star.png"/>
-    </Icons>
-</MainWindow>
-```
-
-```rust,ignore
-self.picture.set("icons/dot.png".into());
-```
-
-Native widgets: Qt5 `QLabel` with a pixmap; Win32 a custom-painted child window
-that draws the decoded PNG; AppKit `NSImageView`.
-
----
-
-### Buttons and toggles
-
-#### `<Button>`
-
-A push button; the body is its label.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `onclick` | `#method` | Called when the button is clicked. |
-| `icon` | embedded path | Optional icon. |
-| `flat` | `bool` | Frameless until hovered; useful for icon-only toolbar-style buttons. |
-| `iconsize` | `int` | Square pixel size for the icon. |
-| `down` | `bool` | Draw the button in its pressed/down state. |
-| `tooltip` | `string` | Hover help. |
-| `default` | `bool` | Marks the dialog's Enter-activated button where the platform supports a native default. |
-
-```xml
-<Button onclick="#save" icon="icons/save.png" default>Save</Button>
-<Button onclick="#cancel">Cancel</Button>
-```
-
-Native widgets: Qt5 `QPushButton`; Win32 `BUTTON` with `BS_PUSHBUTTON`
-(`BS_FLAT`, `BS_ICON`, `BS_DEFPUSHBUTTON` as needed); AppKit `NSButton`.
-
-#### `<CheckBox>`
-
-An independent on/off box; the body is its label.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `model` | `field` (`Scalar<bool>`) | Checked state, two-way. |
-| `icon` | embedded path | Optional icon. |
-
-```xml
-<CheckBox model="verbose">Verbose output</CheckBox>
-```
-
-Native widgets: Qt5 `QCheckBox`; Win32 `BUTTON` with `BS_AUTOCHECKBOX`; AppKit
-`NSButton` with the switch button type.
-
-#### `<RadioButton>`
-
-One member of a radio group. All radios sharing a `model=` belong to the same
-group; each must have a distinct `value=`.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `model` | `field` (`Scalar<String>`) | The selected value of the whole group. |
-| `value` | `string` (literal) | The value this button stands for. |
-
-```xml
-<RadioButton model="protocol" value="ssh">SSH</RadioButton>
-<RadioButton model="protocol" value="ftp">FTP</RadioButton>
-```
-
-The group is the model field, not a native parent widget. Clicking a radio
-writes its `value` into the shared field and the update pass checks or unchecks
-every radio that shares it.
-
-Native widgets: Qt5 `QRadioButton` with native auto-exclusivity disabled;
-Win32 `BUTTON` with `BS_RADIOBUTTON` (manual grouping); AppKit `NSButton` with
-the radio button type and a generated per-button action selector, so AppKit's
-native radio grouping does not fight the model-driven group.
-
----
-
-### Text entry
-
-#### `<TextField>`
-
-A single-line text field.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `model` | `field` (`Scalar<String>`) | The text value, two-way. |
-| `placeholder` | `string` | Hint text shown when empty. |
-| `leadingicon` | embedded path | A search/filter icon at the leading edge. |
-| `password` | `bool` | Mask the text. |
-| `selrange` | `all` \| `none` \| `start..end` | Which part of the text is shown selected. |
-| `fgcolor`, `bgcolor` | `color` | Foreground/background override. |
-| `onchange` | `#method` | Runs after the edited text has been written into the model. |
-
-```xml
-<TextField model="name" placeholder="Your name" onchange="#validate"/>
-<TextField model="password" password/>
-```
-
-Native widgets: Qt5 `QLineEdit` (a leading icon becomes a `QAction`); Win32 an
-`EDIT` control with a subclass that vertically centres its text; AppKit
-`NSTextField`, or `NSSecureTextField` when `password` is set.
-
-#### `<TextArea>`
-
-A multi-line plain-text editor.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `model` | `field` (`Scalar<String>`) | The text value, two-way. |
-| `placeholder` | `string` | Hint text. |
-| `fgcolor`, `bgcolor` | `color` | Colour overrides. |
-| `onchange` | `#method` | Runs after each edit is written into the model. |
-
-The whole buffer is synchronised on every keystroke. Keep megabyte-scale
-documents out of a bound `TextArea`.
-
-Native widgets: Qt5 `QPlainTextEdit`; Win32 a multi-line `EDIT` control; AppKit
-an `NSTextView` inside an `NSScrollView`.
-
-#### `<RichTextArea>` / `<Editor>`
-
-A rich-text editor. Its model contains HTML rather than plain text.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `model` | `field` (`Scalar<String>`) | The HTML value, two-way. |
-| `placeholder` | `string` | Hint text. |
-| `fgcolor`, `bgcolor` | `color` | Colour overrides. |
-| `onchange` | `#method` | Runs after each edit is written into the model. |
-
-`<Editor>` is an alias for `<RichTextArea>`.
-
-Native widgets: Qt5 `QTextEdit`; Win32 `RICHEDIT50W` when the RichEdit library is
-available, otherwise a plain `EDIT` control. The Win32 adapter strips HTML to
-its text content and reports plain text back as paragraphs; full HTML formatting
-is preserved by Qt5 and AppKit. AppKit uses an `NSTextView` inside an
-`NSScrollView` and imports/exports HTML.
-
----
-
-### Numeric and date/time
-
-#### `<Slider>`
-
-A horizontal slider.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `model` | `field` (`Scalar<i64>`) | The current value, two-way. |
-| `min` | `int` | Minimum value. Binding is allowed. |
-| `max` | `int` | Maximum value. Binding is allowed. |
-
-Native widgets: Qt5 `QSlider`; Win32 `msctls_trackbar32` (`TRACKBAR_CLASSW`)
-with `TBS_HORZ`; AppKit `NSSlider`.
-
-#### `<SpinBox>`
-
-An integer spin box.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `model` | `field` (`Scalar<i64>`) | The current value, two-way. |
-| `min` | `int` | Minimum value. Binding is allowed. |
-| `max` | `int` | Maximum value. Binding is allowed. |
-| `fgcolor`, `bgcolor` | `color` | Colour overrides. |
-
-Native widgets: Qt5 `QSpinBox`; Win32 a custom composite window containing an
-`EDIT` control and a `msctls_updown32` (`UPDOWN_CLASSW`) buddy; AppKit a plain
-`NSView` containing an `NSTextField` and an `NSStepper`.
-
-#### `<DoubleSpinBox>`
-
-A floating-point spin box.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `model` | `field` (`Scalar<f64>`) | The current value, two-way. |
-| `min` | `f64` | Minimum value. Binding is allowed. |
-| `max` | `f64` | Maximum value. Binding is allowed. |
-| `decimals` | `int` | Digits after the decimal point. Binding is allowed. |
-| `fgcolor`, `bgcolor` | `color` | Colour overrides. |
-
-Native widgets: Qt5 `QDoubleSpinBox`; Win32 the same composite as `<SpinBox>`,
-formatted with fractional digits; AppKit an `NSTextField` plus `NSStepper` in an
-`NSView`.
-
-#### `<ScrollBar>`
-
-A standalone scroll bar.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `model` | `field` (`Scalar<i64>`) | The current position, two-way. |
-| `min` | `int` | Minimum value. Binding is allowed. |
-| `max` | `int` | Maximum value. Binding is allowed. |
-| `pagestep` | `int` | Page step. Binding is allowed. |
-| `page-step` | `int` | Kebab-case spelling of `pagestep`. |
-| `horizontal` | `bool` | `true` for a horizontal bar; default vertical. |
-| `fgcolor`, `bgcolor` | `color` | Colour overrides. |
-
-Native widgets: Qt5 `QScrollBar`; Win32 the `SCROLLBAR` (`WC_SCROLLBAR`) class;
-AppKit `NSScroller`.
-
-#### `<ProgressBar>`
-
-A progress indicator over a fixed 0–100 range. It is one-way: use
-`progress="{{ field }}"`, not `model=`.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `progress` | `int` or pure binding | Current percentage. |
-| `textvisible` | `bool` | Draw the percentage inside the bar. |
-
-```xml
-<ProgressBar progress="{{ loaded }}"/>
-```
-
-Native widgets: Qt5 `QProgressBar`; Win32 a custom-painted child window (so the
-percentage text is available); AppKit `NSProgressIndicator` in bar style.
-
-#### `<DatePicker>`
-
-A date field. The model is an ISO `yyyy-mm-dd` string.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `model` | `field` (`Scalar<String>`) | The date, two-way. |
-| `fgcolor`, `bgcolor` | `color` | Colour overrides. |
-
-Native widgets: Qt5 `QDateEdit` with a calendar popup; Win32
-`SysDateTimePick32` (`DATETIMEPICK_CLASSW`) with a `yyyy-MM-dd` format; AppKit
-`NSDatePicker` with year/month/day elements.
-
-#### `<TimePicker>`
-
-A time field. The model is an `hh:mm:ss` string.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `model` | `field` (`Scalar<String>`) | The time, two-way. |
-| `fgcolor`, `bgcolor` | `color` | Colour overrides. |
-
-Native widgets: Qt5 `QTimeEdit` with an `HH:mm:ss` display format; Win32
-`SysDateTimePick32` with `DTS_TIMEFORMAT` and `HH:mm:ss`; AppKit `NSDatePicker`
-with hour/minute/second elements.
-
----
-
-### Choices and lists
-
-#### `<ComboBox>`
-
-A drop-down; the body of each `<Option>` child is one choice.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `model` | `field` (`Scalar<String>`) | The selected option's text, two-way. |
-| `fgcolor`, `bgcolor` | `color` | Colour overrides. |
-| `onchange` | `#method` | Runs after the selection changes. |
-
-```xml
-<ComboBox model="protocol" onchange="#protocol_changed">
-    <Option>SSH</Option>
-    <Option>FTP</Option>
-</ComboBox>
-```
-
-Native widgets: Qt5 `QComboBox`; Win32 `COMBOBOX` with `CBS_DROPDOWNLIST`;
-AppKit `NSComboBox`.
-
-#### `<Option>`
-
-One choice inside a `<ComboBox>`. It has no attributes; its text is the label
-and may be interpolated. It is not a standalone widget.
-
-Native representation: a `QComboBox` item, a `COMBOBOX` `CB_ADDSTRING` entry, or
-an `NSComboBox` item.
-
-#### `<ListBox>`
-
-A list of selectable rows.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `model` | `field` (`Collection<String>` or `Scalar<Vec<String>>`) | The rows. |
-| `selection` | `field` (`Scalar<Vec<usize>>`) | Selected row indexes, two-way. |
-| `fgcolor`, `bgcolor` | `color` | Colour overrides. |
-
-Native widgets: Qt5 `QListWidget`; Win32 `LISTBOX` with `LBS_NOTIFY`; AppKit an
-`NSTableView` inside an `NSScrollView`.
-
-#### `<Table>`
-
-A multi-column, selectable table. Rows are `Vec<String>`, one string per
-column; the columns are declared with `<Column>` children. Header clicks are
-reported to `onheaderclick`; sorting is application logic, not automatic.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `model` | `field` (`Collection<Vec<String>>` or `Scalar<Vec<Vec<String>>>`) | The rows. |
-| `selection` | `field` (`Scalar<Vec<usize>>`) | Selected row indexes, two-way. |
-| `onrowclick` | `#method` | Receives the clicked row index. |
-| `onrowdoubleclick` | `#method` | Receives the double-clicked row index. |
-| `onrowrightclick` | `#method` | Receives the right-clicked row index. |
-| `onheaderclick` | `#method` | Receives the clicked column index. |
-| `header` | `bool` | Show the column header. |
-| `showgrid` | `bool` | Draw grid lines. |
-| `wordwrap` | `bool` | Wrap cell text. |
-| `noselection` | `bool` | Disable selection highlighting. |
-| `scrollbar` | `bool` | Show the vertical scrollbar. |
-| `rowheight` | `int` | Default row height in pixels. |
-| `fgcolor`, `bgcolor` | `color` | Colour overrides. |
-| `rowmenu` | `string` (literal) | Id of a menu to show on a row right-click. |
-
-```xml
-<Table model="rows" selection="picked" onrowclick="#row_clicked">
-    <Column name="Name" weight="3"/>
-    <Column name="Size" weight="1"/>
-    <Column name="Load" weight="2"/>
-    <Cell row="0" column="2"><ProgressBar progress="{{ load0 }}"/></Cell>
-    <Cell row="1" column="2"><ProgressBar progress="{{ load1 }}"/></Cell>
-</Table>
-```
-
-Native widgets: Qt5 `QTableWidget` (with a native `QHeaderView`); Win32 a
-double-buffered, owner-painted grid window with native child widgets reparented
-into cells; AppKit an `NSTableView` inside an `NSScrollView`, with native cell
-views and cell widget subviews.
-
-#### `<Tree>`
-
-A hierarchical table. Each row is `[depth, cell, cell, …]`: the first string is
-the zero-based nesting level, and the remaining strings are the column cells.
-The root rows have depth 0; a row at depth `n + 1` becomes a child of the most
-recent row at depth `n`.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `model` | `field` (`Collection<Vec<String>>` or `Scalar<Vec<Vec<String>>>`) | The rows, each starting with its depth. |
-| `selection` | `field` (`Scalar<Vec<usize>>`) | Selected top-level row indexes, two-way. |
-| `onrowclick` | `#method` | Receives the top-level row index. |
-| `onrowdoubleclick` | `#method` | Receives the top-level row index. |
-| `onrowrightclick` | `#method` | Receives the top-level row index. |
-| `onheaderclick` | `#method` | Receives the clicked column index. |
-| `header` | `bool` | Show the column header. |
-| `showgrid` | `bool` | Draw grid lines. |
-| `rowheight` | `int` | Default row height in pixels. |
-| `fgcolor`, `bgcolor` | `color` | Colour overrides. |
-| `rowmenu` | `string` (literal) | Id of a context menu for row right-clicks. |
-
-```xml
-<Tree model="rows" selection="picked" onrowclick="#row_clicked">
-    <Column name="Name" weight="2"/>
-    <Column name="Value" weight="1"/>
-</Tree>
-```
-
-Native widgets: Qt5 `QTreeWidget`; Win32 a double-buffered, owner-painted grid
-with an outline column; AppKit an `NSOutlineView` inside an `NSScrollView`.
-
-> `rowmenu=` on `<Table>` and `<Tree>` names a menu by id. The menu definition
-> itself is supplied by the application; the XML frontend does not synthesize
-> context menus from it.
-
-#### `<Column>`
-
-One column inside `<Table>` or `<Tree>`.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `name` | `string` | The header text. Interpolations are allowed. |
-| `weight` | `int` (literal) | Share of the free width; default 1. |
-| `width` | `int` (literal) | Fixed pixel width. If any column is fixed, all columns are sized explicitly. |
-| `align` | `left` \| `right` \| `center` | Alignment for the header and its cells. |
-
-`weight` and `width` are read at template expansion time, so they are literals,
-not bindings. `name` is a string rope and can contain `{{ field }}`.
-
-Native representation: a `QTableWidget`/`QTreeWidget` column; a column spec in
-the Win32 owner-painted grid; an `NSTableColumn` on AppKit.
-
-#### `<Cell>`
-
-A native widget placed into one table cell. It is valid only inside `<Table>`
-and must contain exactly one visual child.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `row` | `usize` (literal) | Zero-based row index. |
-| `column` | `usize` (literal) | Zero-based column index. |
-| `col` | `usize` (literal) | Alias for `column`. |
-
-```xml
-<Table model="rows">
-    <Column name="Name" weight="1"/>
-    <Column name="Progress" weight="1"/>
-    <Cell row="0" column="1"><ProgressBar progress="{{ done }}"/></Cell>
-</Table>
-```
-
-The cell widget is an ordinary native widget (for example a progress bar or a
-button) that the table moves with its row. It is not a separate logical child
-in the layout pass.
-
----
-
-### Window chrome
-
-The tags in this section are root-level, non-visual declarations. Any view using
-`<MenuBar>`, `<ToolBar>` or `<TrayIcon>` must implement:
-
-```rust,ignore
-impl App {
-    fn handle_menu_action(&mut self, action: &str) {
-        match action {
-            "quit" => rsfusion::runner::request_quit(),
-            other => eprintln!("unknown action: {other}"),
-        }
-    }
-}
-```
-
-#### `<MenuBar>`
-
-A native menu bar. It has no attributes; its children are `<Menu>` entries.
-
-```xml
-<MenuBar>
-    <Menu label="File">
-        <MenuItem label="Open" action="open" shortcut="Ctrl+O"/>
-        <MenuItem label="Quit" action="quit" shortcut="Ctrl+Q"/>
-    </Menu>
-    <Menu label="Help">
-        <MenuItem label="About" action="about"/>
-    </Menu>
-</MenuBar>
-```
-
-Native widgets: Qt5 `QMenuBar` installed on the `QMainWindow`; Win32 an `HMENU`
-installed with `SetMenu`; AppKit `NSApp.mainMenu` (`NSMenu`), with a synthetic
-application menu containing Quit ahead of the declared menus.
-
-#### `<Menu>`
-
-One menu or submenu.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `label` | `string` | Menu title. |
-| `title` | `string` | Original spelling; same meaning as `label`. |
-| `icon` | embedded path | Optional menu icon. |
-| `tooltip` | `string` | Hover help where the platform supports it. |
-| `shortcut` | `string` | Portable shortcut text for the menu entry. |
-
-Children are `<MenuItem>`, `<Separator>`, or a nested `<Menu>` for a submenu.
-
-Native widgets: Qt5 `QMenu`; Win32 an `HMENU` popup; AppKit `NSMenu`.
-
-#### `<MenuItem>`
-
-One leaf action in a menu, toolbar or tray menu.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `label` | `string` | Item text (required by the XML frontend). |
-| `action` | `string` (literal) | Action name passed to `handle_menu_action`. |
-| `icon` | embedded path | Optional icon. |
-| `tooltip` | `string` | Hover help for toolbar/tray entries. |
-| `shortcut` | `string` | Display/activation shortcut text, for example `Ctrl+O`. |
-| `checked` | `bool` | Make the entry checkable with this initial state. |
-
-Native widgets: Qt5 `QAction`; Win32 a menu item (`AppendMenuW`/`MENUITEMINFO`)
-or a toolbar `BUTTON`; AppKit `NSMenuItem` or an `NSToolbarItem`/`NSButton`.
-
-#### `<Separator>`
-
-A divider between menu, toolbar or tray entries. It has no attributes.
-
-Native representation: `QMenu::addSeparator`/`QToolBar::addSeparator`; a Win32
-menu separator or etched `STATIC` in the toolbar; an `NSMenuItem` separator or
-an `NSToolbarSpaceItemIdentifier`.
-
-#### `<ToolBar>`
-
-A native toolbar at the root of a view.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `label` | `string` | Toolbar title. Default `Toolbar`. |
-| `title` | `string` | Original spelling; same meaning as `label`. |
-| `icon` | embedded path | Optional toolbar icon. |
-| `position` | `top` \| `bottom` \| `left` \| `right` | Qt5 toolbar area. Win32 and AppKit always place it at the top. |
-| `hidden` | `bool` | Start hidden. |
-
-Children are `<MenuItem>` and `<Separator>` entries. Actions are routed through
-`handle_menu_action`.
-
-Native widgets: Qt5 `QToolBar`; Win32 a custom child window containing stock
-`BUTTON` children; AppKit `NSToolbar`.
-
-#### `<TrayIcon>`
-
-A system-tray/status-bar icon at the root of a view.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `icon` | embedded path | Tray icon. |
-| `tooltip` | `string` | Hover tooltip. |
-| `visible` | `bool` | Start visible; default true. |
-
-Children are `<MenuItem>` and `<Separator>` entries. Actions are routed through
-`handle_menu_action`.
-
-Native widgets: Qt5 `QSystemTrayIcon`; Win32 `Shell_NotifyIconW`; AppKit
-`NSStatusBar`/`NSStatusItem`.
-
-#### `<Shortcuts>`
-
-A root-level container for keyboard shortcuts. It has no attributes; its
-children are `<Shortcut>` entries.
-
-Native representation: Qt5 installs `QShortcut` objects on the window; Win32
-creates an `ACCEL` accelerator table; AppKit installs a local `NSEvent` key
-monitor scoped to the active window.
-
-#### `<Shortcut>`
-
-One keyboard shortcut.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `key` | `string` | A single character, or one of `Delete`, `Escape`/`Esc`, `Enter`/`Return`, `Tab`, `Backspace`, `Insert`, `Home`, `End`, `PageUp`/`PgUp`, `PageDown`/`PgDown`, `Left`, `Right`, `Up`, `Down`, `F1`–`F12`. |
-| `mods` | `string` | Empty, or `Ctrl`, `Shift`, `Alt`, or a pipe-separated combination. |
-| `action` | `#method` | The handler to call; the leading `#` is required in XML. |
-
-```xml
-<Shortcuts>
-    <Shortcut key="Q" mods="Ctrl" action="#quit"/>
-    <Shortcut key="S" mods="Ctrl|Shift" action="#save_as"/>
-    <Shortcut key="F" action="#find"/>
-    <Shortcut key="Escape" action="#cancel"/>
-</Shortcuts>
-```
-
-On macOS, `Ctrl` means the Command key (the same translation Qt applies).
-The handler takes `&mut self` and no arguments; it is not routed through
-`handle_shortcut`.
-
----
-
-### Other non-visual tags
-
-#### `<mpsc>`
-
-Declares a cross-thread message channel. The detailed guide is in
-[Threads and MPSC](#threads-and-mpsc) below.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `name` | identifier | The view field holding the `Receiver<T>`. |
-| `onmessage` | `#method` | Handler called on the UI thread for each message. |
-
-#### `<Icons>`
-
-A root-level list of image paths to embed at compile time. It has no attributes
-and no native widget; its children are `<Icon>` elements. Declare runtime-chosen
-paths here so that `<Image model="…">` can display them.
-
-#### `<Icon>`
-
-One embedded image path, inside `<Icons>`.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `path` | path (literal) | The file to embed, relative to the crate root. |
-
-#### `<Children>`
-
-The splice point for a compound widget's caller-provided children. It has no
-attributes and creates no node. It is only meaningful inside a compound widget's
-own template; see [Custom widgets](#custom-widgets).
-
----
-
 ## Events and input
 
 ### Handlers
@@ -2078,7 +1128,956 @@ See the `tests/` directory for complete examples.
 
 ---
 
-## Appendix
+# Widget reference
+
+This is the exhaustive lookup for the XML vocabulary: each tag, its
+attributes, and the native widget the Qt5, Win32 and AppKit ports create.
+The tutorial sections above explain the reactive model; this part is for
+finding the exact spelling.
+
+## Tag and attribute conventions
+
+**Platforms.** The three ports are named after the toolkit they use:
+
+| Port | Platform | Native toolkit |
+|---|---|---|
+| Qt5 | Linux | A minimal FFI subset of Qt 5 (`QWidget` and friends) |
+| Win32 | Windows | User32, GDI and the common controls |
+| AppKit | macOS | `NSView` and the rest of AppKit |
+
+**Attribute types.** The tables use the following shorthand:
+
+| Type | Meaning |
+|---|---|
+| `string` | Text. A string attribute may contain `{{ field }}` interpolations. |
+| `int` | A decimal integer. Some accept the typed form `attr="{{ field }}"`. |
+| `bool` | A bare attribute (`<Button default>`), `true`/`false`, or `1`/`0`. |
+| `color` | `inherit` (the default), `black`, `white`, `red`, `green`, `blue`, or `#rrggbb`. Accepts the pure binding form. |
+| `field` | A bare Rust field name (for example `name`), not a `{{ … }}` expression. |
+| `#method` | A method on the view/component controller, written with a leading `#`. |
+
+Most `bool` attributes accept the pure binding form as well; the bare layout
+flags (`hstretch`, `vstretch`) and the root chrome switches (`resizable`,
+`hidden`, `visible`, `checked`) are literals.
+
+**String ropes vs. typed bindings.** A string attribute accepts interpolations
+anywhere in its text:
+
+```xml
+<Text>Hello, {{ name }}! You have {{ count }} messages.</Text>
+```
+
+A non-string attribute accepts a binding only in the *pure* form, with nothing
+around the interpolation:
+
+```xml
+<Slider model="volume" min="0" max="{{ max_volume }}"/>
+```
+
+`min="0–{{ max_volume }}"` is a compile error, not a value with surrounding
+text.
+
+**`model=` is always a field name.** The model field's Rust type is chosen by
+the widget (for example `Scalar<String>` for a text field). `if=` is likewise a
+field name holding a `bool`. Neither takes an expression.
+
+**Common layout attributes.** Unless a tag says otherwise, every visual element
+accepts these attributes in addition to its own:
+
+| Attribute | Type | Meaning |
+|---|---|---|
+| `id` | `string` (literal) | A stable name for the generated node. |
+| `if` | `field` (`Scalar<bool>`) | Show the element only while the field is true. |
+| `width`, `height` | `int` or pure binding | Fixed size in logical pixels. On a window root, the initial window size. |
+| `minwidth`, `minheight` | `int` | Minimum size in logical pixels. |
+| `hstretch`, `vstretch` | bare flag | Let the element absorb leftover space on that axis. |
+| `row`, `column` | `usize` or pure binding | Grid cell position; meaningful under `<Grid>`. |
+| `colspan` | `usize` (literal) | Number of grid columns to span; default 1. |
+| `fixed-align` | `center` or `fill` (literal) | Centre fixed/minimum-sized children in their cells. |
+
+**Root-level declarations.** `<MenuBar>`, `<ToolBar>`, `<TrayIcon>`,
+`<Shortcuts>`, `<mpsc>` and `<Icons>` are read from the **direct children of
+the root window element**. They are not visual nodes and are ignored if nested
+inside a layout container. This is how a template can have one visual child and
+still declare window chrome. These declarations are expanded into configuration
+at compile time, so their labels, tooltips, actions and shortcuts are literals,
+not `{{ }}` bindings.
+
+**Text content.** Tags that take a label or text use their element body, not a
+`text=` attribute:
+
+```xml
+<Text>Save changes</Text>
+<Button>Save</Button>
+```
+
+Only `Text`, `Button`, `CheckBox`, `RadioButton`, `Hyperlink`, `Option` and the
+two `Tab` forms accept body text; putting text inside a container or table is a
+compile error.
+
+**Unknown names are compile-time errors.** A misspelled tag, an unsupported
+attribute, or a malformed interpolation fails the build while the template is
+expanded. A custom widget tag must be a qualified Rust path such as
+`<crate::MyWidget>`; an unqualified name resolves against the built-in
+vocabulary.
+
+**Accepted is not always implemented everywhere.** The tables describe the XML
+vocabulary; the ports occasionally lag behind. In particular, the current
+AppKit port does not apply the generic `fgcolor`/`bgcolor`, `leadingicon` or
+`selrange` properties, while Qt5 and Win32 implement them where their native
+controls allow. Platform-specific gaps that change the meaning of a tag are
+called out in the tag's section.
+
+---
+
+**Windows**
+
+## `MainWindow`
+
+The root of an ordinary application window. A template has exactly one root
+window and exactly one visual child (plus any root-level non-visual
+declarations).
+
+```xml
+<MainWindow title="Editor" icon="icons/app.png" margin="12" oninit="#ready">
+    <VStack spacing="8">
+        <!-- the one visual child -->
+    </VStack>
+
+    <Shortcuts>
+        <Shortcut key="Q" mods="Ctrl" action="#quit"/>
+    </Shortcuts>
+</MainWindow>
+```
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `title` | `string` | Window title. Interpolations are live. |
+| `width`, `height` | `int` | Initial content size. Omit to let the natural size decide. |
+| `minwidth`, `minheight` | `int` | Minimum window size. |
+| `resizable` | `bool` | Accepted; current ports do not consult it (see note below). |
+| `margin` | `int` | Content inset on all sides. Default is 10. |
+| `icon` | embedded path | Window and taskbar icon. |
+| `oninit` | `#method` | Runs once, after the window is on screen and before the event loop starts. |
+
+Native widgets: Qt5 `QMainWindow` (with its central widget); Win32 a custom
+top-level window class (`WS_OVERLAPPEDWINDOW`, `WS_EX_COMPOSITED`) with a content
+host; AppKit `NSWindow`.
+
+> **Sizing note.** The framework deliberately does not require a declared
+> `width`/`height`; natural and minimum sizes are propagated automatically. The
+> `resizable` attribute is parsed into the window configuration but no port
+> currently changes the native style from it, so native window styles decide
+> resizability.
+
+## `Dialog`
+
+A modal dialog root. It is a view exactly like `<MainWindow>`, but it is opened
+from Rust with [`run_dialog`](crate::run_dialog) (or the lower-level
+[`dialog`](crate::dialog::dialog)) and usually lives in its own `views/*.xml`
+file.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `title` | `string` | Dialog title. |
+| `width`, `height` | `int` | Initial content size. |
+| `minwidth`, `minheight` | `int` | Minimum size. |
+| `resizable` | `bool` | Accepted; not applied by the current ports. |
+| `margin` | `int` | Content inset. Default is 10. |
+| `icon` | embedded path | Accepted; `run_dialog` does not currently apply it. |
+
+Native widgets: Qt5 `QDialog`; Win32 a custom modal top-level window
+(`WS_EX_DLGMODALFRAME`) with its own nested message loop; AppKit an `NSWindow`
+run with `runModalForWindow:`.
+
+`<Dialog>` does **not** run an `oninit` hook in the current implementation:
+[`run_dialog`](crate::run_dialog) calls `prepare` and builds/sizes the dialog
+directly. Put dialog setup in its constructor or in the `prepare` method named
+by `#[view(path = "…", prepare = "#prepare")]`.
+
+---
+
+**Layout and containers**
+
+## `VStack`, `HStack`, `Grid`
+
+Plain layout containers. They create no native layout manager of their own:
+rsfusion computes the child rectangles and sends low-level geometry updates.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `spacing` | `int` (literal) | Gap between children, in logical pixels. Default 0. |
+
+`<VStack>` lays children out vertically, `<HStack>` horizontally, and `<Grid>`
+on a row/column grid. A grid child places itself with `row`, `column` and
+`colspan`; a child with no `row` is auto-placed.
+
+Native widgets: Qt5 `QWidget`; Win32 no native window (logical container only);
+AppKit a plain `NSView` used as a layout rectangle.
+
+## `GroupBox`
+
+A titled frame whose children are laid out vertically.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `label` | `string` | Frame title. |
+| `title` | `string` | Original spelling; same meaning as `label`. |
+
+Both spellings are accepted; use whichever reads better. `spacing` is also
+accepted for the vertical gap.
+
+Native widgets: Qt5 `QGroupBox`; Win32 `BUTTON` with `BS_GROUPBOX`; AppKit
+`NSBox` in its primary framed style.
+
+## `Splitter`
+
+Resizable panes.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `horizontal` | `bool` | `true` = side-by-side panes; `false`/omitted = stacked top-to-bottom. |
+
+The direct visual children are the panes.
+
+Native widgets: Qt5 `QSplitter`; Win32 a custom child window that owns and
+positions its panes and paints the divider; AppKit `NSSplitView`.
+
+## `Spacer`
+
+Empty space that absorbs layout room. It has no own attributes. Its default
+horizontal policy is expanding, so a `<Spacer/>` in an `<HStack>` pushes the
+following children to the right. Add `vstretch` when you also want it to absorb
+vertical space.
+
+Native widgets: Qt5 `QWidget`; Win32 no native window (logical only); AppKit a
+plain `NSView`.
+
+## `HLine`, `VLine`
+
+Static horizontal and vertical dividers. They have no own attributes.
+
+Native widgets: Qt5 `QFrame` with the `HLine`/`VLine` shape; Win32 `STATIC`
+with `SS_ETCHEDHORZ`/`SS_ETCHEDVERT`; AppKit `NSBox` separator for `<HLine>` and
+a small custom `NSView` that paints the separator for `<VLine>`.
+
+---
+
+**Tabs**
+
+## `TabBox`
+
+A tabbed page container. It is assembled from a `<TabBar>` plus one page
+container per tab; it is not a single native tab widget.
+
+```xml
+<TabBox model="active">
+    <Tab label="General">
+        <VStack spacing="6">
+            <TextField model="name" placeholder="Name"/>
+        </VStack>
+    </Tab>
+    <Tab label="Advanced">
+        <VStack spacing="6">
+            <CheckBox model="debug">Debug mode</CheckBox>
+        </VStack>
+    </Tab>
+</TabBox>
+```
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `model` | `field` (integer `Scalar`, e.g. `Scalar<i64>` or `Scalar<usize>`) | Two-way selected page index. |
+| `selectedIndex` | `int` (literal) | Initial selected page when no `model` is used. |
+| `selected-index` | `int` (literal) | Kebab-case spelling of the same attribute. |
+
+`model` and either literal spelling are mutually exclusive. The children must
+be `<Tab>` pages; each page requires `label=` and may contain ordinary visual
+children. Each page also accepts the common layout attributes.
+
+Native widgets: Qt5 a `QWidget` host containing a `QTabBar` and page
+`QWidget`s; Win32 a logical host with a `SysTabControl32` strip and pages with
+no native window of their own; AppKit an `NSView` host with an
+`NSSegmentedControl` strip and `NSView` pages.
+
+## `TabBar`
+
+A bare tab strip without pages.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `model` | `field` (integer `Scalar`, e.g. `Scalar<i64>` or `Scalar<usize>`) | Selected tab index. |
+
+Its `<Tab>` children supply the labels. A tab can put its label in the element
+body or in `label=`:
+
+```xml
+<TabBar model="tab">
+    <Tab>General</Tab>
+    <Tab label="Advanced"/>
+</TabBar>
+```
+
+Native widgets: Qt5 `QTabBar`; Win32 `SysTabControl32`; AppKit
+`NSSegmentedControl`.
+
+## `Tab`
+
+The meaning depends on the parent:
+
+* **Inside `<TabBar>`:** a tab label. Body text or `label=` is accepted.
+* **Inside `<TabBox>`:** a page. `label=` is required, body text must be empty,
+  and the children are the page contents. Page children accept the common
+  layout attributes.
+
+Native widgets: a tab label becomes a `QTabBar` tab, a `SysTabControl32` item,
+or an `NSSegmentedControl` segment. A `<TabBox>` page is a plain container
+(`QWidget`, logical container, or `NSView`).
+
+`<TabPanel>` is the generated page-container tag produced by `<TabBox>`; it is
+not normally written by hand. It is a plain container: `QWidget` on Qt5, a
+logical container with no native window on Win32, and `NSView` on AppKit.
+
+---
+
+**Static content**
+
+## `Text`
+
+A static label; its body is the text to display and may contain interpolations.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `align` | `left` \| `right` \| `center` | Text alignment. Binding is allowed. |
+
+```xml
+<Text align="center">{{ heading }}</Text>
+```
+
+Native widgets: Qt5 `QLabel`; Win32 `STATIC` (`SS_LEFT`/`SS_CENTER`/`SS_RIGHT`);
+AppKit `NSTextField` created as a label.
+
+## `Hyperlink`
+
+A clickable link. The body is the visible text and may be interpolated.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `href` | `string` | Destination URL. The current XML frontend takes this as a literal, not a binding. |
+
+```xml
+<Hyperlink href="https://example.com/docs">Documentation</Hyperlink>
+```
+
+Native widgets: Qt5 `QLabel` in rich-text mode with external links enabled;
+Win32 `STATIC` with `SS_NOTIFY` and link colour, opening the URL with
+`ShellExecuteW`; AppKit `NSTextField` with an attributed link, opening it through
+`NSWorkspace`.
+
+## `Image`
+
+Shows an embedded image or icon by path.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `model` | `field` (`Scalar<String>`) | The embedded path to show. |
+
+The view macro embeds every static `icon=`/`leadingicon=`/`<Icon path=…>` path at
+compile time. To show a path selected at runtime, declare it in the root-level
+`<Icons>` block first:
+
+```xml
+<MainWindow title="Images">
+    <Image model="picture"/>
+    <Icons>
+        <Icon path="icons/dot.png"/>
+        <Icon path="icons/star.png"/>
+    </Icons>
+</MainWindow>
+```
+
+```rust,ignore
+self.picture.set("icons/dot.png".into());
+```
+
+Native widgets: Qt5 `QLabel` with a pixmap; Win32 a custom-painted child window
+that draws the decoded PNG; AppKit `NSImageView`.
+
+---
+
+**Buttons and toggles**
+
+## `Button`
+
+A push button; the body is its label.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `onclick` | `#method` | Called when the button is clicked. |
+| `icon` | embedded path | Optional icon. |
+| `flat` | `bool` | Frameless until hovered; useful for icon-only toolbar-style buttons. |
+| `iconsize` | `int` | Square pixel size for the icon. |
+| `down` | `bool` | Draw the button in its pressed/down state. |
+| `tooltip` | `string` | Hover help. |
+| `default` | `bool` | Marks the dialog's Enter-activated button where the platform supports a native default. |
+
+```xml
+<Button onclick="#save" icon="icons/save.png" default>Save</Button>
+<Button onclick="#cancel">Cancel</Button>
+```
+
+Native widgets: Qt5 `QPushButton`; Win32 `BUTTON` with `BS_PUSHBUTTON`
+(`BS_FLAT`, `BS_ICON`, `BS_DEFPUSHBUTTON` as needed); AppKit `NSButton`.
+
+## `CheckBox`
+
+An independent on/off box; the body is its label.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `model` | `field` (`Scalar<bool>`) | Checked state, two-way. |
+| `icon` | embedded path | Optional icon. |
+
+```xml
+<CheckBox model="verbose">Verbose output</CheckBox>
+```
+
+Native widgets: Qt5 `QCheckBox`; Win32 `BUTTON` with `BS_AUTOCHECKBOX`; AppKit
+`NSButton` with the switch button type.
+
+## `RadioButton`
+
+One member of a radio group. All radios sharing a `model=` belong to the same
+group; each must have a distinct `value=`.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `model` | `field` (`Scalar<String>`) | The selected value of the whole group. |
+| `value` | `string` (literal) | The value this button stands for. |
+
+```xml
+<RadioButton model="protocol" value="ssh">SSH</RadioButton>
+<RadioButton model="protocol" value="ftp">FTP</RadioButton>
+```
+
+The group is the model field, not a native parent widget. Clicking a radio
+writes its `value` into the shared field and the update pass checks or unchecks
+every radio that shares it.
+
+Native widgets: Qt5 `QRadioButton` with native auto-exclusivity disabled;
+Win32 `BUTTON` with `BS_RADIOBUTTON` (manual grouping); AppKit `NSButton` with
+the radio button type and a generated per-button action selector, so AppKit's
+native radio grouping does not fight the model-driven group.
+
+---
+
+**Text entry**
+
+## `TextField`
+
+A single-line text field.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `model` | `field` (`Scalar<String>`) | The text value, two-way. |
+| `placeholder` | `string` | Hint text shown when empty. |
+| `leadingicon` | embedded path | A search/filter icon at the leading edge. |
+| `password` | `bool` | Mask the text. |
+| `selrange` | `all` \| `none` \| `start..end` | Which part of the text is shown selected. |
+| `fgcolor`, `bgcolor` | `color` | Foreground/background override. |
+| `onchange` | `#method` | Runs after the edited text has been written into the model. |
+
+```xml
+<TextField model="name" placeholder="Your name" onchange="#validate"/>
+<TextField model="password" password/>
+```
+
+Native widgets: Qt5 `QLineEdit` (a leading icon becomes a `QAction`); Win32 an
+`EDIT` control with a subclass that vertically centres its text; AppKit
+`NSTextField`, or `NSSecureTextField` when `password` is set.
+
+## `TextArea`
+
+A multi-line plain-text editor.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `model` | `field` (`Scalar<String>`) | The text value, two-way. |
+| `placeholder` | `string` | Hint text. |
+| `fgcolor`, `bgcolor` | `color` | Colour overrides. |
+| `onchange` | `#method` | Runs after each edit is written into the model. |
+
+The whole buffer is synchronised on every keystroke. Keep megabyte-scale
+documents out of a bound `TextArea`.
+
+Native widgets: Qt5 `QPlainTextEdit`; Win32 a multi-line `EDIT` control; AppKit
+an `NSTextView` inside an `NSScrollView`.
+
+## `RichTextArea` / `Editor`
+
+A rich-text editor. Its model contains HTML rather than plain text.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `model` | `field` (`Scalar<String>`) | The HTML value, two-way. |
+| `placeholder` | `string` | Hint text. |
+| `fgcolor`, `bgcolor` | `color` | Colour overrides. |
+| `onchange` | `#method` | Runs after each edit is written into the model. |
+
+`<Editor>` is an alias for `<RichTextArea>`.
+
+Native widgets: Qt5 `QTextEdit`; Win32 `RICHEDIT50W` when the RichEdit library is
+available, otherwise a plain `EDIT` control. The Win32 adapter strips HTML to
+its text content and reports plain text back as paragraphs; full HTML formatting
+is preserved by Qt5 and AppKit. AppKit uses an `NSTextView` inside an
+`NSScrollView` and imports/exports HTML.
+
+---
+
+**Numeric and date/time**
+
+## `Slider`
+
+A horizontal slider.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `model` | `field` (`Scalar<i64>`) | The current value, two-way. |
+| `min` | `int` | Minimum value. Binding is allowed. |
+| `max` | `int` | Maximum value. Binding is allowed. |
+
+Native widgets: Qt5 `QSlider`; Win32 `msctls_trackbar32` (`TRACKBAR_CLASSW`)
+with `TBS_HORZ`; AppKit `NSSlider`.
+
+## `SpinBox`
+
+An integer spin box.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `model` | `field` (`Scalar<i64>`) | The current value, two-way. |
+| `min` | `int` | Minimum value. Binding is allowed. |
+| `max` | `int` | Maximum value. Binding is allowed. |
+| `fgcolor`, `bgcolor` | `color` | Colour overrides. |
+
+Native widgets: Qt5 `QSpinBox`; Win32 a custom composite window containing an
+`EDIT` control and a `msctls_updown32` (`UPDOWN_CLASSW`) buddy; AppKit a plain
+`NSView` containing an `NSTextField` and an `NSStepper`.
+
+## `DoubleSpinBox`
+
+A floating-point spin box.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `model` | `field` (`Scalar<f64>`) | The current value, two-way. |
+| `min` | `f64` | Minimum value. Binding is allowed. |
+| `max` | `f64` | Maximum value. Binding is allowed. |
+| `decimals` | `int` | Digits after the decimal point. Binding is allowed. |
+| `fgcolor`, `bgcolor` | `color` | Colour overrides. |
+
+Native widgets: Qt5 `QDoubleSpinBox`; Win32 the same composite as `<SpinBox>`,
+formatted with fractional digits; AppKit an `NSTextField` plus `NSStepper` in an
+`NSView`.
+
+## `ScrollBar`
+
+A standalone scroll bar.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `model` | `field` (`Scalar<i64>`) | The current position, two-way. |
+| `min` | `int` | Minimum value. Binding is allowed. |
+| `max` | `int` | Maximum value. Binding is allowed. |
+| `pagestep` | `int` | Page step. Binding is allowed. |
+| `page-step` | `int` | Kebab-case spelling of `pagestep`. |
+| `horizontal` | `bool` | `true` for a horizontal bar; default vertical. |
+| `fgcolor`, `bgcolor` | `color` | Colour overrides. |
+
+Native widgets: Qt5 `QScrollBar`; Win32 the `SCROLLBAR` (`WC_SCROLLBAR`) class;
+AppKit `NSScroller`.
+
+## `ProgressBar`
+
+A progress indicator over a fixed 0–100 range. It is one-way: use
+`progress="{{ field }}"`, not `model=`.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `progress` | `int` or pure binding | Current percentage. |
+| `textvisible` | `bool` | Draw the percentage inside the bar. |
+
+```xml
+<ProgressBar progress="{{ loaded }}"/>
+```
+
+Native widgets: Qt5 `QProgressBar`; Win32 a custom-painted child window (so the
+percentage text is available); AppKit `NSProgressIndicator` in bar style.
+
+## `DatePicker`
+
+A date field. The model is an ISO `yyyy-mm-dd` string.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `model` | `field` (`Scalar<String>`) | The date, two-way. |
+| `fgcolor`, `bgcolor` | `color` | Colour overrides. |
+
+Native widgets: Qt5 `QDateEdit` with a calendar popup; Win32
+`SysDateTimePick32` (`DATETIMEPICK_CLASSW`) with a `yyyy-MM-dd` format; AppKit
+`NSDatePicker` with year/month/day elements.
+
+## `TimePicker`
+
+A time field. The model is an `hh:mm:ss` string.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `model` | `field` (`Scalar<String>`) | The time, two-way. |
+| `fgcolor`, `bgcolor` | `color` | Colour overrides. |
+
+Native widgets: Qt5 `QTimeEdit` with an `HH:mm:ss` display format; Win32
+`SysDateTimePick32` with `DTS_TIMEFORMAT` and `HH:mm:ss`; AppKit `NSDatePicker`
+with hour/minute/second elements.
+
+---
+
+**Choices and lists**
+
+## `ComboBox`
+
+A drop-down; the body of each `<Option>` child is one choice.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `model` | `field` (`Scalar<String>`) | The selected option's text, two-way. |
+| `fgcolor`, `bgcolor` | `color` | Colour overrides. |
+| `onchange` | `#method` | Runs after the selection changes. |
+
+```xml
+<ComboBox model="protocol" onchange="#protocol_changed">
+    <Option>SSH</Option>
+    <Option>FTP</Option>
+</ComboBox>
+```
+
+Native widgets: Qt5 `QComboBox`; Win32 `COMBOBOX` with `CBS_DROPDOWNLIST`;
+AppKit `NSComboBox`.
+
+## `Option`
+
+One choice inside a `<ComboBox>`. It has no attributes; its text is the label
+and may be interpolated. It is not a standalone widget.
+
+Native representation: a `QComboBox` item, a `COMBOBOX` `CB_ADDSTRING` entry, or
+an `NSComboBox` item.
+
+## `ListBox`
+
+A list of selectable rows.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `model` | `field` (`Collection<String>` or `Scalar<Vec<String>>`) | The rows. |
+| `selection` | `field` (`Scalar<Vec<usize>>`) | Selected row indexes, two-way. |
+| `fgcolor`, `bgcolor` | `color` | Colour overrides. |
+
+Native widgets: Qt5 `QListWidget`; Win32 `LISTBOX` with `LBS_NOTIFY`; AppKit an
+`NSTableView` inside an `NSScrollView`.
+
+## `Table`
+
+A multi-column, selectable table. Rows are `Vec<String>`, one string per
+column; the columns are declared with `<Column>` children. Header clicks are
+reported to `onheaderclick`; sorting is application logic, not automatic.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `model` | `field` (`Collection<Vec<String>>` or `Scalar<Vec<Vec<String>>>`) | The rows. |
+| `selection` | `field` (`Scalar<Vec<usize>>`) | Selected row indexes, two-way. |
+| `onrowclick` | `#method` | Receives the clicked row index. |
+| `onrowdoubleclick` | `#method` | Receives the double-clicked row index. |
+| `onrowrightclick` | `#method` | Receives the right-clicked row index. |
+| `onheaderclick` | `#method` | Receives the clicked column index. |
+| `header` | `bool` | Show the column header. |
+| `showgrid` | `bool` | Draw grid lines. |
+| `wordwrap` | `bool` | Wrap cell text. |
+| `noselection` | `bool` | Disable selection highlighting. |
+| `scrollbar` | `bool` | Show the vertical scrollbar. |
+| `rowheight` | `int` | Default row height in pixels. |
+| `fgcolor`, `bgcolor` | `color` | Colour overrides. |
+| `rowmenu` | `string` (literal) | Id of a menu to show on a row right-click. |
+
+```xml
+<Table model="rows" selection="picked" onrowclick="#row_clicked">
+    <Column name="Name" weight="3"/>
+    <Column name="Size" weight="1"/>
+    <Column name="Load" weight="2"/>
+    <Cell row="0" column="2"><ProgressBar progress="{{ load0 }}"/></Cell>
+    <Cell row="1" column="2"><ProgressBar progress="{{ load1 }}"/></Cell>
+</Table>
+```
+
+Native widgets: Qt5 `QTableWidget` (with a native `QHeaderView`); Win32 a
+double-buffered, owner-painted grid window with native child widgets reparented
+into cells; AppKit an `NSTableView` inside an `NSScrollView`, with native cell
+views and cell widget subviews.
+
+## `Tree`
+
+A hierarchical table. Each row is `[depth, cell, cell, …]`: the first string is
+the zero-based nesting level, and the remaining strings are the column cells.
+The root rows have depth 0; a row at depth `n + 1` becomes a child of the most
+recent row at depth `n`.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `model` | `field` (`Collection<Vec<String>>` or `Scalar<Vec<Vec<String>>>`) | The rows, each starting with its depth. |
+| `selection` | `field` (`Scalar<Vec<usize>>`) | Selected top-level row indexes, two-way. |
+| `onrowclick` | `#method` | Receives the top-level row index. |
+| `onrowdoubleclick` | `#method` | Receives the top-level row index. |
+| `onrowrightclick` | `#method` | Receives the top-level row index. |
+| `onheaderclick` | `#method` | Receives the clicked column index. |
+| `header` | `bool` | Show the column header. |
+| `showgrid` | `bool` | Draw grid lines. |
+| `rowheight` | `int` | Default row height in pixels. |
+| `fgcolor`, `bgcolor` | `color` | Colour overrides. |
+| `rowmenu` | `string` (literal) | Id of a context menu for row right-clicks. |
+
+```xml
+<Tree model="rows" selection="picked" onrowclick="#row_clicked">
+    <Column name="Name" weight="2"/>
+    <Column name="Value" weight="1"/>
+</Tree>
+```
+
+Native widgets: Qt5 `QTreeWidget`; Win32 a double-buffered, owner-painted grid
+with an outline column; AppKit an `NSOutlineView` inside an `NSScrollView`.
+
+> `rowmenu=` on `<Table>` and `<Tree>` names a menu by id. The menu definition
+> itself is supplied by the application; the XML frontend does not synthesize
+> context menus from it.
+
+## `Column`
+
+One column inside `<Table>` or `<Tree>`.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `name` | `string` | The header text. Interpolations are allowed. |
+| `weight` | `int` (literal) | Share of the free width; default 1. |
+| `width` | `int` (literal) | Fixed pixel width. If any column is fixed, all columns are sized explicitly. |
+| `align` | `left` \| `right` \| `center` | Alignment for the header and its cells. |
+
+`weight` and `width` are read at template expansion time, so they are literals,
+not bindings. `name` is a string rope and can contain `{{ field }}`.
+
+Native representation: a `QTableWidget`/`QTreeWidget` column; a column spec in
+the Win32 owner-painted grid; an `NSTableColumn` on AppKit.
+
+## `Cell`
+
+A native widget placed into one table cell. It is valid only inside `<Table>`
+and must contain exactly one visual child.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `row` | `usize` (literal) | Zero-based row index. |
+| `column` | `usize` (literal) | Zero-based column index. |
+| `col` | `usize` (literal) | Alias for `column`. |
+
+```xml
+<Table model="rows">
+    <Column name="Name" weight="1"/>
+    <Column name="Progress" weight="1"/>
+    <Cell row="0" column="1"><ProgressBar progress="{{ done }}"/></Cell>
+</Table>
+```
+
+The cell widget is an ordinary native widget (for example a progress bar or a
+button) that the table moves with its row. It is not a separate logical child
+in the layout pass.
+
+---
+
+**Window chrome**
+
+The tags in this section are root-level, non-visual declarations. Any view using
+`<MenuBar>`, `<ToolBar>` or `<TrayIcon>` must implement:
+
+```rust,ignore
+impl App {
+    fn handle_menu_action(&mut self, action: &str) {
+        match action {
+            "quit" => rsfusion::runner::request_quit(),
+            other => eprintln!("unknown action: {other}"),
+        }
+    }
+}
+```
+
+## `MenuBar`
+
+A native menu bar. It has no attributes; its children are `<Menu>` entries.
+
+```xml
+<MenuBar>
+    <Menu label="File">
+        <MenuItem label="Open" action="open" shortcut="Ctrl+O"/>
+        <MenuItem label="Quit" action="quit" shortcut="Ctrl+Q"/>
+    </Menu>
+    <Menu label="Help">
+        <MenuItem label="About" action="about"/>
+    </Menu>
+</MenuBar>
+```
+
+Native widgets: Qt5 `QMenuBar` installed on the `QMainWindow`; Win32 an `HMENU`
+installed with `SetMenu`; AppKit `NSApp.mainMenu` (`NSMenu`), with a synthetic
+application menu containing Quit ahead of the declared menus.
+
+## `Menu`
+
+One menu or submenu.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `label` | `string` | Menu title. |
+| `title` | `string` | Original spelling; same meaning as `label`. |
+| `icon` | embedded path | Optional menu icon. |
+| `tooltip` | `string` | Hover help where the platform supports it. |
+| `shortcut` | `string` | Portable shortcut text for the menu entry. |
+
+Children are `<MenuItem>`, `<Separator>`, or a nested `<Menu>` for a submenu.
+
+Native widgets: Qt5 `QMenu`; Win32 an `HMENU` popup; AppKit `NSMenu`.
+
+## `MenuItem`
+
+One leaf action in a menu, toolbar or tray menu.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `label` | `string` | Item text (required by the XML frontend). |
+| `action` | `string` (literal) | Action name passed to `handle_menu_action`. |
+| `icon` | embedded path | Optional icon. |
+| `tooltip` | `string` | Hover help for toolbar/tray entries. |
+| `shortcut` | `string` | Display/activation shortcut text, for example `Ctrl+O`. |
+| `checked` | `bool` | Make the entry checkable with this initial state. |
+
+Native widgets: Qt5 `QAction`; Win32 a menu item (`AppendMenuW`/`MENUITEMINFO`)
+or a toolbar `BUTTON`; AppKit `NSMenuItem` or an `NSToolbarItem`/`NSButton`.
+
+## `Separator`
+
+A divider between menu, toolbar or tray entries. It has no attributes.
+
+Native representation: `QMenu::addSeparator`/`QToolBar::addSeparator`; a Win32
+menu separator or etched `STATIC` in the toolbar; an `NSMenuItem` separator or
+an `NSToolbarSpaceItemIdentifier`.
+
+## `ToolBar`
+
+A native toolbar at the root of a view.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `label` | `string` | Toolbar title. Default `Toolbar`. |
+| `title` | `string` | Original spelling; same meaning as `label`. |
+| `icon` | embedded path | Optional toolbar icon. |
+| `position` | `top` \| `bottom` \| `left` \| `right` | Qt5 toolbar area. Win32 and AppKit always place it at the top. |
+| `hidden` | `bool` | Start hidden. |
+
+Children are `<MenuItem>` and `<Separator>` entries. Actions are routed through
+`handle_menu_action`.
+
+Native widgets: Qt5 `QToolBar`; Win32 a custom child window containing stock
+`BUTTON` children; AppKit `NSToolbar`.
+
+## `TrayIcon`
+
+A system-tray/status-bar icon at the root of a view.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `icon` | embedded path | Tray icon. |
+| `tooltip` | `string` | Hover tooltip. |
+| `visible` | `bool` | Start visible; default true. |
+
+Children are `<MenuItem>` and `<Separator>` entries. Actions are routed through
+`handle_menu_action`.
+
+Native widgets: Qt5 `QSystemTrayIcon`; Win32 `Shell_NotifyIconW`; AppKit
+`NSStatusBar`/`NSStatusItem`.
+
+## `Shortcuts`
+
+A root-level container for keyboard shortcuts. It has no attributes; its
+children are `<Shortcut>` entries.
+
+Native representation: Qt5 installs `QShortcut` objects on the window; Win32
+creates an `ACCEL` accelerator table; AppKit installs a local `NSEvent` key
+monitor scoped to the active window.
+
+## `Shortcut`
+
+One keyboard shortcut.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `key` | `string` | A single character, or one of `Delete`, `Escape`/`Esc`, `Enter`/`Return`, `Tab`, `Backspace`, `Insert`, `Home`, `End`, `PageUp`/`PgUp`, `PageDown`/`PgDown`, `Left`, `Right`, `Up`, `Down`, `F1`–`F12`. |
+| `mods` | `string` | Empty, or `Ctrl`, `Shift`, `Alt`, or a pipe-separated combination. |
+| `action` | `#method` | The handler to call; the leading `#` is required in XML. |
+
+```xml
+<Shortcuts>
+    <Shortcut key="Q" mods="Ctrl" action="#quit"/>
+    <Shortcut key="S" mods="Ctrl|Shift" action="#save_as"/>
+    <Shortcut key="F" action="#find"/>
+    <Shortcut key="Escape" action="#cancel"/>
+</Shortcuts>
+```
+
+On macOS, `Ctrl` means the Command key (the same translation Qt applies).
+The handler takes `&mut self` and no arguments; it is not routed through
+`handle_shortcut`.
+
+---
+
+**Other non-visual tags**
+
+## `mpsc`
+
+Declares a cross-thread message channel. The detailed guide is in
+[Threads and MPSC](#threads-and-mpsc) below.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `name` | identifier | The view field holding the `Receiver<T>`. |
+| `onmessage` | `#method` | Handler called on the UI thread for each message. |
+
+## `Icons`
+
+A root-level list of image paths to embed at compile time. It has no attributes
+and no native widget; its children are `<Icon>` elements. Declare runtime-chosen
+paths here so that `<Image model="…">` can display them.
+
+## `Icon`
+
+One embedded image path, inside `<Icons>`.
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `path` | path (literal) | The file to embed, relative to the crate root. |
+
+## `Children`
+
+The splice point for a compound widget's caller-provided children. It has no
+attributes and creates no node. It is only meaningful inside a compound widget's
+own template; see [Custom widgets](#custom-widgets).
+
+---
+# Appendix
 
 ### All tags
 

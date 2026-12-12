@@ -1,6 +1,6 @@
 [package]
 name = "rsfusion"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Reactive native look & feel UI framework for Rust with a XUL-like declarative DSL"
 license = "MIT"

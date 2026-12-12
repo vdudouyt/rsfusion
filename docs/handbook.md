@@ -1421,23 +1421,6 @@ body or in `label=`:
 Native widgets: Qt5 `QTabBar`; Win32 `SysTabControl32`; AppKit
 `NSSegmentedControl`.
 
-## `Tab`
-
-The meaning depends on the parent:
-
-* **Inside `<TabBar>`:** a tab label. Body text or `label=` is accepted.
-* **Inside `<TabBox>`:** a page. `label=` is required, body text must be empty,
-  and the children are the page contents. Page children accept the common
-  layout attributes.
-
-Native widgets: a tab label becomes a `QTabBar` tab, a `SysTabControl32` item,
-or an `NSSegmentedControl` segment. A `<TabBox>` page is a plain container
-(`QWidget`, logical container, or `NSView`).
-
-`<TabPanel>` is the generated page-container tag produced by `<TabBox>`; it is
-not normally written by hand. It is a plain container: `QWidget` on Qt5, a
-logical container with no native window on Win32, and `NSView` on AppKit.
-
 ---
 
 **Static content**

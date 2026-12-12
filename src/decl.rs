@@ -14,7 +14,7 @@
 //! | `<VStack spacing="30"> … </VStack>` | `ui.vstack().spacing(30).with(\|ui\| …)` |
 //! | `{{ count }}` | `.expr(&[COUNT], \|s\| format!(…))` |
 //! | `if="show"` | `.when(&[SHOW], \|s\| *s.show.get())` |
-//! | `ng-repeat="row in rows"` | `ui.repeat(ROWS, \|s\| s.rows.get().to_vec(), \|ui, row\| …)` |
+//! | `repeat="row in rows"` | `ui.repeat(ROWS, \|s\| s.rows.get().to_vec(), \|ui, row\| …)` |
 //! | `model="name"` | `.model(NAME)` |
 //! | `selection="picked"` | `.selection(PICKED)` |
 //! | `onclick="#increment"` | `.on_click(App::increment)` |
@@ -36,6 +36,7 @@ use crate::core::scalar::{sync_selection, ApplyPropChange, FromPropValue, Scalar
 use crate::core::view::View;
 use crate::menu::MenuBarEntry;
 use crate::mpsc::{Receiver, Waker};
+use crate::repeat::RepeatEntry;
 use crate::shortcut::{Key, Modifiers, Shortcut};
 use crate::toolbar::ToolBarConfig;
 use crate::tray::TrayIconConfig;
@@ -44,7 +45,6 @@ use crate::types::{
     BindingInfo, Bound, Color, Policy, Prop, PropKind, PropValue, SelRange, WindowConfig,
 };
 use std::cell::{Ref, RefCell, RefMut};
-use std::marker::PhantomData;
 use std::rc::Rc;
 
 // ── Field plumbing ────────────────────────────────────────────────────────
@@ -110,9 +110,9 @@ where
     }
 }
 
-struct FieldEntry<S: 'static> {
-    index: usize,
-    is_dirty: Box<dyn Fn(&S) -> bool>,
+pub(crate) struct FieldEntry<S: 'static> {
+    pub(crate) index: usize,
+    pub(crate) is_dirty: Box<dyn Fn(&S) -> bool>,
     clear: Box<dyn Fn(&mut S)>,
     apply: Box<dyn Fn(&mut S, &PropValue)>,
     sync_model: Box<dyn Fn(&mut S, &mut WidgetTree, EltId)>,
@@ -121,11 +121,11 @@ struct FieldEntry<S: 'static> {
 
 // ── Bindings and conditions ───────────────────────────────────────────────
 
-struct BindingEntry {
+pub(crate) struct BindingEntry {
     eval: Box<dyn Fn() -> Bound>,
 }
 
-struct ConditionEntry {
+pub(crate) struct ConditionEntry {
     eval: Box<dyn Fn() -> bool>,
 }
 
@@ -133,11 +133,22 @@ struct ConditionEntry {
 /// `Rc<RefCell<_>>`, not the top-level view state, so the registry stores
 /// closures rather than `&S`-taking functions.
 #[derive(Default)]
-struct ExternalFields {
+pub(crate) struct ExternalFields {
     next: usize,
     dirty: Vec<(usize, Box<dyn Fn() -> bool>)>,
     clear: Vec<Box<dyn Fn()>>,
     apply: Vec<(usize, Box<dyn Fn(&PropValue)>)>,
+}
+
+impl ExternalFields {
+    /// Whether a component field was changed since the last update pass. Repeats
+    /// inside a compound widget are driven by these indices, not by the
+    /// top-level view's `fields` registry.
+    pub(crate) fn is_dirty(&self, index: usize) -> bool {
+        self.dirty
+            .iter()
+            .any(|(field, dirty)| *field == index && dirty())
+    }
 }
 
 /// A widget whose attributes can be turned into a value by the view macro.
@@ -350,48 +361,16 @@ impl<S: 'static> From<Vec<usize>> for PropSource<S> {
     }
 }
 
-// ── Repeat plumbing ───────────────────────────────────────────────────────
-
-trait Rebuild<S: 'static> {
-    fn rebuild(&self, state: &S, ui: &mut Ui<'_, S>);
-}
-
-struct RepeatImpl<S: 'static, T: 'static, I, B> {
-    items: I,
-    body: B,
-    marker: PhantomData<(fn() -> S, fn() -> T)>,
-}
-
-impl<S, T, I, B> Rebuild<S> for RepeatImpl<S, T, I, B>
-where
-    S: 'static,
-    T: 'static,
-    I: Fn(&S) -> Vec<T>,
-    B: for<'a> Fn(&mut Ui<'a, S>, &T),
-{
-    fn rebuild(&self, state: &S, ui: &mut Ui<'_, S>) {
-        for item in (self.items)(state) {
-            (self.body)(ui, &item);
-        }
-    }
-}
-
-struct RepeatEntry<S: 'static> {
-    container: EltId,
-    field: usize,
-    rebuild: Box<dyn Rebuild<S>>,
-}
-
 // ── Declarative view ──────────────────────────────────────────────────────
 
 /// A view built from relations instead of an XML file.
 pub struct Declarative<S: 'static> {
-    state: Rc<RefCell<S>>,
+    pub(crate) state: Rc<RefCell<S>>,
     build: Box<dyn for<'a> Fn(&mut Ui<'a, S>)>,
-    fields: Vec<FieldEntry<S>>,
-    bindings: Vec<BindingEntry>,
-    conditions: Vec<ConditionEntry>,
-    repeats: Vec<RepeatEntry<S>>,
+    pub(crate) fields: Vec<FieldEntry<S>>,
+    pub(crate) bindings: Vec<BindingEntry>,
+    pub(crate) conditions: Vec<ConditionEntry>,
+    pub(crate) repeats: Vec<RepeatEntry>,
     mpscs: Vec<MpscEntry<S>>,
     shortcuts: Vec<ShortcutEntry<S>>,
     menu_bar: Vec<MenuBarEntry>,
@@ -400,8 +379,8 @@ pub struct Declarative<S: 'static> {
     /// Dispatches a native menu action by name. The derive macro wires this to
     /// the controller's own `handle_menu_action` when a `<MenuBar>` is present.
     menu_action: Option<Box<dyn Fn(&mut S, &str)>>,
-    externals: ExternalFields,
-    config: Option<WindowConfig>,
+    pub(crate) externals: ExternalFields,
+    pub(crate) config: Option<WindowConfig>,
     icon_table: Option<&'static [(&'static str, &'static [u8])]>,
     on_prepare: Option<Box<dyn Fn(&mut S)>>,
     on_init: Option<Box<dyn Fn(&mut S)>>,
@@ -626,55 +605,6 @@ impl<S: 'static> Declarative<S> {
             }
         }
     }
-
-    fn rebuild_repeats(&mut self, tree: &mut WidgetTree) {
-        if self.repeats.is_empty() {
-            return;
-        }
-
-        let mut old = std::mem::take(&mut self.repeats);
-        let mut kept = Vec::with_capacity(old.len());
-        for entry in old.drain(..) {
-            // An enclosing repeat may have destroyed this repeat's container
-            // already; its entry has nothing left to drive.
-            if !tree.contains(entry.container) {
-                continue;
-            }
-
-            let dirty = self
-                .fields
-                .iter()
-                .find(|field| field.index == entry.field)
-                .is_some_and(|field| (field.is_dirty)(&self.state.borrow()));
-
-            if !dirty {
-                kept.push(entry);
-                continue;
-            }
-
-            tree.remove_children(entry.container);
-            let mut ui = Ui {
-                tree: &mut *tree,
-                bindings: &mut self.bindings,
-                conditions: &mut self.conditions,
-                repeats: &mut kept,
-                state: Rc::clone(&self.state),
-                parent: Some(entry.container),
-                config: &mut self.config,
-                externals: &mut self.externals,
-            };
-            let state = self.state.borrow();
-            entry.rebuild.rebuild(&state, &mut ui);
-            // The entry describes the container, not the children that were just
-            // replaced, so it survives the rebuild and can react to the next
-            // collection change.
-            kept.push(entry);
-        }
-        // Nested repeats whose containers an enclosing repeat removed are stale,
-        // even if they were processed before their ancestor in this pass.
-        kept.retain(|entry| tree.contains(entry.container));
-        self.repeats = kept;
-    }
 }
 
 impl<S: 'static> View for Declarative<S> {
@@ -862,14 +792,14 @@ impl<S: 'static> View for Declarative<S> {
 
 /// The element factory passed to a [`Declarative`] build function.
 pub struct Ui<'a, S: 'static> {
-    tree: &'a mut WidgetTree,
-    bindings: &'a mut Vec<BindingEntry>,
-    conditions: &'a mut Vec<ConditionEntry>,
-    repeats: &'a mut Vec<RepeatEntry<S>>,
-    state: Rc<RefCell<S>>,
-    parent: Option<EltId>,
-    config: &'a mut Option<WindowConfig>,
-    externals: &'a mut ExternalFields,
+    pub(crate) tree: &'a mut WidgetTree,
+    pub(crate) bindings: &'a mut Vec<BindingEntry>,
+    pub(crate) conditions: &'a mut Vec<ConditionEntry>,
+    pub(crate) repeats: &'a mut Vec<RepeatEntry>,
+    pub(crate) state: Rc<RefCell<S>>,
+    pub(crate) parent: Option<EltId>,
+    pub(crate) config: &'a mut Option<WindowConfig>,
+    pub(crate) externals: &'a mut ExternalFields,
 }
 
 impl<'a, S: 'static> Ui<'a, S> {
@@ -1104,15 +1034,14 @@ impl<'a, S: 'static> Ui<'a, S> {
 
         let state = Rc::new(RefCell::new(component));
         {
-            // Component templates do not use collection repeats yet; keeping a
-            // local registry means the borrowed `Ui<C>` type stays independent
-            // of the parent's state type.
-            let mut component_repeats: Vec<RepeatEntry<C>> = Vec::new();
+            // Repeat entries are type-erased, so a component's templates can
+            // register their repeats in the top-level registry while the body
+            // itself runs against the component's own state.
             let mut child: Ui<'_, C> = Ui {
                 tree: &mut *self.tree,
                 bindings: &mut *self.bindings,
                 conditions: &mut *self.conditions,
-                repeats: &mut component_repeats,
+                repeats: &mut *self.repeats,
                 state: Rc::clone(&state),
                 parent: Some(id),
                 config: &mut *self.config,
@@ -1131,8 +1060,8 @@ impl<'a, S: 'static> Ui<'a, S> {
         }
     }
 
-    /// `ng-repeat`: a container whose children are rebuilt from `field` whenever
-    /// that collection changes.
+    /// `repeat="item in field"`: a container whose children are rebuilt from
+    /// `field` whenever that collection changes. The XML macro lowers to this.
     ///
     /// The container is a plain `VStack`; use a `when` on its children, or a
     /// nested `repeat`, for the usual list-of-widgets shapes. Rebuilding destroys
@@ -1154,15 +1083,13 @@ impl<'a, S: 'static> Ui<'a, S> {
         }
         self.parent = old_parent;
 
-        self.repeats.push(RepeatEntry {
-            container: id,
+        self.repeats.push(RepeatEntry::new(
+            id,
             field,
-            rebuild: Box::new(RepeatImpl::<S, T, I, B> {
-                items,
-                body,
-                marker: PhantomData,
-            }),
-        });
+            Rc::clone(&self.state),
+            items,
+            body,
+        ));
 
         Element {
             ui: self,
@@ -2040,7 +1967,7 @@ mod tests {
         assert_eq!(sent, Some((PropKind::Text, PropValue::Text("Bob".into()))));
     }
 
-    // ── ng-repeat ─────────────────────────────────────────────────────────
+    // ── repeat ────────────────────────────────────────────────────────────
 
     const ITEMS: usize = 0;
 

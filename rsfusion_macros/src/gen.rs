@@ -1,6 +1,6 @@
 use crate::xml::Element;
 use proc_macro2::{Ident, Span, TokenStream};
-use quote::quote;
+use quote::{format_ident, quote};
 use std::collections::HashMap;
 use syn::LitStr;
 
@@ -11,17 +11,29 @@ pub enum FieldKind {
     Other,
 }
 
+#[derive(Clone)]
 pub struct FieldInfo {
     pub ident: Ident,
     pub index: usize,
     pub kind: FieldKind,
 }
 
+#[derive(Clone)]
+struct LoopVar {
+    name: String,
+    /// Expression of type `&T` for the current item, valid in the generated body.
+    value: TokenStream,
+}
+
+#[derive(Clone)]
 pub struct Ctx {
     pub fields: Vec<FieldInfo>,
     pub index: HashMap<String, usize>,
     /// Component fields are local variables returned by `Ui::external_field`.
     pub external: HashMap<String, Ident>,
+    /// Innermost repeat is last; lookup walks backwards so an inner loop shadows
+    /// an outer one with the same name.
+    loops: Vec<LoopVar>,
 }
 
 impl Ctx {
@@ -34,10 +46,11 @@ impl Ctx {
             fields,
             index,
             external: HashMap::new(),
+            loops: Vec::new(),
         }
     }
 
-    fn ident(&self, name: &str) -> Result<TokenStream, String> {
+    pub(crate) fn ident(&self, name: &str) -> Result<TokenStream, String> {
         if let Some(var) = self.external.get(name) {
             return Ok(quote!(#var));
         }
@@ -47,7 +60,57 @@ impl Ctx {
             .ok_or_else(|| format!("`{name}` is not a field of this view"))
     }
 
+    pub(crate) fn loop_value(&self, name: &str) -> Option<&TokenStream> {
+        self.loops
+            .iter()
+            .rev()
+            .find(|var| var.name == name)
+            .map(|var| &var.value)
+    }
+
+    pub(crate) fn loop_depth(&self) -> usize {
+        self.loops.len()
+    }
+
+    pub(crate) fn with_loop(&self, name: String, value: Ident) -> Self {
+        let mut ctx = self.clone();
+        ctx.loops.push(LoopVar {
+            name,
+            value: quote!(#value),
+        });
+        ctx
+    }
+
+    /// Snapshot enclosing loop items that the generated body actually uses as
+    /// owned `String`s. Repeat bodies must be `'static`, so a nested body may
+    /// not close over the outer `&T` item; this lets the generated `move`
+    /// closure capture owned values while keeping the loop variable visible
+    /// under its original name. Unused outer variables are not frozen, so their
+    /// item type does not need to implement `Display`.
+    pub(crate) fn freeze_loops(
+        &self,
+        mut used: impl FnMut(&str) -> bool,
+    ) -> (Self, Vec<TokenStream>) {
+        let mut ctx = self.clone();
+        let mut captures = Vec::with_capacity(self.loops.len());
+        for (index, var) in self.loops.iter().enumerate() {
+            if !used(&var.name) {
+                continue;
+            }
+            let value = &var.value;
+            let capture = format_ident!("__rsf_outer_{}", index);
+            captures.push(quote!(let #capture = ::std::format!("{}", #value);));
+            ctx.loops[index].value = quote!(#capture);
+        }
+        (ctx, captures)
+    }
+
     fn field_ident(&self, name: &str) -> Result<&Ident, String> {
+        if self.loop_value(name).is_some() {
+            return Err(format!(
+                "loop variable `{name}` cannot be used where a view field is required"
+            ));
+        }
         self.fields
             .iter()
             .find(|field| field.ident == name)
@@ -60,6 +123,9 @@ impl Ctx {
         let mut tokens = Vec::new();
         for part in parse_parts(value) {
             if let Part::Expr(name) = part {
+                if self.loop_value(&name).is_some() {
+                    continue;
+                }
                 if !seen.contains(&name) {
                     tokens.push(self.ident(&name)?);
                     seen.push(name);
@@ -79,28 +145,59 @@ impl Ctx {
 
         let mut fmt = String::new();
         let mut args = Vec::new();
+        let mut captures = Vec::new();
+        let mut uses_field = false;
+        let mut loop_seq = 0usize;
         for part in &parts {
             match part {
                 Part::Lit(text) => fmt.push_str(&escape_format(text)),
                 Part::Expr(name) => {
                     fmt.push_str("{}");
-                    let field = self.field_ident(name)?;
-                    args.push(quote!(v.#field.get()));
+                    if let Some(item) = self.loop_value(name) {
+                        // TextSource closures are `'static`; freeze the loop item
+                        // as a String at rebuild time instead of borrowing it.
+                        let capture = format_ident!("__rsf_loop_{}_{}", name, loop_seq);
+                        loop_seq += 1;
+                        captures.push(quote!(let #capture = ::std::format!("{}", #item);));
+                        args.push(quote!(#capture));
+                    } else {
+                        let field = self.field_ident(name)?;
+                        args.push(quote!(v.#field.get()));
+                        uses_field = true;
+                    }
                 }
             }
         }
         let fmt = LitStr::new(&fmt, Span::call_site());
         let deps = self.deps(value)?;
-        Ok(quote!(
-            rsfusion::decl::TextSource::expr(#deps, |v: &Self| {
+        let state = if uses_field {
+            quote!(v: &Self)
+        } else {
+            quote!(_v: &Self)
+        };
+        let source = quote!(
+            rsfusion::decl::TextSource::expr(#deps, move |#state| {
                 ::std::format!(#fmt #(, #args)*)
             })
-        ))
+        );
+        if captures.is_empty() {
+            Ok(source)
+        } else {
+            Ok(quote!({
+                #(#captures)*
+                #source
+            }))
+        }
     }
 
     fn prop_source(&self, value: &str) -> Result<TokenStream, String> {
         let expr = exact_expr(value)
             .ok_or_else(|| format!("expected a `{{{{ … }}}}` expression, found `{value}`"))?;
+        if self.loop_value(&expr).is_some() {
+            return Err(format!(
+                "loop variable `{expr}` is only supported in text and string attributes"
+            ));
+        }
         let field = self.field_ident(&expr)?;
         let deps = self.deps(value)?;
         Ok(quote!(
@@ -113,6 +210,10 @@ impl Ctx {
     pub fn element(&self, element: &Element) -> Result<TokenStream, String> {
         if element.name == "Children" {
             return Ok(quote!());
+        }
+
+        if let Some(spec) = element.attr("repeat") {
+            return crate::repeat::expand(self, element, spec);
         }
 
         if element.name == "TabBox" {
@@ -255,17 +356,57 @@ impl Ctx {
     fn mount_widget(&self, element: &Element) -> Result<TokenStream, String> {
         let ty: syn::Type = syn::parse_str(&element.name)
             .map_err(|err| format!("invalid widget path `{}`: {err}", element.name))?;
-        let attrs = element.attrs.iter().map(|(key, value)| {
+
+        // Most compound-widget attributes stay compile-time literals. Inside a
+        // repeat, one that names a loop variable is formatted per item at mount.
+        let attrs: Vec<(&str, &str, Option<TokenStream>)> = element
+            .attrs
+            .iter()
+            .map(|(key, value)| {
+                Ok((
+                    key.as_str(),
+                    value.as_str(),
+                    crate::repeat::interpolate_loop(self, value)?,
+                ))
+            })
+            .collect::<Result<_, String>>()?;
+
+        if attrs.iter().all(|(_, _, dynamic)| dynamic.is_none()) {
+            let attrs = attrs.iter().map(|(key, value, _)| {
+                let key = LitStr::new(key, Span::call_site());
+                let value = LitStr::new(value, Span::call_site());
+                quote!((#key, #value))
+            });
+            return Ok(quote!(
+                rsfusion::decl::DeclWidget::mount(
+                    <#ty as rsfusion::decl::FromAttrs>::from_attrs(&[#(#attrs),*]),
+                    ui,
+                )
+            ));
+        }
+
+        let attrs = attrs.iter().map(|(key, value, dynamic)| {
             let key = LitStr::new(key, Span::call_site());
-            let value = LitStr::new(value, Span::call_site());
+            let value = match dynamic {
+                Some(expr) => quote!(#expr),
+                None => {
+                    let value = LitStr::new(value, Span::call_site());
+                    quote!(::std::string::String::from(#value))
+                }
+            };
             quote!((#key, #value))
         });
-        Ok(quote!(
+        Ok(quote!({
+            let __rsf_attrs = [#(#attrs),*];
+            let __rsf_attrs: ::std::vec::Vec<(&str, &str)> = __rsf_attrs
+                .iter()
+                .map(|(key, value)| (*key, value.as_str()))
+                .collect();
             rsfusion::decl::DeclWidget::mount(
-                <#ty as rsfusion::decl::FromAttrs>::from_attrs(&[#(#attrs),*]),
+                <#ty as rsfusion::decl::FromAttrs>::from_attrs(&__rsf_attrs),
                 ui,
             )
-        ))
+        }))
     }
 
     fn cell(&self, cell: &Element) -> Result<TokenStream, String> {
@@ -799,12 +940,12 @@ fn is_layout_attr(key: &str) -> bool {
 }
 
 #[derive(Debug)]
-enum Part {
+pub(crate) enum Part {
     Lit(String),
     Expr(String),
 }
 
-fn parse_parts(value: &str) -> Vec<Part> {
+pub(crate) fn parse_parts(value: &str) -> Vec<Part> {
     let mut parts = Vec::new();
     let mut rest = value;
     while let Some(start) = rest.find("{{") {
@@ -838,7 +979,7 @@ fn bare_expr(value: &str) -> String {
     exact_expr(value).unwrap_or_else(|| value.trim().to_string())
 }
 
-fn escape_format(text: &str) -> String {
+pub(crate) fn escape_format(text: &str) -> String {
     text.replace('{', "{{").replace('}', "}}")
 }
 

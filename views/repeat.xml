@@ -1,0 +1,9 @@
+<MainWindow title="Repeat">
+    <VStack spacing="8">
+        <HStack spacing="4">
+            <TextField model="draft" placeholder="New item"/>
+            <Button onclick="#add">Add</Button>
+        </HStack>
+        <Text repeat="item in items">{{ item }}</Text>
+    </VStack>
+</MainWindow>

@@ -1,11 +1,11 @@
-//! `ng-repeat` without a template: a repeat relation owns a container and
-//! rebuilds its children whenever the collection behind it changes.
+//! The relation-level API behind XML `repeat=`: a repeat relation owns a
+//! container and rebuilds its children whenever the collection behind it changes.
 //!
 //! This is the relation-level spelling of a list template such as:
 //!
 //! ```xml
 //! <VStack>
-//!     <Text ng-repeat="item in items">{{ item }}</Text>
+//!     <Text repeat="item in items">{{ item }}</Text>
 //! </VStack>
 //! ```
 

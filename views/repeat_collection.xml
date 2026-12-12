@@ -1,0 +1,6 @@
+<MainWindow title="Repeat collection">
+    <VStack spacing="2">
+        <Text repeat="item in items">{{ item }}</Text>
+        <Button repeat="item in items" tooltip="tip {{ item }}">Open</Button>
+    </VStack>
+</MainWindow>

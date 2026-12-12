@@ -1,0 +1,5 @@
+<VStack spacing="2">
+    <Text>{{ title }}</Text>
+    <Button onclick="#add">Add</Button>
+    <Text repeat="item in items">{{ item }}</Text>
+</VStack>

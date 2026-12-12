@@ -1,0 +1,5 @@
+<MainWindow title="Repeat scalar list">
+    <VStack spacing="2">
+        <Text repeat="item in items">{{ item }}</Text>
+    </VStack>
+</MainWindow>

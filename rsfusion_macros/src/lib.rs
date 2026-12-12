@@ -4,6 +4,7 @@
 //! `View` and `Widget` derive macros for the supported attributes.
 
 mod gen;
+mod repeat;
 mod xml;
 
 use gen::{Ctx, FieldInfo, FieldKind};
@@ -171,6 +172,12 @@ fn expand_widget(input: DeriveInput) -> Result<proc_macro2::TokenStream, String>
     let (file, contents) = read_view(&path)?;
     let document = xml::parse(&contents)?;
 
+    // A repeat source is a component field like any other, but the runner can
+    // only see its dirty flag when it is registered as an external field. Scan
+    // the template first so plain (non-prop) collections are registered too.
+    let mut repeat_sources = BTreeSet::new();
+    repeat::source_names(&document, &mut repeat_sources)?;
+
     let mut fields_for_ctx = Vec::new();
     let mut external = Vec::new();
     for field in &fields {
@@ -179,7 +186,8 @@ fn expand_widget(input: DeriveInput) -> Result<proc_macro2::TokenStream, String>
             index: field.index,
             kind: field.kind,
         });
-        if field.kind != FieldKind::Other && (field.is_prop || field.is_model) {
+        let is_repeat_source = repeat_sources.contains(&field.ident.to_string());
+        if field.kind != FieldKind::Other && (field.is_prop || field.is_model || is_repeat_source) {
             let var = format_ident!("__field_{}", field.ident);
             let ident = &field.ident;
             external.push(quote!(
@@ -190,7 +198,8 @@ fn expand_widget(input: DeriveInput) -> Result<proc_macro2::TokenStream, String>
 
     let mut ctx = Ctx::new(fields_for_ctx);
     for field in &fields {
-        if field.kind != FieldKind::Other && (field.is_prop || field.is_model) {
+        let is_repeat_source = repeat_sources.contains(&field.ident.to_string());
+        if field.kind != FieldKind::Other && (field.is_prop || field.is_model || is_repeat_source) {
             ctx.external.insert(
                 field.ident.to_string(),
                 format_ident!("__field_{}", field.ident),

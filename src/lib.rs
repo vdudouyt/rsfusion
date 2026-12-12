@@ -27,6 +27,7 @@ pub mod msgbox;
 pub mod panic_guard;
 pub mod ports;
 pub mod progressdialog;
+mod repeat;
 pub mod runner;
 pub mod shortcut;
 pub mod toolbar;

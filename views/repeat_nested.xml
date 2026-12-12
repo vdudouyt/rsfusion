@@ -1,0 +1,12 @@
+<MainWindow title="Nested repeats">
+    <VStack spacing="2">
+        <HStack repeat="row in rows">
+            <Text repeat="col in cols">{{ row }}:{{ col }}</Text>
+        </HStack>
+        <VStack repeat="row in rows">
+            <VStack repeat="row in cols">
+                <Text>shadow {{ row }}</Text>
+            </VStack>
+        </VStack>
+    </VStack>
+</MainWindow>

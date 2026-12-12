@@ -1,0 +1,5 @@
+<MainWindow title="Repeated compound widget">
+    <VStack spacing="2">
+        <crate::Labeled repeat="item in items" title="{{ item }}"/>
+    </VStack>
+</MainWindow>

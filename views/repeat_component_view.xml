@@ -1,0 +1,5 @@
+<MainWindow title="Repeat inside a component">
+    <VStack spacing="2">
+        <crate::TagList title="Tags"/>
+    </VStack>
+</MainWindow>

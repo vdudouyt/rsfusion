@@ -1,7 +1,7 @@
 use quick_xml::events::Event;
 use quick_xml::Reader;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Element {
     pub name: String,
     pub attrs: Vec<(String, String)>,

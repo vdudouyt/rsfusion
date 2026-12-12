@@ -2,20 +2,13 @@
 // rule is enforced package-wide (tests, examples, build script) from Cargo.toml.
 #![deny(unsafe_code)]
 
-//! Reactive native look & feel UI framework for Rust.
-//!
-//! For the full guide, see [the handbook](crate::handbook): the XML dialect,
-//! widget reference, state model, dialogs and platform notes.
+// The handbook is ordinary GitHub-flavoured Markdown. Including it as the crate
+// docs makes `cargo doc` and docs.rs open directly on the guide.
+#![doc = include_str!("../docs/handbook.md")]
 
 // The derive macros emit paths rooted at `rsfusion::`, so make that name resolve
 // inside the crate itself as well (needed to compile and document `widgets`).
 extern crate self as rsfusion;
-
-// The handbook is ordinary GitHub-flavoured Markdown. Keeping it in its own
-// module puts the whole guide in the rustdoc sidebar without turning the crate
-// root into one long page.
-#[doc = include_str!("../docs/handbook.md")]
-pub mod handbook {}
 
 pub mod canvas;
 pub mod clipboard;

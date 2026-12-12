@@ -6,9 +6,8 @@
 //! becomes one `NSMenu` under it; actions fire [`Event::MenuAction`] on the
 //! view root, the same dispatch path the Qt5 port uses.
 //!
-//! `MenuBarEntry` labels are used verbatim. Unlike Qt, AppKit does not use
-//! `&` mnemonic markers, so labels such as `"&File"` would show the ampersand;
-//! the views in this repository do not use them.
+//! AppKit does not use `&` mnemonic markers, so they are stripped from labels
+//! before they reach `NSMenuItem`; `&&` still produces a literal ampersand.
 
 use std::cell::RefCell;
 
@@ -109,9 +108,9 @@ pub(crate) fn install(backend: &mut AppKitBackend, root: EltId, entries: &[MenuB
 
     for entry in entries {
         let item = NSMenuItem::new(mtm);
-        item.setTitle(&ns_string(&entry.label));
+        item.setTitle(&ns_string(&display_label(&entry.label)));
         let menu = NSMenu::new(mtm);
-        menu.setTitle(&ns_string(&entry.label));
+        menu.setTitle(&ns_string(&display_label(&entry.label)));
         menu.setAutoenablesItems(false);
         populate(
             backend as *mut AppKitBackend,
@@ -132,6 +131,23 @@ pub(crate) fn install(backend: &mut AppKitBackend, root: EltId, entries: &[MenuB
     }
 }
 
+/// Turn a Qt-style mnemonic label into the text AppKit should display.
+fn display_label(label: &str) -> String {
+    let mut out = String::with_capacity(label.len());
+    let mut chars = label.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '&' {
+            if chars.peek() == Some(&'&') {
+                out.push('&');
+                chars.next();
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// Fill `menu` from `items`, recursing into submenus.
 fn populate(
     backend: *mut AppKitBackend,
@@ -149,10 +165,10 @@ fn populate(
 
         if !item.children.is_empty() {
             let native = NSMenuItem::new(mtm);
-            native.setTitle(&ns_string(&item.label));
+            native.setTitle(&ns_string(&display_label(&item.label)));
             decorate(mtm, &native, item);
             let submenu = NSMenu::new(mtm);
-            submenu.setTitle(&ns_string(&item.label));
+            submenu.setTitle(&ns_string(&display_label(&item.label)));
             submenu.setAutoenablesItems(false);
             populate(backend, mtm, &submenu, &item.children, root, targets);
             native.setSubmenu(Some(&submenu));
@@ -173,7 +189,7 @@ fn populate(
         }
 
         let native = NSMenuItem::new(mtm);
-        native.setTitle(&ns_string(&item.label));
+        native.setTitle(&ns_string(&display_label(&item.label)));
         decorate(mtm, &native, item);
 
         if let Some(text) = item.shortcut.as_deref() {

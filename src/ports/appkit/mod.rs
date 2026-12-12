@@ -363,6 +363,9 @@ impl AppKitBackend {
                     WidgetKind::Button | WidgetKind::RadioButton | WidgetKind::CheckBox => {
                         if let Some(button) = view.downcast_ref::<NSButton>() {
                             button.setTitle(&support::ns_string(text));
+                            if kind == WidgetKind::Button {
+                                widgets::button::sync_image_position(button);
+                            }
                         }
                     }
                     WidgetKind::Text | WidgetKind::Hyperlink | WidgetKind::Image => {

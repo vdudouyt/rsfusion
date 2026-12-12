@@ -18,7 +18,7 @@
 //! backend needs to change, which is what lets the widgets be written in
 //! parallel.
 
-mod button;
+pub(super) mod button;
 mod check_box;
 mod combo_box;
 mod container;

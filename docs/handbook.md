@@ -169,61 +169,6 @@ each row is a small set of cells; a `<ListBox>` suits a flat list of strings.
 
 ---
 
-## Layout
-
-rsfusion ships its own stacks and grid (no native layout managers are used).
-
-### Containers
-
-| Tag | Lays children out… | Attributes |
-|---|---|---|
-| `<VStack>` | vertically | `spacing` |
-| `<HStack>` | horizontally | `spacing` |
-| `<Grid>` | on a row/column grid | `spacing` |
-| `<GroupBox>` | vertically, inside a titled frame | `label` (or `title`), `spacing` |
-| `<Splitter>` | in resizable panes | `horizontal` |
-
-### Sizing and stretching
-
-Any visual element accepts these layout modifiers:
-
-| Attribute | Meaning |
-|---|---|
-| `width`, `height` | Fixed size in pixels (bindable). |
-| `minwidth`, `minheight` | Minimum size in pixels. |
-| `hstretch`, `vstretch` | Mark the element as expanding on that axis (bare flag). |
-| `fixed-align` | `center` to centre a fixed-size child in its cell. |
-| `id` | A stable name for the generated node. |
-
-An element with `hstretch`/`vstretch` absorbs leftover space on that axis. There
-are no numeric stretch weights. `<Spacer/>` is an empty, horizontally-expanding
-element — perfect for pushing a toolbar's buttons to the right:
-
-```xml
-<HStack spacing="8">
-    <Spacer/>
-    <Button onclick="#ok" default>OK</Button>
-    <Button onclick="#cancel">Cancel</Button>
-</HStack>
-```
-
-`<HLine/>` and `<VLine/>` are static dividers.
-
-### Grid placement
-
-Children of a `<Grid>` may specify their cell:
-
-| Attribute | Meaning |
-|---|---|
-| `row`, `column` | A non-negative integer (bindable). |
-| `colspan` | Number of columns to span (default `1`). |
-
-A child with no `row` is auto-placed. Window `margin` (on
-`<MainWindow>`/`<Dialog>`) insets the whole content from the window edge.
-
----
-
-
 ## Events and input
 
 ### Handlers
@@ -745,6 +690,64 @@ path it sees at compile time. For a path chosen at runtime, declare it up front:
 ```rust,ignore
 view.picture.set("icons/dot.png".into());
 ```
+
+---
+
+# Layouts
+
+rsfusion computes the child rectangles itself and sends low-level geometry
+updates to the ports; no native layout manager is used.
+
+## HBox/VBox
+
+`<HStack>` is a horizontal box and `<VStack>` is a vertical one. Both accept
+`spacing`, the gap between children:
+
+```xml
+<HStack spacing="8">
+    <Button onclick="#ok" default>OK</Button>
+    <Button onclick="#cancel">Cancel</Button>
+</HStack>
+```
+
+Any visual element accepts these layout modifiers:
+
+| Attribute | Meaning |
+|---|---|
+| `width`, `height` | Fixed size in pixels (bindable). |
+| `minwidth`, `minheight` | Minimum size in pixels. |
+| `hstretch`, `vstretch` | Mark the element as expanding on that axis (bare flag). |
+| `fixed-align` | `center` to centre a fixed-size child in its cell. |
+| `id` | A stable name for the generated node. |
+
+An element with `hstretch`/`vstretch` absorbs leftover space on that axis. There
+are no numeric stretch weights. `<Spacer/>` is an empty, horizontally-expanding
+element — perfect for pushing a toolbar's buttons to the right:
+
+```xml
+<HStack spacing="8">
+    <Spacer/>
+    <Button onclick="#ok" default>OK</Button>
+    <Button onclick="#cancel">Cancel</Button>
+</HStack>
+```
+
+`<HLine/>` and `<VLine/>` are static dividers. `<GroupBox>` lays its children out
+vertically inside a titled frame (`label` or `title`, plus `spacing`), and
+`<Splitter>` places them in resizable panes (`horizontal`).
+
+## Grid
+
+`<Grid>` lays its children out on a row/column grid, with `spacing` between
+cells. Children may specify their cell:
+
+| Attribute | Meaning |
+|---|---|
+| `row`, `column` | A non-negative integer (bindable). |
+| `colspan` | Number of columns to span (default `1`). |
+
+A child with no `row` is auto-placed. Window `margin` (on
+`<MainWindow>`/`<Dialog>`) insets the whole content from the window edge.
 
 ---
 

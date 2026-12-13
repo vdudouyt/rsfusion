@@ -1,7 +1,7 @@
 # RSFusion
 A XUL-like native look and feel reactive UI framework
 
-<img src="https://github.com/vdudouyt/rsfusion/blob/master/docs/images/rstorrent.png" width="230">
+<img src="https://raw.githubusercontent.com/vdudouyt/rsfusion/master/docs/images/rstorrent.png" width="230">
 
 ## Features
 * Uses real native widgets for rendering

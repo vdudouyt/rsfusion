@@ -106,7 +106,7 @@ For collections, the things are also pretty straightforward:
 </MainWindow>
 ```
 
-## Threads & ASync
+## External wakers
 
 **RSFusion** follows the message-passing concurrency model that may be familiar to you if you have any experience in developing Google Chrome or XUL apps. For passing messages from an external thread or asynchronous runtime to rsfusion UI thread, first of all define a message handler:
 ```xml

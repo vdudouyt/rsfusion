@@ -22,10 +22,14 @@ use std::rc::Rc;
 pub(crate) struct RepeatEntry {
     container: EltId,
     field: usize,
+    /// Ordinary repeats own every child of their container. A table repeat
+    /// shares the table with static rows and cells, and removes only the nodes
+    /// it created.
+    clears_container: bool,
     rebuild: Box<dyn Rebuild>,
 }
 
-trait Rebuild {
+pub(crate) trait Rebuild {
     fn rebuild(&self, ctx: &mut RepeatContext<'_>);
 }
 
@@ -57,6 +61,7 @@ impl RepeatEntry {
         Self {
             container,
             field,
+            clears_container: true,
             rebuild: Box::new(RepeatImpl {
                 container,
                 state,
@@ -64,6 +69,17 @@ impl RepeatEntry {
                 body,
                 marker: PhantomData,
             }),
+        }
+    }
+
+    /// A relation that manages its own children, such as a table's repeated
+    /// rows, which live beside static rows in the same table node.
+    pub(crate) fn new_custom(container: EltId, field: usize, rebuild: Box<dyn Rebuild>) -> Self {
+        Self {
+            container,
+            field,
+            clears_container: false,
+            rebuild,
         }
     }
 }
@@ -121,7 +137,9 @@ impl<S: 'static> Declarative<S> {
                 continue;
             }
 
-            tree.remove_children(entry.container);
+            if entry.clears_container {
+                tree.remove_children(entry.container);
+            }
             let mut ctx = RepeatContext {
                 tree: &mut *tree,
                 bindings: &mut self.bindings,

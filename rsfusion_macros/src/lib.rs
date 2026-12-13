@@ -5,6 +5,7 @@
 
 mod gen;
 mod repeat;
+mod table;
 mod xml;
 
 use gen::{Ctx, FieldInfo, FieldKind};
@@ -63,6 +64,11 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
     let action_handler = action_handler_reg(&document);
     let mpscs = mpsc_regs(&document)?;
 
+    let mut repeat_sources = BTreeSet::new();
+    repeat::source_names(&document, &mut repeat_sources)?;
+    let mut bound_fields = BTreeSet::new();
+    bound_field_names(&document, &mut bound_fields);
+
     let field_regs = ctx
         .fields
         .iter()
@@ -70,7 +76,12 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
         .map(|field| {
             let index = field.index;
             let ident = &field.ident;
-            quote!(.field(#index, |v| &v.#ident, |v| &mut v.#ident))
+            let name = ident.to_string();
+            if repeat_sources.contains(&name) && !bound_fields.contains(&name) {
+                quote!(.repeat_field(#index, |v: &Self| &v.#ident, |v: &mut Self| &mut v.#ident))
+            } else {
+                quote!(.field(#index, |v: &Self| &v.#ident, |v: &mut Self| &mut v.#ident))
+            }
         });
 
     let on_prepare = match attr_string(view_attr, "prepare")? {
@@ -177,6 +188,8 @@ fn expand_widget(input: DeriveInput) -> Result<proc_macro2::TokenStream, String>
     // the template first so plain (non-prop) collections are registered too.
     let mut repeat_sources = BTreeSet::new();
     repeat::source_names(&document, &mut repeat_sources)?;
+    let mut bound_fields = BTreeSet::new();
+    bound_field_names(&document, &mut bound_fields);
 
     let mut fields_for_ctx = Vec::new();
     let mut external = Vec::new();
@@ -185,14 +198,32 @@ fn expand_widget(input: DeriveInput) -> Result<proc_macro2::TokenStream, String>
             ident: field.ident.clone(),
             index: field.index,
             kind: field.kind,
+            item_ty: field.item_ty.clone(),
         });
-        let is_repeat_source = repeat_sources.contains(&field.ident.to_string());
+        let name = field.ident.to_string();
+        let is_repeat_source = repeat_sources.contains(&name);
         if field.kind != FieldKind::Other && (field.is_prop || field.is_model || is_repeat_source) {
             let var = format_ident!("__field_{}", field.ident);
             let ident = &field.ident;
-            external.push(quote!(
-                let #var = ui.external_field(|v| &v.#ident, |v| &mut v.#ident);
-            ));
+            if is_repeat_source
+                && !field.is_prop
+                && !field.is_model
+                && !bound_fields.contains(&name)
+            {
+                external.push(quote!(
+                    let #var = ui.repeat_field(
+                        |v: &Self| &v.#ident,
+                        |v: &mut Self| &mut v.#ident,
+                    );
+                ));
+            } else {
+                external.push(quote!(
+                    let #var = ui.external_field(
+                        |v: &Self| &v.#ident,
+                        |v: &mut Self| &mut v.#ident,
+                    );
+                ));
+            }
         }
     }
 
@@ -238,6 +269,7 @@ struct WidgetField {
     ident: Ident,
     index: usize,
     kind: FieldKind,
+    item_ty: Option<proc_macro2::TokenStream>,
     is_prop: bool,
     is_model: bool,
     is_text_prop: bool,
@@ -258,6 +290,7 @@ fn view_fields(input: &DeriveInput) -> Result<Vec<FieldInfo>, String> {
             ident: field.ident.clone().unwrap(),
             index,
             kind: field_kind(&field.ty),
+            item_ty: collection_item_type(&field.ty),
         })
         .collect())
 }
@@ -280,7 +313,12 @@ fn widget_fields(input: &DeriveInput) -> Result<Vec<WidgetField>, String> {
             if attr.path().is_ident("prop") {
                 is_prop = true;
                 if let Meta::List(list) = &attr.meta {
-                    if list.tokens.to_string().split(',').any(|part| part.trim() == "text") {
+                    if list
+                        .tokens
+                        .to_string()
+                        .split(',')
+                        .any(|part| part.trim() == "text")
+                    {
                         is_text_prop = true;
                     }
                 }
@@ -299,6 +337,7 @@ fn widget_fields(input: &DeriveInput) -> Result<Vec<WidgetField>, String> {
             ident: field.ident.clone().unwrap(),
             index,
             kind: field_kind(&field.ty),
+            item_ty: collection_item_type(&field.ty),
             is_prop,
             is_model,
             is_text_prop,
@@ -338,6 +377,37 @@ fn widget_from_attrs(
     }
 }
 
+fn collection_item_type(ty: &Type) -> Option<proc_macro2::TokenStream> {
+    let Type::Path(path) = ty else {
+        return None;
+    };
+    let segment = path.path.segments.last()?;
+    if !matches!(segment.ident.to_string().as_str(), "Scalar" | "Collection") {
+        return None;
+    }
+    let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
+        return None;
+    };
+    let syn::GenericArgument::Type(inner) = args.args.first()? else {
+        return None;
+    };
+    // `repeat` iterates the contents of a `Collection<T>` and the `Vec<T>`
+    // inside a `Scalar<Vec<T>>`; in both cases the loop item is `T`.
+    if segment.ident == "Scalar" {
+        if let Type::Path(inner_path) = inner {
+            let inner_segment = inner_path.path.segments.last()?;
+            if inner_segment.ident == "Vec" {
+                if let syn::PathArguments::AngleBracketed(inner_args) = &inner_segment.arguments {
+                    if let Some(syn::GenericArgument::Type(item)) = inner_args.args.first() {
+                        return Some(quote::quote!(#item));
+                    }
+                }
+            }
+        }
+    }
+    Some(quote::quote!(#inner))
+}
+
 fn field_kind(ty: &Type) -> FieldKind {
     let Type::Path(path) = ty else {
         return FieldKind::Other;
@@ -352,6 +422,28 @@ fn field_kind(ty: &Type) -> FieldKind {
         Some("Scalar") => FieldKind::Scalar,
         Some("Collection") => FieldKind::Collection,
         _ => FieldKind::Other,
+    }
+}
+
+/// Every view field named by `model=` or `selection=`. A repeat source that is
+/// also a model still needs the full two-way field registration, not the
+/// repeat-only dirty bit.
+fn bound_field_names(element: &xml::Element, names: &mut BTreeSet<String>) {
+    for (key, value) in &element.attrs {
+        if key == "model" || key == "selection" {
+            let mut name = value.trim();
+            if let Some(inner) = name.strip_prefix("{{") {
+                if let Some(inner) = inner.strip_suffix("}}") {
+                    name = inner.trim();
+                }
+            }
+            if !name.is_empty() && !name.contains('.') && !name.contains(char::is_whitespace) {
+                names.insert(name.to_string());
+            }
+        }
+    }
+    for child in &element.children {
+        bound_field_names(child, names);
     }
 }
 
@@ -406,9 +498,10 @@ fn menu_bar_regs(document: &xml::Element) -> Result<proc_macro2::TokenStream, St
 /// controller's `handle_menu_action` installed. That is true for a menu bar, a
 /// toolbar or a tray icon, even when no menu bar is present.
 fn action_handler_reg(document: &xml::Element) -> proc_macro2::TokenStream {
-    let has_actions = document.children.iter().any(|element| {
-        matches!(element.name.as_str(), "MenuBar" | "ToolBar" | "TrayIcon")
-    });
+    let has_actions = document
+        .children
+        .iter()
+        .any(|element| matches!(element.name.as_str(), "MenuBar" | "ToolBar" | "TrayIcon"));
     if has_actions {
         quote!(.on_menu_action(Self::handle_menu_action))
     } else {
@@ -417,9 +510,7 @@ fn action_handler_reg(document: &xml::Element) -> proc_macro2::TokenStream {
 }
 
 /// One menu level: `<MenuItem>`, `<Separator>`, or a nested `<Menu>`.
-fn menu_items_regs(
-    children: &[xml::Element],
-) -> Result<Vec<proc_macro2::TokenStream>, String> {
+fn menu_items_regs(children: &[xml::Element]) -> Result<Vec<proc_macro2::TokenStream>, String> {
     let mut items = Vec::new();
     for item in children {
         match item.name.as_str() {
@@ -674,7 +765,11 @@ fn icon_table_reg(
     let mut entries = Vec::with_capacity(paths.len());
     for key in paths {
         let raw = PathBuf::from(key);
-        let resolved = if raw.is_absolute() { raw } else { base.join(&raw) };
+        let resolved = if raw.is_absolute() {
+            raw
+        } else {
+            base.join(&raw)
+        };
         let canonical = std::fs::canonicalize(&resolved).map_err(|_| {
             format!(
                 "icon path `{key}` in `{}` does not exist (resolved to `{}`)",

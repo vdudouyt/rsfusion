@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 use syn::LitStr;
 
 /// Parse the one supported form: `item in items`.
-fn parse_spec(spec: &str) -> Result<(Ident, String), String> {
+pub(crate) fn parse_spec(spec: &str) -> Result<(Ident, String), String> {
     let mut words = spec.split_whitespace();
     let variable = words
         .next()
@@ -90,12 +90,14 @@ pub(crate) fn expand(ctx: &Ctx, element: &Element, spec: &str) -> Result<TokenSt
     ))
 }
 
-/// Whether `{{ name }}` appears anywhere in this element or its children.
-fn subtree_uses_loop(element: &Element, name: &str) -> bool {
+/// Whether `{{ name }}` or a field of it (`{{ name.field }}`) appears anywhere
+/// in this element or its children.
+pub(crate) fn subtree_uses_loop(element: &Element, name: &str) -> bool {
     let mentions = |value: &str| {
-        parse_parts(value)
-            .iter()
-            .any(|part| matches!(part, Part::Expr(expr) if expr == name))
+        parse_parts(value).iter().any(|part| match part {
+            Part::Expr(expr) => expr.split('.').next() == Some(name),
+            Part::Lit(_) => false,
+        })
     };
     if mentions(&element.text) {
         return true;
@@ -116,7 +118,7 @@ fn subtree_uses_loop(element: &Element, name: &str) -> bool {
 pub(crate) fn interpolate_loop(ctx: &Ctx, value: &str) -> Result<Option<TokenStream>, String> {
     let parts = parse_parts(value);
     let has_loop = parts.iter().any(|part| match part {
-        Part::Expr(name) => ctx.loop_value(name).is_some(),
+        Part::Expr(name) => ctx.loop_value_path(name).is_some(),
         Part::Lit(_) => false,
     });
     if !has_loop {
@@ -129,7 +131,7 @@ pub(crate) fn interpolate_loop(ctx: &Ctx, value: &str) -> Result<Option<TokenStr
         match part {
             Part::Lit(text) => fmt.push_str(&escape_format(text)),
             Part::Expr(name) => {
-                let item = ctx.loop_value(name).ok_or_else(|| {
+                let item = ctx.loop_value_path(name).ok_or_else(|| {
                     format!(
                         "compound widget attribute `{value}` may only interpolate loop \
                          variables; `{name}` is not in scope"

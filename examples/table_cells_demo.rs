@@ -2,15 +2,19 @@
 
 use rsfusion::core::{Collection, Scalar, View};
 
+#[derive(Clone, Default)]
+struct Row {
+    name: String,
+    size: i32,
+    load: i64,
+}
+
 #[derive(Default, View)]
 #[view(path = "table_cells_demo.xml")]
 struct App {
-    rows: Collection<Vec<String>>,
+    rows: Collection<Row>,
     picked: Scalar<Vec<usize>>,
     status: Scalar<String>,
-    load0: Scalar<i64>,
-    load1: Scalar<i64>,
-    load2: Scalar<i64>,
 }
 
 impl App {
@@ -18,29 +22,37 @@ impl App {
         self.status.set(format!("Selected row {index}"));
     }
 
-    fn action0(&mut self) {
-        self.status.set("Action: alpha".into());
-    }
-
-    fn action1(&mut self) {
-        self.status.set("Action: beta".into());
-    }
-
-    fn action2(&mut self) {
-        self.status.set("Action: gamma".into());
+    fn open(&mut self) {
+        let name = self
+            .picked
+            .get()
+            .first()
+            .and_then(|index| self.rows.get().get(*index))
+            .map(|row| row.name.clone())
+            .unwrap_or_else(|| "?".to_string());
+        self.status.set(format!("Action: {name}"));
     }
 }
 
 fn main() {
     let mut app = App::default();
     app.rows.set(vec![
-        vec!["alpha".into(), "12".into(), String::new(), String::new()],
-        vec!["beta".into(), "3".into(), String::new(), String::new()],
-        vec!["gamma".into(), "25".into(), String::new(), String::new()],
+        Row {
+            name: "alpha".into(),
+            size: 12,
+            load: 20,
+        },
+        Row {
+            name: "beta".into(),
+            size: 3,
+            load: 60,
+        },
+        Row {
+            name: "gamma".into(),
+            size: 25,
+            load: 85,
+        },
     ]);
     app.status.set("Cells contain native widgets".into());
-    app.load0.set(20);
-    app.load1.set(60);
-    app.load2.set(85);
     rsfusion::runner::run(app);
 }

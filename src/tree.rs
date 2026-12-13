@@ -556,11 +556,8 @@ impl WidgetTree {
 
     /// Mark `child` as a native widget placed in a table cell. The node remains
     /// in the tree (and is destroyed with the table), but layout ignores it.
-    pub fn set_table_cell(&mut self, child: EltId, row: usize, column: usize) {
-        let Some(table) = self.parent(child) else {
-            return;
-        };
-        if self.node(table).kind != WidgetKind::Table {
+    pub fn set_table_cell_in(&mut self, table: EltId, child: EltId, row: usize, column: usize) {
+        if self.arena.get(child.0).is_none() || self.node(table).kind != WidgetKind::Table {
             return;
         }
         if let Some(node) = self.arena.get_mut(child.0) {

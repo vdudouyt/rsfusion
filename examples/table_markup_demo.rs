@@ -1,17 +1,28 @@
-//! Table cells carrying markup: bold/coloured text, alignment, backgrounds,
-//! embedded icons, progress cells, disabled progress cells and per-row heights.
-//!
-//! The markup lives in the model strings, not the XML: `\u{1}` opens the
-//! attribute list, `key=value` pairs are separated by `;`, and `\u{2}` ends it.
-//! The fixed-width columns are wider than the window, so the table scrolls
-//! horizontally instead of clipping.
+//! Styled cells built from ordinary widgets: coloured text, backgrounds and
+//! native progress bars. The fixed-width columns are wider than the window, so
+//! the table scrolls horizontally instead of clipping.
 
 use rsfusion::core::{Collection, Scalar, View};
+use rsfusion::types::Color;
+
+#[derive(Clone, Default)]
+struct Row {
+    name: String,
+    state: String,
+    state_bg: Color,
+    progress: i64,
+    notes: String,
+    notes_fg: Color,
+    notes_bg: Color,
+    extra: String,
+    extra_bg: Color,
+    flex: String,
+}
 
 #[derive(Default, View)]
 #[view(path = "table_markup_demo.xml")]
 struct App {
-    rows: Collection<Vec<String>>,
+    rows: Collection<Row>,
     picked: Scalar<Vec<usize>>,
     status: Scalar<String>,
 }
@@ -19,33 +30,45 @@ struct App {
 fn main() {
     let mut app = App::default();
     app.rows.set(vec![
-        vec![
-            "\u{1}bold=1;fg=#1f6feb;icon=icons/dot.png\u{2}Bold title".into(),
-            "\u{1}bg=#fff4c2;align=right\u{2}right aligned".into(),
-            "\u{1}progress=250\u{2}".into(),
-            "\u{1}align=center;fg=#2da44e;bg=#e6ffec\u{2}centered green".into(),
-            "\u{1}rowheight=48;bg=#dfe9ff\u{2}tall row".into(),
-            "flex cell".into(),
-        ],
-        vec![
-            "\u{1}icon=icons/dot.png;fg=#a40e26\u{2}Icon+red".into(),
-            "\u{1}bold=1;align=center\u{2}center bold".into(),
-            "\u{1}progress=1000\u{2}".into(),
-            "\u{1}bg=#f7f7f7\u{2}grey bg".into(),
-            "\u{1}rowheight=36\u{2}medium row".into(),
-            "flex cell".into(),
-        ],
-        vec![
-            "\u{1}icon=icons/dot.png;bold=1\u{2}Icon bold".into(),
-            "\u{1}align=right;fg=#8250df\u{2}purple right".into(),
-            "\u{1}progress=640;disabled=1\u{2}".into(),
-            "\u{1}bg=#ffe9e9;fg=#a40e26\u{2}red on pink".into(),
-            "\u{1}rowheight=52\u{2}another tall row".into(),
-            "flex cell".into(),
-        ],
+        Row {
+            name: "Bold title".into(),
+            state: "right aligned".into(),
+            state_bg: Color::Custom(0xff, 0xf4, 0xc2),
+            progress: 250,
+            notes: "centered green".into(),
+            notes_fg: Color::Custom(0x2d, 0xa4, 0x4e),
+            notes_bg: Color::Custom(0xe6, 0xff, 0xec),
+            extra: "tall row".into(),
+            extra_bg: Color::Custom(0xdf, 0xe9, 0xff),
+            flex: "flex cell".into(),
+        },
+        Row {
+            name: "Icon+red".into(),
+            state: "center bold".into(),
+            state_bg: Color::Custom(0xf7, 0xf7, 0xf7),
+            progress: 1000,
+            notes: "grey bg".into(),
+            notes_fg: Color::Inherit,
+            notes_bg: Color::Custom(0xf7, 0xf7, 0xf7),
+            extra: "medium row".into(),
+            extra_bg: Color::White,
+            flex: "flex cell".into(),
+        },
+        Row {
+            name: "Icon bold".into(),
+            state: "purple right".into(),
+            state_bg: Color::White,
+            progress: 640,
+            notes: "red on pink".into(),
+            notes_fg: Color::Custom(0xa4, 0x0e, 0x26),
+            notes_bg: Color::Custom(0xff, 0xe9, 0xe9),
+            extra: "another row".into(),
+            extra_bg: Color::Custom(0xff, 0xf4, 0xc2),
+            flex: "flex cell".into(),
+        },
     ]);
     app.status.set(
-        "Markup cells and horizontal scrolling: the fixed-width columns are wider than this window."
+        "Styled widgets in cells and horizontal scrolling: the fixed-width columns are wider than this window."
             .into(),
     );
     rsfusion::runner::run(app);

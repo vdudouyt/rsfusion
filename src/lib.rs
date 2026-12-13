@@ -30,6 +30,8 @@ pub mod progressdialog;
 mod repeat;
 pub mod runner;
 pub mod shortcut;
+#[doc(hidden)]
+pub mod table;
 pub mod toolbar;
 pub mod tray;
 pub mod tree;

@@ -16,6 +16,8 @@ pub struct FieldInfo {
     pub ident: Ident,
     pub index: usize,
     pub kind: FieldKind,
+    /// For `Scalar<T>`/`Collection<T>`, the `T` inside.
+    pub item_ty: Option<TokenStream>,
 }
 
 #[derive(Clone)]
@@ -23,6 +25,15 @@ struct LoopVar {
     name: String,
     /// Expression of type `&T` for the current item, valid in the generated body.
     value: TokenStream,
+}
+
+/// The table whose `<Row>` is currently being generated, and the row index
+/// expression valid for that row. `<Cell>` uses these to mark the widget it
+/// mounts for the port.
+#[derive(Clone)]
+pub(crate) struct TableCtx {
+    pub(crate) id: TokenStream,
+    pub(crate) row: TokenStream,
 }
 
 #[derive(Clone)]
@@ -34,6 +45,7 @@ pub struct Ctx {
     /// Innermost repeat is last; lookup walks backwards so an inner loop shadows
     /// an outer one with the same name.
     loops: Vec<LoopVar>,
+    pub(crate) table: Option<TableCtx>,
 }
 
 impl Ctx {
@@ -47,6 +59,7 @@ impl Ctx {
             index,
             external: HashMap::new(),
             loops: Vec::new(),
+            table: None,
         }
     }
 
@@ -68,6 +81,24 @@ impl Ctx {
             .map(|var| &var.value)
     }
 
+    /// Resolve `loop_var`, `loop_var.field` or `loop_var.field.sub` to the
+    /// expression that reads the item. The loop variable itself still comes from
+    /// [`loop_value`](Self::loop_value); the field path is appended verbatim.
+    pub(crate) fn loop_value_path(&self, expression: &str) -> Option<TokenStream> {
+        let mut parts = expression.split('.');
+        let root = parts.next()?;
+        let mut value = self.loop_value(root)?.clone();
+        for part in parts {
+            let part = part.trim();
+            if part.is_empty() {
+                return None;
+            }
+            let ident = syn::parse_str::<Ident>(part).ok()?;
+            value = quote!(#value.#ident);
+        }
+        Some(value)
+    }
+
     pub(crate) fn loop_depth(&self) -> usize {
         self.loops.len()
     }
@@ -79,6 +110,16 @@ impl Ctx {
             value: quote!(#value),
         });
         ctx
+    }
+
+    pub(crate) fn with_table(&self, id: TokenStream, row: TokenStream) -> Self {
+        let mut ctx = self.clone();
+        ctx.table = Some(TableCtx { id, row });
+        ctx
+    }
+
+    pub(crate) fn table(&self) -> Option<&TableCtx> {
+        self.table.as_ref()
     }
 
     /// Snapshot enclosing loop items that the generated body actually uses as
@@ -123,7 +164,7 @@ impl Ctx {
         let mut tokens = Vec::new();
         for part in parse_parts(value) {
             if let Part::Expr(name) = part {
-                if self.loop_value(&name).is_some() {
+                if self.loop_value_path(&name).is_some() {
                     continue;
                 }
                 if !seen.contains(&name) {
@@ -135,7 +176,7 @@ impl Ctx {
         Ok(quote!(&[#(#tokens),*]))
     }
 
-    fn text_source(&self, value: &str) -> Result<TokenStream, String> {
+    pub(crate) fn text_source(&self, value: &str) -> Result<TokenStream, String> {
         let parts = parse_parts(value);
         let has_expr = parts.iter().any(|part| matches!(part, Part::Expr(_)));
         if !has_expr {
@@ -153,10 +194,10 @@ impl Ctx {
                 Part::Lit(text) => fmt.push_str(&escape_format(text)),
                 Part::Expr(name) => {
                     fmt.push_str("{}");
-                    if let Some(item) = self.loop_value(name) {
+                    if let Some(item) = self.loop_value_path(name) {
                         // TextSource closures are `'static`; freeze the loop item
                         // as a String at rebuild time instead of borrowing it.
-                        let capture = format_ident!("__rsf_loop_{}_{}", name, loop_seq);
+                        let capture = format_ident!("__rsf_loop_{}", loop_seq);
                         loop_seq += 1;
                         captures.push(quote!(let #capture = ::std::format!("{}", #item);));
                         args.push(quote!(#capture));
@@ -193,9 +234,13 @@ impl Ctx {
     fn prop_source(&self, value: &str) -> Result<TokenStream, String> {
         let expr = exact_expr(value)
             .ok_or_else(|| format!("expected a `{{{{ … }}}}` expression, found `{value}`"))?;
-        if self.loop_value(&expr).is_some() {
-            return Err(format!(
-                "loop variable `{expr}` is only supported in text and string attributes"
+        if let Some(item) = self.loop_value_path(&expr) {
+            // A row is rebuilt from its item, so an attribute that reads the
+            // item can be fixed at mount time.
+            return Ok(quote!(
+                rsfusion::decl::PropSource::Literal(
+                    rsfusion::core::ToPropValue::to_prop_value(&#item)
+                )
             ));
         }
         let field = self.field_ident(&expr)?;
@@ -212,8 +257,19 @@ impl Ctx {
             return Ok(quote!());
         }
 
+        if matches!(element.name.as_str(), "Header" | "Row" | "Cell") {
+            return Err(format!(
+                "<{}> is only valid inside a <Table> row",
+                element.name
+            ));
+        }
+
         if let Some(spec) = element.attr("repeat") {
             return crate::repeat::expand(self, element, spec);
+        }
+
+        if element.name == "Table" && crate::table::has_rows(element) {
+            return crate::table::expand(self, element);
         }
 
         if element.name == "TabBox" {
@@ -250,19 +306,14 @@ impl Ctx {
         }
 
         if is_item_container(&element.name) {
-            let mut cells = Vec::new();
             for child in &element.children {
                 if child.name == "Cell" {
-                    if element.name != "Table" {
-                        return Err("<Cell> is only valid inside <Table>".to_string());
-                    }
-                    cells.push(self.cell(child)?);
-                } else {
-                    expr = self.item(child, expr)?;
+                    return Err(
+                        "<Cell> is only valid inside a <Row> with repeat or static cells"
+                            .to_string(),
+                    );
                 }
-            }
-            if !cells.is_empty() {
-                expr = quote!(#expr.with(|ui| { #(#cells)* }));
+                expr = self.item(child, expr)?;
             }
         } else {
             let mut statements = Vec::new();
@@ -271,7 +322,13 @@ impl Ctx {
                 // the view rather than a node in this tree.
                 if matches!(
                     child.name.as_str(),
-                    "Children" | "Shortcuts" | "MenuBar" | "ToolBar" | "TrayIcon" | "mpsc" | "Icons"
+                    "Children"
+                        | "Shortcuts"
+                        | "MenuBar"
+                        | "ToolBar"
+                        | "TrayIcon"
+                        | "mpsc"
+                        | "Icons"
                 ) {
                     continue;
                 }
@@ -409,30 +466,6 @@ impl Ctx {
         }))
     }
 
-    fn cell(&self, cell: &Element) -> Result<TokenStream, String> {
-        if !cell.text.is_empty() {
-            return Err("unexpected text content inside <Cell>".to_string());
-        }
-        if cell.children.len() != 1 {
-            return Err("<Cell> must contain exactly one widget".to_string());
-        }
-        let row = cell
-            .attr("row")
-            .ok_or_else(|| "<Cell> needs a row".to_string())?
-            .trim()
-            .parse::<usize>()
-            .map_err(|_| "<Cell> row must be a non-negative integer".to_string())?;
-        let column = cell
-            .attr("column")
-            .or_else(|| cell.attr("col"))
-            .ok_or_else(|| "<Cell> needs a column".to_string())?
-            .trim()
-            .parse::<usize>()
-            .map_err(|_| "<Cell> column must be a non-negative integer".to_string())?;
-        let child = self.element(&cell.children[0])?;
-        Ok(quote!(#child.cell(#row, #column);))
-    }
-
     fn item(&self, child: &Element, expr: TokenStream) -> Result<TokenStream, String> {
         match child.name.as_str() {
             "Option" => {
@@ -484,7 +517,7 @@ impl Ctx {
         }
     }
 
-    fn attr(
+    pub(crate) fn attr(
         &self,
         tag: &str,
         key: &str,
@@ -510,10 +543,18 @@ impl Ctx {
                 Ok(quote!(#expr.model(#index)))
             }
             "progress" => {
-                if exact_expr(value).is_some() {
-                    let field = self.field_ident(&exact_expr(value).unwrap())?;
-                    let deps = self.deps(value)?;
-                    Ok(quote!(#expr.progress_expr(#deps, |v: &Self| *v.#field.get())))
+                if let Some(expr_name) = exact_expr(value) {
+                    if let Some(item) = self.loop_value_path(&expr_name) {
+                        Ok(quote!(#expr.progress(
+                            rsfusion::decl::PropSource::Literal(
+                                rsfusion::core::ToPropValue::to_prop_value(&#item)
+                            )
+                        )))
+                    } else {
+                        let field = self.field_ident(&expr_name)?;
+                        let deps = self.deps(value)?;
+                        Ok(quote!(#expr.progress_expr(#deps, |v: &Self| *v.#field.get())))
+                    }
                 } else {
                     let value = int_i64(value)?;
                     Ok(quote!(#expr.progress(#value)))
@@ -560,6 +601,10 @@ impl Ctx {
             "icon" => {
                 let text = self.text_source(value)?;
                 Ok(quote!(#expr.icon(#text)))
+            }
+            "src" | "source" => {
+                let text = self.text_source(value)?;
+                Ok(quote!(#expr.text(#text)))
             }
             "leadingicon" => {
                 let text = self.text_source(value)?;

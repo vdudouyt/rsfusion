@@ -374,8 +374,16 @@ pub(crate) fn on_size(backend: &mut Win32Backend, id: EltId, hwnd: HWND) {
 }
 
 pub(crate) fn forget(_backend: &mut Win32Backend, id: EltId) {
+    let removed = TABLES.with(|t| t.borrow_mut().remove(&id));
+    if removed.is_some() {
+        return;
+    }
+    // The node being destroyed is a cell child, not a table: drop its mapping so
+    // a rebuilt row does not keep pointing at a dead native window.
     TABLES.with(|t| {
-        t.borrow_mut().remove(&id);
+        for state in t.borrow_mut().values_mut() {
+            state.cells.retain(|_, child| *child != id);
+        }
     });
 }
 

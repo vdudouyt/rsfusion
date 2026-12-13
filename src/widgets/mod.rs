@@ -424,14 +424,16 @@ pub struct TabBar {
 
 #[derive(Default, Widget)]
 #[widget(kind = Table)]
-/// A table with `<Column>` children and row data supplied by `model=`.
+/// A table. Templates declare `<Header>` columns and `<Row>`/`<Cell>` rows; the
+/// `model=` field and `<Column>` items remain for the legacy text-row form.
 pub struct Table {
     #[model(message = Rows)]
     pub rows: Scalar<Vec<Vec<String>>>,
-    /// One `[name, weight]` pair per `<Column>` — the wire payload itself rather than
-    /// a shape of its own, since `Tabs` is the message that already carries the names
-    /// and the weight rides along with them. The view macro writes this; unlike every
-    /// other field here it names no attribute of its own.
+    /// One `[name, weight, width?, align?]` row per column — the wire payload
+    /// itself rather than a shape of its own, since `Tabs` is the message that
+    /// already carries the names and the weight rides along with them. The view
+    /// macro writes this; unlike every other field here it names no attribute of
+    /// its own.
     #[items(tag = "Column", message = Tabs)]
     pub columns: Vec<Vec<String>>,
     /// Sorting and selection each name a view field. `sortcol=`/`sortasc=` are still

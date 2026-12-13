@@ -1,13 +1,23 @@
 <MainWindow title="Table markup">
     <VStack spacing="8">
         <Text>{{ status }}</Text>
-        <Table model="rows" selection="picked">
-            <Column name="Name" width="220"/>
-            <Column name="State" width="160"/>
-            <Column name="Progress" width="180"/>
-            <Column name="Notes" width="220"/>
-            <Column name="Extra" width="200"/>
-            <Column name="Flex" weight="1" width="140"/>
+        <Table selection="picked">
+            <Header>
+                <Column width="220" align="left">Name</Column>
+                <Column width="160" align="right">State</Column>
+                <Column width="180" align="left">Progress</Column>
+                <Column width="220" align="center">Notes</Column>
+                <Column width="200" align="left">Extra</Column>
+                <Column weight="1" width="140">Flex</Column>
+            </Header>
+            <Row repeat="row in rows">
+                <Cell><Text fgcolor="#1f6feb">{{ row.name }}</Text></Cell>
+                <Cell><Text bgcolor="{{ row.state_bg }}" align="right">{{ row.state }}</Text></Cell>
+                <Cell><ProgressBar progress="{{ row.progress }}"/></Cell>
+                <Cell><Text fgcolor="{{ row.notes_fg }}" bgcolor="{{ row.notes_bg }}" align="center">{{ row.notes }}</Text></Cell>
+                <Cell><Text bgcolor="{{ row.extra_bg }}">{{ row.extra }}</Text></Cell>
+                <Cell>{{ row.flex }}</Cell>
+            </Row>
         </Table>
     </VStack>
     <Icons>

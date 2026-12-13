@@ -63,6 +63,35 @@ pub trait FieldValue {
     fn sync_selection(&mut self, _tree: &mut WidgetTree, _id: EltId) {}
 }
 
+/// What a repeat source needs from its field: a dirty bit and a way to clear it.
+/// Unlike [`FieldValue`] it does not require the collection's item type to know
+/// how to become a backend message, which is what lets a `<Row>` repeat over an
+/// ordinary `Collection<MyRow>`.
+pub trait RepeatField {
+    fn repeat_is_dirty(&self) -> bool;
+    fn repeat_clear_dirty(&mut self);
+}
+
+impl<T: 'static> RepeatField for Scalar<T> {
+    fn repeat_is_dirty(&self) -> bool {
+        Scalar::is_dirty(self)
+    }
+
+    fn repeat_clear_dirty(&mut self) {
+        Scalar::clear_dirty(self);
+    }
+}
+
+impl<T: Clone + 'static> RepeatField for Collection<T> {
+    fn repeat_is_dirty(&self) -> bool {
+        Collection::is_dirty(self)
+    }
+
+    fn repeat_clear_dirty(&mut self) {
+        Collection::clear_dirty(self);
+    }
+}
+
 impl<T> FieldValue for Scalar<T>
 where
     T: FromPropValue + ToPropValue + 'static,
@@ -426,6 +455,29 @@ impl<S: 'static> Declarative<S> {
             apply: Box::new(move |s, value| get_mut(s).apply(value)),
             sync_model: Box::new(move |s, tree, id| get_mut(s).sync_model(tree, id)),
             sync_selection: Box::new(move |s, tree, id| get_mut(s).sync_selection(tree, id)),
+        });
+        self.externals.next = self.externals.next.max(index + 1);
+        self
+    }
+
+    /// Register a field that only feeds repeat/template dirtiness. It is not a
+    /// model binding, so its value never has to be a backend message.
+    pub fn repeat_field<F>(
+        mut self,
+        index: usize,
+        get: fn(&S) -> &F,
+        get_mut: fn(&mut S) -> &mut F,
+    ) -> Self
+    where
+        F: RepeatField + 'static,
+    {
+        self.fields.push(FieldEntry {
+            index,
+            is_dirty: Box::new(move |s| get(s).repeat_is_dirty()),
+            clear: Box::new(move |s| get_mut(s).repeat_clear_dirty()),
+            apply: Box::new(|_, _| {}),
+            sync_model: Box::new(|_, _, _| {}),
+            sync_selection: Box::new(|_, _, _| {}),
         });
         self.externals.next = self.externals.next.max(index + 1);
         self
@@ -850,6 +902,31 @@ impl<'a, S: 'static> Ui<'a, S> {
         index
     }
 
+    /// The external-field counterpart of
+    /// [`Declarative::repeat_field`](Declarative::repeat_field): a component's
+    /// repeat source is registered for dirtiness without requiring its item to
+    /// convert into a model message.
+    pub fn repeat_field<F>(&mut self, get: fn(&S) -> &F, get_mut: fn(&mut S) -> &mut F) -> usize
+    where
+        F: RepeatField + 'static,
+    {
+        let index = self.externals.next;
+        self.externals.next += 1;
+
+        let state = Rc::clone(&self.state);
+        self.externals.dirty.push((
+            index,
+            Box::new(move || get(&state.borrow()).repeat_is_dirty()),
+        ));
+
+        let state = Rc::clone(&self.state);
+        self.externals.clear.push(Box::new(move || {
+            get_mut(&mut state.borrow_mut()).repeat_clear_dirty()
+        }));
+
+        index
+    }
+
     // ── Windows and containers ───────────────────────────────────────────
 
     pub fn window(&mut self) -> Element<'_, 'a, S> {
@@ -1112,15 +1189,22 @@ impl<'a, S: 'static> Ui<'a, S> {
 /// });
 /// ```
 pub struct Element<'u, 'a, S: 'static> {
-    ui: &'u mut Ui<'a, S>,
-    id: EltId,
-    kind: WidgetKind,
-    items: Vec<Vec<TextSource<S>>>,
-    item_prop: Option<PropKind>,
-    item_binding: Option<usize>,
+    pub(crate) ui: &'u mut Ui<'a, S>,
+    pub(crate) id: EltId,
+    pub(crate) kind: WidgetKind,
+    pub(crate) items: Vec<Vec<TextSource<S>>>,
+    pub(crate) item_prop: Option<PropKind>,
+    pub(crate) item_binding: Option<usize>,
 }
 
 impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
+    /// The node this element stands for. Used by generated table code to name
+    /// the table its cells belong to.
+    #[doc(hidden)]
+    pub fn node_id(&self) -> EltId {
+        self.id
+    }
+
     /// Give the element children. The template's nesting is this call.
     pub fn with(self, children: impl FnOnce(&mut Ui<'a, S>)) -> Self {
         let old_parent = self.ui.parent;
@@ -1504,18 +1588,6 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
     /// shape.
     fn container_tag(self, tag: &str) -> Self {
         self.ui.tree.set_tag(self.id, tag.to_string());
-        self
-    }
-
-    /// Place this widget in a table cell. The table viewport owns the widget's
-    /// geometry from then on, and our layout skips it.
-    pub fn cell(self, row: usize, column: usize) -> Self {
-        if let Some(table) = self.ui.tree.parent(self.id) {
-            if self.ui.tree.node(table).kind != WidgetKind::Table {
-                panic!("cell() is only valid on a child of <Table>");
-            }
-            self.ui.tree.set_table_cell(self.id, row, column);
-        }
         self
     }
 

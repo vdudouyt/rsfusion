@@ -7,103 +7,117 @@ When rendering the widgets, it **actually** uses the underlying OS libraries ins
 
 ## Getting started
 
-Let's write a simple greeter app to evaluate the essential rsfusion concepts.
-Start a new project with ``cargo new``, create ``./views/mainwindow.xml`` and add one button and one textfield for asking person's name, stacked into a VStack:
+As RSFusion is relying on Rust's **cargo** infrastructure, adding it into your project is pretty straightforward. Let's start with creating a simple hello world program to test the installation:
 
+```nohighlight
+$ cargo new hello-rsfusion && cd hello-rsfusion
+$ cargo add rsfusion
+```
+In the project's root, add ``./views/mainwindow.xml`` file with **TextField** and a **Button** vertically stacked:
 ```xml
-<MainWindow>
+<MainWindow title="Hello, RSFusion!">
    <HStack>
-       <TextField model="name" placeholder="Enter name"/>
-       <Button onclick="#greet">Greet</Button>
+       <TextField placeholder="Enter name"/>
+       <Button>Greet</Button>
    </HStack>
 </MainWindow>
 ```
 
-In ``./src/main.rs``, tie the view to ``struct GreeterApp``, define ``fn greet()`` that actually greets a person and start the runner. If this resembles you the [Askama](https://crates.io/crates/askama) templates engine - then yes, you're pretty close.
-
+In ``./src/main.rs``, tie mainwindow.xml to an empty (at this moment) struct depicting our app model and call the runner:
 ```rust,ignore
-use rsfusion::core::{Scalar, View};
+use rsfusion::core::View;
+
+#[derive(View)]
+#[view(path = "mainwindow.xml")]
+struct HelloWorldApp {
+}
+
+fn main() {
+    rsfusion::runner::run(HelloWorldApp { });
+}
+```
+
+Now, start your first app with ``cargo run``. If everything is right, you should now see your first RSFusion app's main window - all rendered with your target platform native widgets.
+
+## Events
+
+Event handlers are defined by using **event attributes**, usually beginning with `on`. At this moment, the only supported syntax is ``oneventtype="#method_name"``, where method_name is a name of a method associated with our model structure - taking no arguments but ``&mut self``.
+
+As we know how to deal with events now, let's extend our hello world app by adding ``onclick`` event handler to greet button:
+```xml
+<Button onclick="#say_hello">Greet</Button>
+```
+In main.rs, define ``fn say_hello()``:
+```rust,ignore
 use rsfusion::msgbox_info;
 
-#[derive(Default, View)]
-#[view(path = "mainwindow.xml")]
-struct GreeterApp {
-    name: Scalar<String>,
-}
-
-impl GreeterApp {
-    fn greet(&mut self) {
-        msgbox_info!("Hello, {}!", self.name.get());
-    }
-}
-
-fn main() {
-    rsfusion::runner::run(GreeterApp::default());
-}
-```
-Now, just start the app with ``cargo run`` (don't forget about ``cargo add rsfusion``, of course) - and you'll see the main screen.
-
-## Propagating updates
-
-In the previous example, we created a simple static GUI that greets a user with specified username. Now, let's see how the updates can be propagated back from the model into an UI by implementing a counter app.
-Define a MainWindow containing a label (pay attention to string interpolation) and a button:
-
-```xml
-<MainWindow>
-    <VStack>
-        <Text>Clicked times: {{ count }}</Text>
-        <Button onclick="#increment">Click me</Button>
-    </VStack>
-</MainWindow>
-```
-
-When onclick callback is fired, update the model by using ``counter.set()``:
-
-```rust,ignore
-#[derive(Default, View)]
-#[view(path = "mainwindow.xml")]
-struct CounterApp {
-    count: Scalar<u32>,
-}
-
-impl CounterApp {
-    fn increment(&mut self) {
-        self.count.set(*self.count.get() + 1); // or simply self.count.update(|x| x + 1)
-    }
-}
-
-fn main() {
-    rsfusion::runner::run(CounterApp::default());
+impl HelloWorldApp {
+   fn say_hello(&mut self) {
+       msgbox_info!("Hello, stranger!");
+   }
 }
 ```
 
-Now, start that example with ``cargo run`` and try clicking the button - you'll see how the label automatically updated.
+If you start your example now and click "Greet", you'll see a messagebox with a greeting.
 
-**RSFusion** also can do interpolation for the most of supported XML attributes provided the following conditions are met:
+## Data binding
 
-* Ropes (e.g. ``myarg="{{ first_name }} {{ last_name }}"``) are only supported for String attributes
-* For non-String attributes, interpolated args should look exactly like ``myarg="{{ my_value }}"``
-* Attribute type should match exactly
+Up to this moment, we have not exposed any way to collect user-supplied data, nor to make any runtime UI changes. The raison d'être of this section is to close that gap.
+
+For both of that purposes, **RSFusion** provides a mechanism that should be familiar to you if you have experience with Angular or any other MVVC framework: the data binding. Key concepts are similar to others - besides of being statically-typed and compile-time checked:
+
+* One-way binding: Changes in the model automatically update the UI
+* Two-way binding: Changes in the model update the UI, and changes made through the UI update the model
+
+From Rust side, we provide two helper types to support that: ``Scalar<T>`` and ``Collection<T>``. Basically, these are the sentinels singaling the RSFusion's data binding layer that something has changed.
+
+From XML side, the following data-binding attributes are currently supported:
+
+| Attribute              | Behavior                                                                         |
+|------------------------|----------------------------------------------------------------------------------|
+| model="field"          | Two-way binding to a Scalar<T> field (TextField, CheckBox, etc.).              |
+| selection="field"      | Two-way binding to Scalar<Vec<usize>> selected indexes (ListBox, Table, Tree). |
+| if="field"             | Live conditional visibility from a bool field.                                 |
+| repeat="item in field" | Rebuilds an element per item in Collection<T> or Scalar<Vec<T>>              |
+| {{ field }}            | Live interpolation, e.g. <Text>{{ count }}</Text> or title="{{ name }}".     |
+
+### Interpolation rules (considering the static typing)
+**String** data bindings:
+* Ropes (e.g. ``myarg="{{ first_name }} {{ last_name }}"``) are supported
+* Interpolated variables can have any type as long as it implements ``Display``
+
+**Non-string** data bindings:
+* Should look exactly like ``myarg="{{ value }}"``
+* Types are matched exactly
 
 Failure to comply with any of this rules results in a compilation error.
 
-### Dealing with collections
+### Example
 
-For collections, the things are also pretty straightforward:
+Having that knowledge, let's now tweak our hello world app to greet exactly entered person name. First of all, add a field into ``struct HelloWorldApp`` to store typed person's name:
+
+```rust
+#[derive(View)]
+#[view(path = "mainwindow.xml")]
+struct HelloWorldApp {
+    person_name: Scalar<String>,
+}
+```
+
+In mainwindow.xml, point RSFusion that it should establish a two-way binding between a TextField and ``person_name`` in the model:
 
 ```xml
-<MainWindow>
-<Table>
-    <Header>
-        <Column>Name</Column>
-        <Column>Age</Column>
-    </Header>
-    <Row repeat="row in rows">
-        <Cell>{{ row.name }}</Cell>
-        <Cell>{{ row.age }}</Cell>
-    </Row>
-</Table>
-</MainWindow>
+<TextField model="person_name" placeholder="Enter name"/>
+```
+
+Finally, we can extract the typed name in ``fn say_hello()`` now:
+
+```rust
+impl HelloWorldApp {
+   fn say_hello(&mut self) {
+       msgbox_info!("Hello, {}!", self.person_name.get());
+   }
+}
 ```
 
 ## External wakers
@@ -141,86 +155,8 @@ As soon as the messages arrive, ``onmessage`` will be called and any requested U
 * Although **RSFusion** is synchronous by design, don't worry about calling tx.send() from asynchronous runtimes like [tokio](https://crates.io/crates/tokio) as it shouldn't be IO-bound in any way
 * For sending messages from UI thread (the opposite operation), use any channel flavor which is convenient for you. It can be std::sync::mpsc, tokio::sync::mpsc, or whatever else.
 
----
 
-## Dynamic UI
-
-### `if="field"` — conditional
-
-Renders the element only when a boolean field is true. When that field changes, the
-element is shown or hidden in place.
-
-```xml
-<Text if="logged_in">Welcome back!</Text>
-<Button if="busy" onclick="#cancel">Cancel</Button>
-```
-
-`if=` takes a **field name**, not an arbitrary expression. To negate or combine
-conditions, keep a boolean field up to date in Rust.
-
-### Lists
-
-Any visual element accepts `repeat="item in field"`. The element is rendered
-once per item in a supported `Collection<T>` or `Scalar<Vec<T>>` field — for
-example `Collection<String>`:
-
-```xml
-<VStack>
-    <Text repeat="item in items">{{ item }}</Text>
-</VStack>
-```
-
-The loop variable is visible in `{{ … }}` text, string attributes, and nested
-repeats (an inner variable may shadow an outer one):
-
-```xml
-<HStack repeat="row in rows" spacing="4">
-    <Text repeat="col in cols">{{ row }}:{{ col }}</Text>
-</HStack>
-```
-
-A repeated element may also be a compound widget. Interpolated loop values in
-its attributes are evaluated for each item at mount time:
-
-```xml
-<crate::Labeled repeat="item in items" title="{{ item }}"/>
-```
-
-In a compound widget's attributes, only loop variables are interpolated this
-way; other `{{ field }}` values remain literal as before.
-
-Changing the source field rebuilds the repeated subtree: old nodes are destroyed
-and new ones created, using the same backend messages as any other relation. The
-source is a bare field name, not an expression. A loop variable may also name a
-field of the item, as in `{{ row.name }}`; table rows use the same spelling for
-typed attributes such as `progress="{{ row.load }}"`. The generated repeat
-container is a `VStack`, so repeat a container element when the items need a
-different arrangement. The relation-level `Ui::repeat` API
-remains available for lists built directly in Rust; see
-`examples/repeat_no_macro.rs`.
-
-A `<Table>` whose `<Row>` repeats over a collection is the usual choice when
-each row is a small set of cells; a `<ListBox>` suits a flat list of strings.
-
----
-
-## Events and input
-
-### Handlers
-
-Handlers are methods on your view struct, referenced from the XML with a leading
-`#`. They take `&mut self` and mutate fields directly:
-
-```xml
-<Button onclick="#save">Save</Button>
-<Button onclick="#remove_first">Remove first</Button>
-```
-
-`TextField`/`TextArea`/`RichTextArea`/`ComboBox` and the numeric editors fire
-`onchange` as the user edits. Table row callbacks receive the row index;
-`onheaderclick` receives the column index.
-
-### Keyboard shortcuts
+## Keyboard shortcuts
 
 Declared as a non-visual `<Shortcuts>` block:
 
@@ -235,7 +171,7 @@ Declared as a non-visual `<Shortcuts>` block:
 `key` is a character or a named key (`Escape`, `Enter`, `F1`…`F12`, arrows, etc.);
 `mods` is optional (`Ctrl`, `Shift`, `Alt`, combinable with `|`).
 
-### Menu bars, toolbars and tray icons
+## Menu bars & tray icons
 
 A top menu bar uses `<MenuBar>` with nested `<Menu label="…">`:
 
@@ -278,12 +214,6 @@ impl App {
     }
 }
 ```
-
-`<MenuItem>` accepts `label`, `action`, `icon`, `tooltip`, `shortcut` and
-`checked`. `<Separator/>` draws a divider. `<Menu>` nests further submenus.
-
-> **Mnemonics:** a literal `&` in a label is written `&amp;` in XML — e.g.
-> `label="&amp;New"` for an Alt-N mnemonic.
 
 ---
 
@@ -698,11 +628,7 @@ ui.self_drawn(BarWidget { color: Color::Red })
 
 ---
 
-## Other UI services
-
-File and message dialogs are covered under [Standard dialogs](#standard-dialogs).
-
-### Clipboard — `rsfusion::clipboard`
+## Clipboard
 
 ```rust,ignore
 rsfusion::clipboard::set_text("copied!");
@@ -714,7 +640,7 @@ if let Some(text) = rsfusion::clipboard::get_text() {
 
 `get_text()` returns `None` when the clipboard is unavailable or contains no text.
 
-### Icons and images
+## Icons and images
 
 There is no theme lookup: a widget's `icon="…"` or `leadingicon="…"` is an
 **embedded file path** such as `icons/save.png`. The view macro embeds every static

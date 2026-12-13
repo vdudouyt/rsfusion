@@ -748,56 +748,6 @@ view.picture.set("icons/dot.png".into());
 
 ---
 
-## Testing
-
-There is no Selenium-style driver. Headless tests use the dummy backend and the
-public update helpers, which drive the same tree the native ports receive:
-
-```rust,ignore
-use rsfusion::core::View;
-use rsfusion::decl::Declarative;
-use rsfusion::ports::dummy::DummyBackend;
-use rsfusion::runner::{click_public, run_update_pass_public, write_back_public};
-use rsfusion::runner::IntoView;
-use rsfusion::types::{PropKind, PropValue};
-
-let mut view = IntoView::into_view(App::default());
-let mut tree = view.view();
-run_update_pass_public(&mut view, &mut tree);
-
-// Report a selection the way a backend would:
-let table = /* the EltId of the <Table> */;
-write_back_public(
-    &mut view,
-    &mut tree,
-    table,
-    PropKind::Selection,
-    PropValue::Selection(vec![1]),
-);
-```
-
-`DummyBackend` records nodes and properties, and can fire events into the tree.
-See the `tests/` directory for complete examples.
-
----
-
-## Platform notes
-
-- **Native widgets.** rsfusion renders real `QWidget`s (Qt5, Linux), `HWND`s
-  (Win32, Windows) and AppKit views (macOS), including native theming, fonts and
-  dialogs.
-- **Dynamic linking.** The platform toolkit (Qt5) is linked dynamically against the
-  system libraries — rsfusion never vendors or bundles Qt.
-- **Windows build.** The Win32 port targets the GNU toolchain; `build.rs` archives
-  `rsfusion.manifest` with `windres` and links it into every binary that uses
-  rsfusion, activating Common Controls 6.0 and PerMonitorV2 DPI awareness without
-  client code having to embed a manifest.
-- **One `view()`, fine-grained updates.** The widget tree is built once and mutated
-  in place; there is no per-event re-render. This keeps updates cheap and the UI
-  responsive even for large windows.
-
----
-
 # Widget reference
 
 This is the exhaustive lookup for the XML vocabulary: each tag, its

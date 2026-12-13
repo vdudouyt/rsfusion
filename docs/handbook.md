@@ -241,160 +241,127 @@ colour and font pickers, file choosers, message boxes and progress windows.
 They are opened by calling a function and use the platform's native dialog
 where one exists.
 
-### Native input dialogs — `rsfusion::inputdialog`
+### `rsfusion::inputdialog::text`
 
-These map to `QInputDialog` on Qt5 and have native equivalents on the other
-ports. All return `None` when cancelled.
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom modal prompt (STATIC + EDIT) | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSAlert + NSTextField / NSSecureTextField | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QInputDialog::getText
 
-| Function | Returns | Notes |
+`text(title, label, initial, password) -> Option<String>`
+
+Asks for one line of text; `password` masks the input. Returns `None` when
+cancelled.
+
+### `rsfusion::inputdialog::int`
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom modal prompt (STATIC + EDIT) | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSAlert + NSTextField + NSStepper | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QInputDialog::getInt
+
+`int(title, label, initial, min, max, step) -> Option<i64>`
+
+Asks for an integer in the inclusive `min..=max` range; `step` sets the
+increment where the platform supports it. Returns `None` when cancelled.
+
+### `rsfusion::inputdialog::double`
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom modal prompt (STATIC + EDIT) | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSAlert + NSTextField + NSStepper | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QInputDialog::getDouble
+
+`double(title, label, initial, min, max, decimals) -> Option<f64>`
+
+Asks for a floating-point value in `min..=max`; `decimals` sets the displayed
+precision. Returns `None` when cancelled.
+
+### `rsfusion::inputdialog::item`
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom modal prompt (STATIC + COMBOBOX) | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSAlert + NSPopUpButton / NSComboBox | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QInputDialog (combo-box mode)
+
+`item(title, label, items, current, editable) -> Option<usize>`
+
+Chooses one entry from `items`, starting at index `current`; `editable` allows
+typing a new value. Returns the chosen index, or `None` when cancelled.
+
+### `rsfusion::colordialog::pick`
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> ChooseColorW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSAlert + NSColorWell | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QColorDialog::getColor
+
+`pick(initial) -> Option<Color>`
+
+Opens the native colour chooser seeded with `initial`; `show(initial)` is an
+alias. `Color::Inherit` has no concrete value and is seeded as black on Qt5 and
+AppKit. Returns `None` when cancelled.
+
+### `rsfusion::fontdialog::pick`
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> ChooseFontW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSAlert + NSFontManager controls | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QFontDialog::getFont
+
+`pick(initial) -> Option<Font>`
+
+Opens the native font chooser seeded with `initial`; `show(initial)` is an
+alias. The returned [`Font`](crate::types::Font) carries `family`, `point_size`,
+`bold`, `italic`, `underline` and `strikeout`. Returns `None` when cancelled.
+
+### `rsfusion::filedialog::open_file`
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> GetOpenFileNameW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSOpenPanel | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QFileDialog::getOpenFileName
+
+`open_file(title, filter) -> Option<PathBuf>`
+
+Opens a file chooser. `filter` is the customary Qt-style string with
+`;;`-separated groups. Returns the chosen path, or `None` when cancelled.
+
+### `rsfusion::filedialog::save_file`
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> GetSaveFileNameW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSSavePanel | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QFileDialog::getSaveFileName
+
+`save_file(title, filter) -> Option<PathBuf>`
+
+Opens a save chooser. `filter` uses the same `;;`-separated syntax as
+`open_file`. Returns the chosen path, or `None` when cancelled.
+
+### `rsfusion::filedialog::pick_directory`
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> SHBrowseForFolderW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSOpenPanel (directories only) | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QFileDialog::getExistingDirectory
+
+`pick_directory(title) -> Option<PathBuf>`
+
+Opens a directory chooser. Returns the chosen directory, or `None` when
+cancelled.
+
+### `rsfusion::msgbox::show`
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> MessageBoxW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSAlert | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QMessageBox (information / warning / critical)
+
+`show(kind, title, msg)`
+
+Displays a message with an OK button. `MsgBoxKind` has the variants `Info`,
+`Warning` and `Error`. Convenience macros: `msgbox_info!`, `msgbox_warning!`
+and `msgbox_error!`. Returns `()`.
+
+### `rsfusion::msgbox::confirm`
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> MessageBoxW (MB_YESNO) | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSAlert (OK/Cancel) | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QMessageBox::question
+
+`confirm(title, msg) -> bool`
+
+Asks a confirmation question. Returns `true` when the user accepts, otherwise
+`false`; `msgbox_confirm!` is the convenience macro.
+
+### `rsfusion::ProgressDialog`
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom modeless window + PROGRESS_CLASSW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSWindow + NSProgressIndicator | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QProgressDialog
+
+`ProgressDialog::open(title, label, min, max, cancelable) -> ProgressDialog`
+
+Opens a modeless progress window. The returned handle updates the bar and
+label, polls for cancellation, and closes the dialog; dropping it also closes
+the dialog. The operation driving it should yield regularly: the Qt5 and AppKit
+implementations pump their native event queues from `set_value`, while Win32
+updates the control directly and handles input through the normal message loop.
+
+| Method | Returns | Purpose |
 |---|---|---|
-| `text(title, label, initial, password)` | `Option<String>` | One line of text; `password` masks the echo. |
-| `int(title, label, initial, min, max, step)` | `Option<i64>` | Integer in the inclusive range. |
-| `double(title, label, initial, min, max, decimals)` | `Option<f64>` | Floating-point value. |
-| `item(title, label, items, current, editable)` | `Option<usize>` | Index of the chosen item; `editable` allows typing a new value. |
-
-```rust,ignore
-if let Some(text) = rsfusion::inputdialog::text("Your name", "Name:", "", false) {
-    self.name.set(text);
-}
-
-if let Some(index) = rsfusion::inputdialog::item(
-    "Pick one", "Choice:", &items, 0, false,
-) {
-    self.status.set(items[index].clone());
-}
-```
-
-Platform widgets: Qt5 `QInputDialog`; Win32 a custom modal prompt window with
-stock `STATIC`, `EDIT`, `COMBOBOX` and `BUTTON` controls; AppKit an `NSAlert`
-with an accessory `NSTextField`, `NSStepper`, `NSPopUpButton` or `NSComboBox`.
-
-### Colour dialog — `rsfusion::colordialog`
-
-```rust,ignore
-if let Some(color) = rsfusion::colordialog::pick(rsfusion::types::Color::Inherit) {
-    self.color.set(color);
-}
-```
-
-`pick(initial) -> Option<Color>` opens the native chooser seeded with `initial`.
-`show(initial)` is an alias. `Color::Inherit` has no concrete value and is seeded
-as black on Qt5 and AppKit.
-
-Platform widgets: Qt5 `QColorDialog`; Win32 `ChooseColorW`; AppKit a modal
-`NSAlert` with an `NSColorWell` (which can open the shared `NSColorPanel`).
-
-### Font dialog — `rsfusion::fontdialog`
-
-```rust,ignore
-let chosen = rsfusion::fontdialog::pick(rsfusion::types::Font {
-    family: "Sans Serif".into(),
-    point_size: 12,
-    ..Default::default()
-});
-```
-
-`pick(initial) -> Option<Font>`; `show(initial)` is an alias. The returned
-[`Font`](crate::types::Font) carries `family`, `point_size`, `bold`, `italic`,
-`underline` and `strikeout`.
-
-Platform widgets: Qt5 `QFontDialog`; Win32 `ChooseFontW`; AppKit a modal
-`NSAlert` with a font-family list, size field and style checkboxes backed by
-`NSFontManager`.
-
-### File dialogs — `rsfusion::filedialog`
-
-| Function | Returns |
-|---|---|
-| `open_file(title, filter)` | `Option<PathBuf>` |
-| `save_file(title, filter)` | `Option<PathBuf>` |
-| `pick_directory(title)` | `Option<PathBuf>` |
-
-```rust,ignore
-use rsfusion::filedialog;
-
-if let Some(path) = filedialog::open_file(
-    "Open a file",
-    "Text files (*.txt);;All files (*)",
-) {
-    self.load(path);
-}
-```
-
-The filter is the customary Qt-style string with `;;`-separated groups. Qt5
-passes it to `QFileDialog`; Win32 translates it to an `OPENFILENAMEW` filter;
-AppKit extracts the `*.ext` patterns and sets the panel's allowed file types.
-
-Platform widgets: Qt5 `QFileDialog`; Win32 `GetOpenFileNameW`/
-`GetSaveFileNameW`/`SHBrowseForFolderW`; AppKit `NSOpenPanel`/`NSSavePanel`.
-
-### Message boxes — `rsfusion::msgbox`
-
-```rust,ignore
-use rsfusion::ports::MsgBoxKind;
-
-rsfusion::msgbox::show(
-    MsgBoxKind::Error,
-    "Connection failed",
-    "The server did not respond.",
-);
-
-if rsfusion::msgbox::confirm("Delete?", "This cannot be undone.") {
-    // the user chose Yes
-}
-```
-
-`MsgBoxKind` has the variants `Info`, `Warning` and `Error`. Convenience
-macros are available: `msgbox_error!`, `msgbox_warning!`, `msgbox_info!` and
-`msgbox_confirm!`.
-
-Platform widgets: Qt5 `QMessageBox` (`information`/`warning`/`critical`/
-`question`); Win32 `MessageBoxW`; AppKit `NSAlert`.
-
-### Progress dialog — `rsfusion::ProgressDialog`
-
-A modeless progress window. Open it, update it, and poll for cancellation; drop
-it (or call `close`) to remove it.
-
-```rust,ignore
-use rsfusion::ProgressDialog;
-
-let mut progress = ProgressDialog::open("Copying", "Copying files…", 0, 100, true);
-for i in 0..=100 {
-    if progress.was_cancelled() {
-        break;
-    }
-    progress.set_value(i);
-}
-let cancelled = progress.close();
-```
-
-| Method | Purpose |
-|---|---|
-| `open(title, label, min, max, cancelable)` | Create and show the dialog. |
-| `set_value(value)` | Move the bar. |
-| `set_label(label)` | Replace the descriptive label. |
-| `was_cancelled()` | Whether the user pressed Cancel or closed the window. |
-| `close()` | Close the dialog and return whether it was cancelled. |
-
-Dropping the handle closes the dialog. The operation driving it should yield
-regularly: the Qt5 and AppKit implementations pump their native event queues
-from `set_value`, while Win32 updates the control directly and handles input
-through the normal message loop.
-
-Platform widgets: Qt5 `QProgressDialog`; Win32 a custom modeless window with a
-`PROGRESS_CLASSW` bar; AppKit an `NSWindow` with an `NSProgressIndicator`.
-
-### Dialog platform summary
-
-| Dialog | Qt5 | Win32 | AppKit |
-|---|---|---|---|
-| Text/int/double/item input | `QInputDialog` | custom prompt with stock controls | `NSAlert` + accessory controls |
-| Colour | `QColorDialog` | `ChooseColorW` | `NSAlert` + `NSColorWell` |
-| Font | `QFontDialog` | `ChooseFontW` | `NSAlert` + `NSFontManager` controls |
-| File open/save/directory | `QFileDialog` | `GetOpenFileNameW` / `GetSaveFileNameW` / `SHBrowseForFolderW` | `NSOpenPanel` / `NSSavePanel` |
-| Message/confirm | `QMessageBox` | `MessageBoxW` | `NSAlert` |
-| Progress | `QProgressDialog` | custom window + `PROGRESS_CLASSW` | `NSWindow` + `NSProgressIndicator` |
+| `open(title, label, min, max, cancelable)` | `ProgressDialog` | Create and show the dialog. |
+| `set_value(value)` | `()` | Move the bar. |
+| `set_label(label)` | `()` | Replace the descriptive label. |
+| `was_cancelled()` | `bool` | Whether the user pressed Cancel or closed the window. |
+| `close()` | `bool` | Close the dialog and return whether it was cancelled. |
 
 ## Custom dialogs
 

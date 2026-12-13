@@ -191,15 +191,16 @@ way; other `{{ field }}` values remain literal as before.
 
 Changing the source field rebuilds the repeated subtree: old nodes are destroyed
 and new ones created, using the same backend messages as any other relation. The
-source is a bare field name, not an expression. Loop variables are for text and
-string interpolation; typed/numeric attributes continue to bind view fields.
-The generated repeat container is a `VStack`, so repeat a container element when
-the items need a different arrangement. The relation-level `Ui::repeat` API
+source is a bare field name, not an expression. A loop variable may also name a
+field of the item, as in `{{ row.name }}`; table rows use the same spelling for
+typed attributes such as `progress="{{ row.load }}"`. The generated repeat
+container is a `VStack`, so repeat a container element when the items need a
+different arrangement. The relation-level `Ui::repeat` API
 remains available for lists built directly in Rust; see
 `examples/repeat_no_macro.rs`.
 
-A `<Table>` or `<ListBox>` bound to a collection is the usual choice when the
-rows are homogeneous widgets.
+A `<Table>` whose `<Row>` repeats over a collection is the usual choice when
+each row is a small set of cells; a `<ListBox>` suits a flat list of strings.
 
 ---
 
@@ -909,8 +910,8 @@ not `{{ }}` bindings.
 <Button>Save</Button>
 ```
 
-Only `Text`, `Button`, `CheckBox`, `RadioButton`, `Hyperlink`, `Option` and the
-two `Tab` forms accept body text; putting text inside a container or table is a
+Only `Text`, `Button`, `CheckBox`, `RadioButton`, `Hyperlink`, `Option`, `<Cell>`
+and the two `Tab` forms accept body text; putting text inside a container is a
 compile error.
 
 **Unknown names are compile-time errors.** A misspelled tag, an unsupported
@@ -1130,9 +1131,11 @@ A static label; its body is the text to display and may contain interpolations.
 | Attribute | Type | Notes |
 |---|---|---|
 | `align` | `left` \| `right` \| `center` | Text alignment. Binding is allowed. |
+| `fgcolor`, `bgcolor` | `color` | Colour overrides. Binding is allowed. |
 
 ```xml
 <Text align="center">{{ heading }}</Text>
+<Text fgcolor="#2da44e" bgcolor="{{ row.tint }}">coloured</Text>
 ```
 
 Native widgets: Qt5 `QLabel`; Win32 `STATIC` (`SS_LEFT`/`SS_CENTER`/`SS_RIGHT`);
@@ -1162,6 +1165,7 @@ Shows an embedded image or icon by path.
 | Attribute | Type | Notes |
 |---|---|---|
 | `model` | `field` (`Scalar<String>`) | The embedded path to show. |
+| `src` | `string` | One-way embedded path, useful inside repeated table rows. |
 
 The view macro embeds every static `icon=`/`leadingicon=`/`<Icon path=…>` path at
 compile time. To show a path selected at runtime, declare it in the root-level
@@ -1468,14 +1472,14 @@ Native widgets: Qt5 `QListWidget`; Win32 `LISTBOX` with `LBS_NOTIFY`; AppKit an
 
 ## Table
 
-A multi-column, selectable table. Rows are `Vec<String>`, one string per
-column; the columns are declared with `<Column>` children. Header clicks are
-reported to `onheaderclick`; sorting is application logic, not automatic.
+A multi-column, selectable table. The columns are declared in a `<Header>`;
+rows are built from `<Row>` elements, and every `<Cell>` holds either text or
+one ordinary widget. `repeat="row in field"` on a `<Row>` rebuilds the rows when
+the collection changes, exactly like any other repeat.
 
 | Attribute | Type | Notes |
 |---|---|---|
-| `model` | `field` (`Collection<Vec<String>>` or `Scalar<Vec<Vec<String>>>`) | The rows. |
-| `selection` | `field` (`Scalar<Vec<usize>>`) | Selected row indexes, two-way. |
+| `selection` | `field` (`Scalar<Vec<usize>>`) | Selected row indexes, two-way. Optional. |
 | `onrowclick` | `#method` | Receives the clicked row index. |
 | `onrowdoubleclick` | `#method` | Receives the double-clicked row index. |
 | `onrowrightclick` | `#method` | Receives the right-clicked row index. |
@@ -1490,23 +1494,40 @@ reported to `onheaderclick`; sorting is application logic, not automatic.
 | `rowmenu` | `string` (literal) | Id of a menu to show on a row right-click. |
 
 ```xml
-<Table model="rows" selection="picked" onrowclick="#row_clicked">
-    <Column name="Name" weight="3"/>
-    <Column name="Size" weight="1"/>
-    <Column name="Load" weight="2"/>
-    <Cell row="0" column="2"><ProgressBar progress="{{ load0 }}"/></Cell>
-    <Cell row="1" column="2"><ProgressBar progress="{{ load1 }}"/></Cell>
+<Table selection="picked" onrowclick="#row_clicked">
+    <Header>
+        <Column weight="3">Name</Column>
+        <Column weight="1">Size</Column>
+        <Column weight="2">Load</Column>
+        <Column weight="2">Action</Column>
+    </Header>
+    <Row repeat="row in rows">
+        <Cell>{{ row.name }}</Cell>
+        <Cell>{{ row.size }}</Cell>
+        <Cell><ProgressBar progress="{{ row.load }}"/></Cell>
+        <Cell><Button onclick="#open">Open</Button></Cell>
+    </Row>
 </Table>
 ```
+
+Cells are real native widgets, not markup in a string. A text cell becomes a
+`Text` widget; any other built-in or custom widget can be placed in the cell
+instead. The ports position those children inside their native table, so a
+progress bar, button, combo box or custom self-drawn widget behaves normally.
 
 Native widgets: Qt5 `QTableWidget` (with a native `QHeaderView`); Win32 a
 double-buffered, owner-painted grid window with native child widgets reparented
 into cells; AppKit an `NSTableView` inside an `NSScrollView`, with native cell
 views and cell widget subviews.
 
+**Header**
+
+The `<Header>` lists the columns. It is optional, but a table with no header has
+no columns for its cells to occupy.
+
 **Column**
 
-One column inside `<Table>` or `<Tree>`.
+One column inside `<Table><Header>` or `<Tree>`.
 
 | Attribute | Type | Notes |
 |---|---|---|
@@ -1515,29 +1536,31 @@ One column inside `<Table>` or `<Tree>`.
 | `width` | `int` (literal) | Fixed pixel width. If any column is fixed, all columns are sized explicitly. |
 | `align` | `left` \| `right` \| `center` | Alignment for the header and its cells. |
 
+Inside a `<Header>`, the column label is normally the element body:
+`<Column>Name</Column>`. The older `name="Name"` spelling is accepted too.
 `weight` and `width` are read at template expansion time, so they are literals,
 not bindings. `name` is a string rope and can contain `{{ field }}`.
 
 Native representation: a `QTableWidget`/`QTreeWidget` column; a column spec in
 the Win32 owner-painted grid; an `NSTableColumn` on AppKit.
 
+**Row**
+
+One table row. Without `repeat`, it is a static row. With
+`repeat="item in field"`, the row is rebuilt from the collection. The loop
+variable is available to text and attributes of the cells, including field
+access such as `{{ item.name }}` and `progress="{{ item.load }}"`.
+
 **Cell**
 
-A native widget placed into one table cell. It is valid only inside `<Table>`
-and must contain exactly one visual child.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `row` | `usize` (literal) | Zero-based row index. |
-| `column` | `usize` (literal) | Zero-based column index. |
-| `col` | `usize` (literal) | Alias for `column`. |
+One cell inside a `<Row>`. The body is either interpolated text or exactly one
+widget:
 
 ```xml
-<Table model="rows">
-    <Column name="Name" weight="1"/>
-    <Column name="Progress" weight="1"/>
-    <Cell row="0" column="1"><ProgressBar progress="{{ done }}"/></Cell>
-</Table>
+<Row repeat="row in rows">
+    <Cell>{{ row.name }}</Cell>
+    <Cell><ProgressBar progress="{{ row.load }}"/></Cell>
+</Row>
 ```
 
 The cell widget is an ordinary native widget (for example a progress bar or a
@@ -1761,7 +1784,7 @@ One embedded image path, inside `<Icons>`.
 **Containers:** `VStack`, `HStack`, `Grid`, `GroupBox`, `Splitter`, `Spacer`,
 `HLine`, `VLine`.
 **Widgets:** `Text`, `Button`, `TextField`, `TextArea`, `RichTextArea` /
-`Editor`, `Table` (+`Column`, `Cell`), `Tree` (+`Column`), `ComboBox`
+`Editor`, `Table` (+`Header`, `Row`, `Column`, `Cell`), `Tree` (+`Column`), `ComboBox`
 (+`Option`), `CheckBox`, `RadioButton`, `Slider`, `SpinBox`, `DoubleSpinBox`,
 `ScrollBar`, `DatePicker`, `TimePicker`, `ProgressBar`, `TabBar` (+`Tab`),
 `TabBox` (+`Tab`), `ListBox`, `Image`, `Hyperlink`.

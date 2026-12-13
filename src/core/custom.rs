@@ -1,13 +1,10 @@
 use crate::tree::{EltId, WidgetTree};
 
-/// Slot for caller-provided widget children.
+/// Marker for a widget field that declares a children slot.
 ///
-/// Every widget that accepts children declares one as a `#[children]` field; the
-/// view macro fills it with a closure before mounting. What `mount` then does with
-/// it is the widget's business: a container splices the children straight under its
-/// own node, while a compound widget's template splices them at its `<Children/>`
-/// position. A widget with no `#[children]` field rejects children at compile time,
-/// because the assignment the macro emits has nowhere to land.
+/// Built-in container widgets declare one as a `#[children]` field. A compound
+/// widget's template names the actual splice point with `<Children/>`; the
+/// declarative frontend does not populate the field's builder.
 pub struct Children {
     build: Option<Box<dyn FnOnce(&mut WidgetTree, EltId) + 'static>>,
 }

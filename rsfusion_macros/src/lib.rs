@@ -50,6 +50,9 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
         .ok_or_else(|| "#[view(…)] needs path = \"…\"".to_string())?;
     let (file, contents) = read_view(&path)?;
     let document = xml::parse(&contents)?;
+    if children_slot_count(&document) > 0 {
+        return Err("<Children/> is only valid in a compound widget template".to_string());
+    }
 
     let icons = view_icon_paths(&document)?;
     let icon_table = icon_table_reg(&icons, &file)?;
@@ -168,6 +171,7 @@ fn expand_widget(input: DeriveInput) -> Result<proc_macro2::TokenStream, String>
         .map_err(|err| err.to_string())?;
 
     let fields = widget_fields(&input)?;
+    let children_fields = children_field_idents(&input);
     let from_attrs = widget_from_attrs(&name, &impl_generics, &ty_generics, where_clause, &fields);
 
     if draw {
@@ -190,6 +194,18 @@ fn expand_widget(input: DeriveInput) -> Result<proc_macro2::TokenStream, String>
 
     let (file, contents) = read_view(&path)?;
     let document = xml::parse(&contents)?;
+    let children_slots = children_slot_count(&document);
+    if children_slots > 1 {
+        return Err("a compound widget template may contain at most one <Children/>".to_string());
+    }
+    if children_slots == 1 && children_fields.is_empty() {
+        return Err(
+            "a compound widget template with <Children/> needs a #[children] field".to_string(),
+        );
+    }
+    let children_refs = children_fields
+        .iter()
+        .map(|ident| quote!(let _ = &self.#ident;));
 
     // A repeat source is a component field like any other, but the runner can
     // only see its dirty flag when it is registered as an external field. Scan
@@ -257,6 +273,7 @@ fn expand_widget(input: DeriveInput) -> Result<proc_macro2::TokenStream, String>
 
         impl #impl_generics rsfusion::decl::Component for #name #ty_generics #where_clause {
             fn build(&self, ui: &mut rsfusion::decl::Ui<'_, Self>) {
+                #(#children_refs)*
                 #(#external)*
                 #root;
             }
@@ -352,6 +369,21 @@ fn widget_fields(input: &DeriveInput) -> Result<Vec<WidgetField>, String> {
         });
     }
     Ok(fields)
+}
+
+fn children_field_idents(input: &DeriveInput) -> Vec<Ident> {
+    let Data::Struct(data) = &input.data else {
+        return Vec::new();
+    };
+    let Fields::Named(named) = &data.fields else {
+        return Vec::new();
+    };
+    named
+        .named
+        .iter()
+        .filter(|field| field.attrs.iter().any(|attr| attr.path().is_ident("children")))
+        .filter_map(|field| field.ident.clone())
+        .collect()
 }
 
 fn widget_from_attrs(
@@ -845,6 +877,14 @@ fn icon_table_reg(
         entries.push(quote!((#key, include_bytes!(#path))));
     }
     Ok(quote!(.icon_table(&[#(#entries),*])))
+}
+
+fn children_slot_count(element: &xml::Element) -> usize {
+    let mut count = usize::from(element.name == "Children");
+    for child in &element.children {
+        count += children_slot_count(child);
+    }
+    count
 }
 
 fn read_view(path: &str) -> Result<(PathBuf, String), String> {

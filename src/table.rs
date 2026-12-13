@@ -133,6 +133,8 @@ where
             repeats: &mut *ctx.repeats,
             state: Rc::clone(&self.state),
             parent: Some(self.table),
+            children_at: None,
+            insert_at: None,
             config: &mut *ctx.config,
             externals: &mut *ctx.externals,
         };

@@ -444,7 +444,7 @@ Platform widgets: Qt5 `QDialog`; Win32 a custom modal top-level window; AppKit
 
 A **compound widget** has its own XML template and is assembled from ordinary
 built-in widgets. Its `#[prop]` fields are the attributes of the custom tag,
-and `#[children]` is the slot for caller-provided children.
+and `#[children]` declares the slot for caller-provided children.
 
 Like all custom widgets, compound widgets are declared with `#[derive(Widget)]`
 and mounted from XML by their qualified Rust path. The derive emits safe
@@ -495,18 +495,17 @@ in the usual way:
 </MainWindow>
 ```
 
-`<Children/>` is where the caller's children are spliced. It has no attributes
-and creates no node. It is optional: a compound widget whose template has no
-`<Children/>` simply takes no children.
-A component template is content, not a window: its root is a container or leaf
-widget such as `<VStack>`, not `<MainWindow>`/`<Dialog>`.
+`<Children/>` is where the caller's children are spliced. It takes no
+attributes, creates no node and may appear at most once; the struct must also
+declare a `#[children]` field. The caller's children become direct children of
+the surrounding container at that position, so the template's layout and spacing
+apply to them. They are mounted with the parent view's state, so parent
+interpolations and callbacks inside them keep working.
 
-> **Current limitation.** The derive and XML frontend accept `#[children]` and
-> `<Children/>`, but the generated component build does not yet splice the
-> caller's children into the template. Until that is wired, the
-> `<Text>Child A</Text>` in the example above is not mounted. Pass child content
-> through a prop, or place it as a sibling of the component in the parent
-> template.
+It is optional: a compound widget whose template has no `<Children/>` accepts
+no children, and passing any to it is an error. A component template is content,
+not a window: its root is a container or leaf widget such as `<VStack>`, not
+`<MainWindow>`/`<Dialog>`.
 
 **How props work.** `#[prop] title: Scalar<String>` is registered as a reactive
 field of the component, so the component's own `{{ title }}` binding updates

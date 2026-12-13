@@ -1,0 +1,6 @@
+<VStack spacing="8">
+    <crate::SlotProbe title="Probe">
+        <Text>{{ label }}</Text>
+        <Text>Fixed</Text>
+    </crate::SlotProbe>
+</VStack>

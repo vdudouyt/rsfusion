@@ -254,7 +254,13 @@ impl Ctx {
 
     pub fn element(&self, element: &Element) -> Result<TokenStream, String> {
         if element.name == "Children" {
-            return Ok(quote!());
+            if !element.attrs.is_empty()
+                || !element.children.is_empty()
+                || !element.text.is_empty()
+            {
+                return Err("<Children/> takes no attributes or content".to_string());
+            }
+            return Ok(quote!(ui.children_slot()));
         }
 
         if matches!(element.name.as_str(), "Header" | "Row" | "Cell") {
@@ -322,13 +328,7 @@ impl Ctx {
                 // the view rather than a node in this tree.
                 if matches!(
                     child.name.as_str(),
-                    "Children"
-                        | "Shortcuts"
-                        | "MenuBar"
-                        | "ToolBar"
-                        | "TrayIcon"
-                        | "mpsc"
-                        | "Icons"
+                    "Shortcuts" | "MenuBar" | "ToolBar" | "TrayIcon" | "mpsc" | "Icons"
                 ) {
                     continue;
                 }

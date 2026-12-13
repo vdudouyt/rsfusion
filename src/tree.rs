@@ -311,10 +311,37 @@ impl WidgetTree {
     }
 
     pub fn add_node(&mut self, kind: WidgetKind, parent: Option<EltId>) -> EltId {
+        self.add_node_inner(kind, parent, None)
+    }
+
+    /// Insert a node into a parent at `index`, shifting later siblings right.
+    /// The component `<Children/>` splice uses this to keep caller children in
+    /// the template's own order.
+    pub fn add_node_at(&mut self, kind: WidgetKind, parent: EltId, index: usize) -> EltId {
+        self.add_node_inner(kind, Some(parent), Some(index))
+    }
+
+    fn add_node_inner(
+        &mut self,
+        kind: WidgetKind,
+        parent: Option<EltId>,
+        index: Option<usize>,
+    ) -> EltId {
         let node = Node::new(kind);
         let id = EltId(self.arena.new_node(node), self.seq);
         if let Some(p) = parent {
-            p.0.append(id.0, &mut self.arena);
+            match index {
+                Some(index) => {
+                    let count = p.0.children(&self.arena).count();
+                    if index >= count {
+                        p.0.append(id.0, &mut self.arena);
+                    } else {
+                        let anchor = p.0.children(&self.arena).nth(index).unwrap();
+                        anchor.insert_before(id.0, &mut self.arena);
+                    }
+                }
+                None => p.0.append(id.0, &mut self.arena),
+            }
         } else if self.root.is_none() {
             self.root = Some(id);
         }

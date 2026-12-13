@@ -706,6 +706,8 @@ impl<S: 'static> View for Declarative<S> {
                 repeats: &mut self.repeats,
                 state: Rc::clone(&self.state),
                 parent: None,
+                children_at: None,
+                insert_at: None,
                 config: &mut self.config,
                 externals: &mut self.externals,
             };
@@ -880,13 +882,29 @@ pub struct Ui<'a, S: 'static> {
     pub(crate) repeats: &'a mut Vec<RepeatEntry>,
     pub(crate) state: Rc<RefCell<S>>,
     pub(crate) parent: Option<EltId>,
+    /// Where a compound widget's caller children go, recorded by `<Children/>`
+    /// while its template is built.
+    pub(crate) children_at: Option<(EltId, usize)>,
+    /// While mounting caller children, insert each new top-level node at this
+    /// index of [`parent`](Self::parent) instead of appending it.
+    pub(crate) insert_at: Option<usize>,
     pub(crate) config: &'a mut Option<WindowConfig>,
     pub(crate) externals: &'a mut ExternalFields,
 }
 
 impl<'a, S: 'static> Ui<'a, S> {
+    fn add_node(&mut self, kind: WidgetKind) -> EltId {
+        if let (Some(parent), Some(index)) = (self.parent, self.insert_at) {
+            let id = self.tree.add_node_at(kind, parent, index);
+            self.insert_at = Some(index + 1);
+            id
+        } else {
+            self.tree.add_node(kind, self.parent)
+        }
+    }
+
     fn element(&mut self, kind: WidgetKind) -> Element<'_, 'a, S> {
-        let id = self.tree.add_node(kind, self.parent);
+        let id = self.add_node(kind);
         Element {
             ui: self,
             id,
@@ -894,7 +912,23 @@ impl<'a, S: 'static> Ui<'a, S> {
             items: Vec::new(),
             item_prop: default_item_prop(kind),
             item_binding: None,
+            is_component: false,
+            children_at: None,
         }
+    }
+
+    /// Record the splice position of a compound widget's `<Children/>`.
+    ///
+    /// The caller's children are inserted into this parent at this index once
+    /// the template has finished building, so they become ordinary siblings of
+    /// the template's own widgets.
+    #[doc(hidden)]
+    pub fn children_slot(&mut self) {
+        let Some(parent) = self.parent else {
+            return;
+        };
+        let index = self.tree.children(parent).len();
+        self.children_at = Some((parent, index));
     }
 
     pub fn state(&self) -> Ref<'_, S> {
@@ -968,6 +1002,8 @@ impl<'a, S: 'static> Ui<'a, S> {
             items: Vec::new(),
             item_prop: None,
             item_binding: None,
+            is_component: false,
+            children_at: None,
         }
     }
 
@@ -1120,7 +1156,7 @@ impl<'a, S: 'static> Ui<'a, S> {
     /// `width=`/`height=` on the returned element overrides it, exactly as in
     /// the template spelling.
     pub fn self_drawn<W: SelfDrawn>(&mut self, widget: W) -> Element<'_, 'a, S> {
-        let id = self.tree.add_node(WidgetKind::SelfDrawn, self.parent);
+        let id = self.add_node(WidgetKind::SelfDrawn);
         self.tree.node_mut(id).self_drawn = Some(mount_self_drawn(widget));
         Element {
             ui: self,
@@ -1129,6 +1165,8 @@ impl<'a, S: 'static> Ui<'a, S> {
             items: Vec::new(),
             item_prop: None,
             item_binding: None,
+            is_component: false,
+            children_at: None,
         }
     }
 
@@ -1136,10 +1174,11 @@ impl<'a, S: 'static> Ui<'a, S> {
     /// condition and external-field registries, so its callbacks run with the
     /// component's state while the runner still drives one top-level view.
     pub fn component<C: Component>(&mut self, component: C) -> Element<'_, 'a, S> {
-        let id = self.tree.add_node(WidgetKind::Container, self.parent);
+        let id = self.add_node(WidgetKind::Container);
         self.tree.set_tag(id, "VStack".to_string());
 
         let state = Rc::new(RefCell::new(component));
+        let children_at;
         {
             // Repeat entries are type-erased, so a component's templates can
             // register their repeats in the top-level registry while the body
@@ -1151,10 +1190,13 @@ impl<'a, S: 'static> Ui<'a, S> {
                 repeats: &mut *self.repeats,
                 state: Rc::clone(&state),
                 parent: Some(id),
+                children_at: None,
+                insert_at: None,
                 config: &mut *self.config,
                 externals: &mut *self.externals,
             };
             state.borrow().build(&mut child);
+            children_at = child.children_at;
         }
 
         Element {
@@ -1164,6 +1206,8 @@ impl<'a, S: 'static> Ui<'a, S> {
             items: Vec::new(),
             item_prop: None,
             item_binding: None,
+            is_component: true,
+            children_at,
         }
     }
 
@@ -1179,16 +1223,19 @@ impl<'a, S: 'static> Ui<'a, S> {
         I: Fn(&S) -> Vec<T> + 'static,
         B: for<'u> Fn(&mut Ui<'u, S>, &T) + 'static,
     {
-        let id = self.tree.add_node(WidgetKind::Container, self.parent);
+        let id = self.add_node(WidgetKind::Container);
         self.tree.set_tag(id, "VStack".to_string());
 
         let current = (items)(&self.state.borrow());
         let old_parent = self.parent;
+        let old_insert = self.insert_at;
         self.parent = Some(id);
+        self.insert_at = None;
         for item in &current {
             (body)(self, item);
         }
         self.parent = old_parent;
+        self.insert_at = old_insert;
 
         self.repeats.push(RepeatEntry::new(
             id,
@@ -1205,6 +1252,8 @@ impl<'a, S: 'static> Ui<'a, S> {
             items: Vec::new(),
             item_prop: None,
             item_binding: None,
+            is_component: false,
+            children_at: None,
         }
     }
 }
@@ -1225,6 +1274,10 @@ pub struct Element<'u, 'a, S: 'static> {
     pub(crate) items: Vec<Vec<TextSource<S>>>,
     pub(crate) item_prop: Option<PropKind>,
     pub(crate) item_binding: Option<usize>,
+    /// Whether this element is a compound widget rather than an ordinary node.
+    pub(crate) is_component: bool,
+    /// For a compound widget, the parent/index recorded by its `<Children/>`.
+    pub(crate) children_at: Option<(EltId, usize)>,
 }
 
 impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
@@ -1236,11 +1289,28 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
     }
 
     /// Give the element children. The template's nesting is this call.
+    ///
+    /// For a compound widget, `children_at` redirects them to its `<Children/>`
+    /// splice point and preserves their order among the template's own widgets.
     pub fn with(self, children: impl FnOnce(&mut Ui<'a, S>)) -> Self {
         let old_parent = self.ui.parent;
-        self.ui.parent = Some(self.id);
+        let old_insert = self.ui.insert_at;
+        if self.is_component {
+            let (parent, index) = self.children_at.unwrap_or_else(|| {
+                panic!(
+                    "compound widget {:?} has no <Children/> slot for caller-provided children",
+                    self.id
+                )
+            });
+            self.ui.parent = Some(parent);
+            self.ui.insert_at = Some(index);
+        } else {
+            self.ui.parent = Some(self.id);
+            self.ui.insert_at = None;
+        }
         children(&mut *self.ui);
         self.ui.parent = old_parent;
+        self.ui.insert_at = old_insert;
         self
     }
 

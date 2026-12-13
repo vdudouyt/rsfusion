@@ -287,79 +287,12 @@ impl App {
 
 ---
 
-## Dialogs
+## Standard dialogs
 
-A dialog is just another view: a struct plus a `<Dialog>` template. It can be
-opened from an event handler or from `oninit`, and nested dialogs are supported
-(a dialog can open another dialog over itself).
-
-### Custom dialogs: `run_dialog`
-
-[`run_dialog`](crate::run_dialog) builds the dialog, runs its modal event loop,
-tears it down, and returns the dialog's **state**:
-
-* `Some(state)` when the dialog was accepted;
-* `None` when it was cancelled or closed.
-
-`state` is the controller struct itself for a `#[derive(View)]` type.
-
-```rust,ignore
-use rsfusion::core::{Scalar, View};
-use rsfusion::dialog::{dialog_accept, dialog_cancel};
-
-#[derive(Default, View)]
-#[view(path = "dialog_name.xml")]
-struct NameDialog {
-    name: Scalar<String>,
-}
-
-impl NameDialog {
-    fn accept(&mut self) { dialog_accept(); }
-    fn cancel(&mut self) { dialog_cancel(); }
-}
-
-fn open_name_dialog(&mut self) {
-    if let Some(done) = rsfusion::run_dialog(NameDialog::default()) {
-        self.name.set(done.name.get().clone());
-    }
-}
-```
-
-`views/dialog_name.xml`:
-
-```xml
-<Dialog title="Enter name">
-    <VStack spacing="8">
-        <TextField model="name" placeholder="Name"/>
-        <HStack spacing="4">
-            <Button onclick="#accept" default>OK</Button>
-            <Button onclick="#cancel">Cancel</Button>
-        </HStack>
-    </VStack>
-</Dialog>
-```
-
-Inside the dialog's handlers, call [`dialog_accept`](crate::dialog_accept) or
-[`dialog_cancel`](crate::dialog_cancel). Escape and the window manager's close
-button cancel the dialog without needing a handler. The `default` attribute on
-a button marks it as the Enter-activated button.
-
-The lower-level [`dialog`](crate::dialog::dialog) function takes any
-[`View`](crate::core::View) and returns `Option<V>` instead of extracting a
-separate state type. [`current_outcome`](crate::dialog::current_outcome) reports
-`DialogOutcome::Pending`, `Accept` or `Cancel`, and
-[`current_window_handle`](crate::current_window_handle) returns the active
-native window handle when a native API needs it.
-
-**Seeding a dialog.** Build its fields before passing it to `run_dialog`:
-
-```rust,ignore
-let mut dlg = NameDialog::default();
-dlg.name.set(record.name.clone());
-if let Some(done) = rsfusion::run_dialog(dlg) {
-    // use done.name
-}
-```
+The toolkit ships ready-made dialogs for common tasks: text and number input,
+colour and font pickers, file choosers, message boxes and progress windows.
+They are opened by calling a function and use the platform's native dialog
+where one exists.
 
 ### Native input dialogs — `rsfusion::inputdialog`
 
@@ -509,13 +442,87 @@ Platform widgets: Qt5 `QProgressDialog`; Win32 a custom modeless window with a
 
 | Dialog | Qt5 | Win32 | AppKit |
 |---|---|---|---|
-| Custom `<Dialog>` | `QDialog` | custom modal top-level window | `NSWindow` + `runModalForWindow:` |
 | Text/int/double/item input | `QInputDialog` | custom prompt with stock controls | `NSAlert` + accessory controls |
 | Colour | `QColorDialog` | `ChooseColorW` | `NSAlert` + `NSColorWell` |
 | Font | `QFontDialog` | `ChooseFontW` | `NSAlert` + `NSFontManager` controls |
 | File open/save/directory | `QFileDialog` | `GetOpenFileNameW` / `GetSaveFileNameW` / `SHBrowseForFolderW` | `NSOpenPanel` / `NSSavePanel` |
 | Message/confirm | `QMessageBox` | `MessageBoxW` | `NSAlert` |
 | Progress | `QProgressDialog` | custom window + `PROGRESS_CLASSW` | `NSWindow` + `NSProgressIndicator` |
+
+## Custom dialogs
+
+A custom dialog is just another view: a struct plus a `<Dialog>` template. It
+can be opened from an event handler or from `oninit`, and nested dialogs are
+supported (a dialog can open another dialog over itself).
+
+[`run_dialog`](crate::run_dialog) builds the dialog, runs its modal event loop,
+tears it down, and returns the dialog's **state**:
+
+* `Some(state)` when the dialog was accepted;
+* `None` when it was cancelled or closed.
+
+`state` is the controller struct itself for a `#[derive(View)]` type.
+
+```rust,ignore
+use rsfusion::core::{Scalar, View};
+use rsfusion::dialog::{dialog_accept, dialog_cancel};
+
+#[derive(Default, View)]
+#[view(path = "dialog_name.xml")]
+struct NameDialog {
+    name: Scalar<String>,
+}
+
+impl NameDialog {
+    fn accept(&mut self) { dialog_accept(); }
+    fn cancel(&mut self) { dialog_cancel(); }
+}
+
+fn open_name_dialog(&mut self) {
+    if let Some(done) = rsfusion::run_dialog(NameDialog::default()) {
+        self.name.set(done.name.get().clone());
+    }
+}
+```
+
+`views/dialog_name.xml`:
+
+```xml
+<Dialog title="Enter name">
+    <VStack spacing="8">
+        <TextField model="name" placeholder="Name"/>
+        <HStack spacing="4">
+            <Button onclick="#accept" default>OK</Button>
+            <Button onclick="#cancel">Cancel</Button>
+        </HStack>
+    </VStack>
+</Dialog>
+```
+
+Inside the dialog's handlers, call [`dialog_accept`](crate::dialog_accept) or
+[`dialog_cancel`](crate::dialog_cancel). Escape and the window manager's close
+button cancel the dialog without needing a handler. The `default` attribute on
+a button marks it as the Enter-activated button.
+
+The lower-level [`dialog`](crate::dialog::dialog) function takes any
+[`View`](crate::core::View) and returns `Option<V>` instead of extracting a
+separate state type. [`current_outcome`](crate::dialog::current_outcome) reports
+`DialogOutcome::Pending`, `Accept` or `Cancel`, and
+[`current_window_handle`](crate::current_window_handle) returns the active
+native window handle when a native API needs it.
+
+**Seeding a dialog.** Build its fields before passing it to `run_dialog`:
+
+```rust,ignore
+let mut dlg = NameDialog::default();
+dlg.name.set(record.name.clone());
+if let Some(done) = rsfusion::run_dialog(dlg) {
+    // use done.name
+}
+```
+
+Platform widgets: Qt5 `QDialog`; Win32 a custom modal top-level window; AppKit
+`NSWindow` + `runModalForWindow:`.
 
 ---
 
@@ -693,7 +700,7 @@ ui.self_drawn(BarWidget { color: Color::Red })
 
 ## Other UI services
 
-File and message dialogs are covered under [Dialogs](#dialogs).
+File and message dialogs are covered under [Standard dialogs](#standard-dialogs).
 
 ### Clipboard — `rsfusion::clipboard`
 

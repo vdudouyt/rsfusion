@@ -178,8 +178,8 @@ A top menu bar uses `<MenuBar>` with nested `<Menu label="…">`:
 ```xml
 <MenuBar>
     <Menu label="File">
-        <MenuItem label="Open" action="open"/>
-        <MenuItem label="Quit" action="quit"/>
+        <MenuItem label="Open" action="#open"/>
+        <MenuItem label="Quit" action="#quit"/>
     </Menu>
 </MenuBar>
 ```
@@ -188,32 +188,49 @@ A toolbar and a tray icon reuse the same menu-entry vocabulary:
 
 ```xml
 <ToolBar label="Main" position="top">
-    <MenuItem label="Open" action="open" tooltip="Open a file"/>
+    <MenuItem label="Open" action="#open" tooltip="Open a file"/>
     <Separator/>
-    <MenuItem label="Toggle" action="toggle" checked="true"/>
+    <MenuItem label="Toggle" action="#toggle" checked="true"/>
 </ToolBar>
 
 <TrayIcon icon="icons/app.png" tooltip="My app">
-    <MenuItem label="Show" action="show"/>
+    <MenuItem label="Show" action="#show"/>
     <Separator/>
-    <MenuItem label="Quit" action="quit"/>
+    <MenuItem label="Quit" action="#quit"/>
 </TrayIcon>
 ```
 
-Any view using a `<MenuBar>`, `<ToolBar>` or `<TrayIcon>` must implement the
-action handler:
+A leaf entry names its controller method with `action="#method"`, matching
+`<Shortcut>`: the method is nullary, and its name (without the `#`) becomes the
+native routing key. A plain `action="name"` is instead passed to one view-wide
+fallback, `handle_menu_action(action)`, which is only needed when at least one
+such entry exists:
+
+```xml
+<Menu label="File">
+    <MenuItem label="Open" action="#open"/>
+    <MenuItem label="Quit" action="quit"/>
+</Menu>
+```
 
 ```rust,ignore
 impl App {
+    fn open(&mut self) {
+        // ...
+    }
+
+    // Only entries with a plain action= reach this.
     fn handle_menu_action(&mut self, action: &str) {
         match action {
             "quit" => rsfusion::runner::request_quit(),
-            "open" => self.open(),
             other => eprintln!("unknown action: {other}"),
         }
     }
 }
 ```
+
+A view whose entries all use `action="#method"` needs no `handle_menu_action` at
+all.
 
 ---
 
@@ -981,29 +998,21 @@ Children are `<MenuItem>`, `<Separator>`, or a nested `<Menu>` for a submenu.
 <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> HMENU | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSMenu | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QMenuBar
 
 `<MenuBar>`, `<ToolBar>` and `<TrayIcon>` are root-level, non-visual
-declarations. Any view using them must implement:
-
-```rust,ignore
-impl App {
-    fn handle_menu_action(&mut self, action: &str) {
-        match action {
-            "quit" => rsfusion::runner::request_quit(),
-            other => eprintln!("unknown action: {other}"),
-        }
-    }
-}
-```
+declarations. A leaf entry can name its handler with `action="#method"`,
+matching `<Shortcut>`. A plain `action="name"` is passed to
+`handle_menu_action(action)`, which a view only needs when at least one such
+entry exists.
 
 A native menu bar. It has no attributes; its children are `<Menu>` entries.
 
 ```xml
 <MenuBar>
     <Menu label="File">
-        <MenuItem label="Open" action="open" shortcut="Ctrl+O"/>
-        <MenuItem label="Quit" action="quit" shortcut="Ctrl+Q"/>
+        <MenuItem label="Open" action="#open" shortcut="Ctrl+O"/>
+        <MenuItem label="Quit" action="#quit" shortcut="Ctrl+Q"/>
     </Menu>
     <Menu label="Help">
-        <MenuItem label="About" action="about"/>
+        <MenuItem label="About" action="#about"/>
     </Menu>
 </MenuBar>
 ```
@@ -1017,7 +1026,7 @@ One leaf action in a menu, toolbar or tray menu.
 | Attribute | Type | Notes |
 |---|---|---|
 | `label` | `string` | Item text (required by the XML frontend). |
-| `action` | `string` (literal) | Action name passed to `handle_menu_action`. |
+| `action` | `#method` or `string` | `#method` calls that nullary controller method and uses its name as the routing key, like `<Shortcut>`. A plain string is passed to `handle_menu_action`. |
 | `icon` | embedded path | Optional icon. |
 | `tooltip` | `string` | Hover help for toolbar/tray entries. |
 | `shortcut` | `string` | Display/activation shortcut text, for example `Ctrl+O`. |
@@ -1396,8 +1405,8 @@ A native toolbar at the root of a view.
 | `position` | `top` \| `bottom` \| `left` \| `right` | Qt5 toolbar area. Win32 and AppKit always place it at the top. |
 | `hidden` | `bool` | Start hidden. |
 
-Children are `<MenuItem>` and `<Separator>` entries. Actions are routed through
-`handle_menu_action`.
+Children are `<MenuItem>` and `<Separator>` entries. Actions use
+`action="#method"` on the leaf, or fall back to `handle_menu_action`.
 
 ## TrayIcon
 
@@ -1411,8 +1420,8 @@ A system-tray/status-bar icon at the root of a view.
 | `tooltip` | `string` | Hover tooltip. |
 | `visible` | `bool` | Start visible; default true. |
 
-Children are `<MenuItem>` and `<Separator>` entries. Actions are routed through
-`handle_menu_action`.
+Children are `<MenuItem>` and `<Separator>` entries. Actions use
+`action="#method"` on the leaf, or fall back to `handle_menu_action`.
 
 ## Tree
 

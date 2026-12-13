@@ -281,7 +281,8 @@ pub enum Event {
     Tick,
     Shortcut(String),
     /// A native menu-bar action was triggered. The string is the `action=` the
-    /// template gave it, and is dispatched to `View::handle_menu_action`.
+    /// template gave it (the method name for `action="#method"`), and is
+    /// dispatched to the view's action handlers.
     MenuAction(String),
     /// The window's client area changed size; the layout has to be redone.
     Resized,

@@ -12,7 +12,7 @@ use gen::{Ctx, FieldInfo, FieldKind};
 use proc_macro::TokenStream;
 use proc_macro2::{Ident, Span};
 use quote::{format_ident, quote};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use syn::{parse_macro_input, Attribute, Data, DeriveInput, Fields, LitStr, Meta, Type};
 
@@ -58,10 +58,17 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
     let ctx = Ctx::new(fields);
     let root = ctx.element(&document)?;
     let shortcuts = shortcut_regs(&document)?;
-    let menu_bar = menu_bar_regs(&document)?;
-    let tool_bar = tool_bar_regs(&document)?;
-    let tray_icon = tray_icon_regs(&document)?;
-    let action_handler = action_handler_reg(&document);
+    let mut action_handlers = ActionHandlerRegs::default();
+    let mut needs_menu_fallback = false;
+    let menu_bar = menu_bar_regs(&document, &mut action_handlers, &mut needs_menu_fallback)?;
+    let tool_bar = tool_bar_regs(&document, &mut action_handlers, &mut needs_menu_fallback)?;
+    let tray_icon = tray_icon_regs(&document, &mut action_handlers, &mut needs_menu_fallback)?;
+    let action_handlers = action_handlers.finish();
+    let action_handler = if needs_menu_fallback {
+        quote!(.on_menu_action(Self::handle_menu_action))
+    } else {
+        quote!()
+    };
     let mpscs = mpsc_regs(&document)?;
 
     let mut repeat_sources = BTreeSet::new();
@@ -121,6 +128,7 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
                 #menu_bar
                 #tool_bar
                 #tray_icon
+                #action_handlers
                 #action_handler
                 #(#mpscs)*
             }
@@ -465,9 +473,14 @@ fn attr_string(attr: &Attribute, wanted: &str) -> Result<Option<String>, String>
 
 /// Turn `<MenuBar>` into the builder calls that install a native bar. The menu
 /// entries are read at expansion time because they configure the backend, not a
-/// widget node. `handle_menu_action` is the controller method that receives the
-/// triggered action name.
-fn menu_bar_regs(document: &xml::Element) -> Result<proc_macro2::TokenStream, String> {
+/// widget node. A leaf with `action="#method"` registers a direct handler;
+/// everything else falls back to the controller's `handle_menu_action` when one
+/// is needed.
+fn menu_bar_regs(
+    document: &xml::Element,
+    handlers: &mut ActionHandlerRegs,
+    needs_fallback: &mut bool,
+) -> Result<proc_macro2::TokenStream, String> {
     let Some(bar) = document
         .children
         .iter()
@@ -483,7 +496,7 @@ fn menu_bar_regs(document: &xml::Element) -> Result<proc_macro2::TokenStream, St
             .or_else(|| menu.attr("title"))
             .ok_or_else(|| "<Menu> inside <MenuBar> needs a label".to_string())?;
         let label = LitStr::new(label, Span::call_site());
-        let items = menu_items_regs(&menu.children)?;
+        let items = menu_items_regs(&menu.children, handlers, needs_fallback)?;
         menus.push(quote!(
             rsfusion::menu::MenuBarEntry::new(#label, vec![#(#items),*])
         ));
@@ -494,23 +507,43 @@ fn menu_bar_regs(document: &xml::Element) -> Result<proc_macro2::TokenStream, St
     })
 }
 
-/// Any structural chrome that can trigger `Event::MenuAction` needs the
-/// controller's `handle_menu_action` installed. That is true for a menu bar, a
-/// toolbar or a tray icon, even when no menu bar is present.
-fn action_handler_reg(document: &xml::Element) -> proc_macro2::TokenStream {
-    let has_actions = document
-        .children
-        .iter()
-        .any(|element| matches!(element.name.as_str(), "MenuBar" | "ToolBar" | "TrayIcon"));
-    if has_actions {
-        quote!(.on_menu_action(Self::handle_menu_action))
-    } else {
-        quote!()
+/// The `.on_action(action, method)` calls collected from every `<MenuItem>`.
+/// Two entries may share an action only when they name the same handler.
+#[derive(Default)]
+struct ActionHandlerRegs {
+    regs: Vec<proc_macro2::TokenStream>,
+    seen: BTreeMap<String, String>,
+}
+
+impl ActionHandlerRegs {
+    fn add(&mut self, action: &str, method: &Ident) -> Result<(), String> {
+        let method_name = method.to_string();
+        if let Some(existing) = self.seen.get(action) {
+            if existing != &method_name {
+                return Err(format!(
+                    "menu action `{action}` is wired to both `#{existing}` and `#{method_name}`"
+                ));
+            }
+            return Ok(());
+        }
+        self.seen.insert(action.to_string(), method_name);
+        let action = LitStr::new(action, Span::call_site());
+        self.regs.push(quote!(.on_action(#action, Self::#method)));
+        Ok(())
+    }
+
+    fn finish(self) -> proc_macro2::TokenStream {
+        let regs = self.regs;
+        quote!(#(#regs)*)
     }
 }
 
 /// One menu level: `<MenuItem>`, `<Separator>`, or a nested `<Menu>`.
-fn menu_items_regs(children: &[xml::Element]) -> Result<Vec<proc_macro2::TokenStream>, String> {
+fn menu_items_regs(
+    children: &[xml::Element],
+    handlers: &mut ActionHandlerRegs,
+    needs_fallback: &mut bool,
+) -> Result<Vec<proc_macro2::TokenStream>, String> {
     let mut items = Vec::new();
     for item in children {
         match item.name.as_str() {
@@ -520,8 +553,23 @@ fn menu_items_regs(children: &[xml::Element]) -> Result<Vec<proc_macro2::TokenSt
                     .attr("label")
                     .ok_or_else(|| "<MenuItem> needs a label".to_string())?;
                 let text = LitStr::new(text, Span::call_site());
+                // `action="#method"` mirrors `<Shortcut action="#method"/>`:
+                // the `#` marks a controller method and the method name becomes
+                // the native action key. A plain string is a fallback action.
                 let action = item.attr("action").unwrap_or("");
-                let action = LitStr::new(action, Span::call_site());
+                let (action, method) = match action.strip_prefix('#') {
+                    Some(_) => {
+                        let method = method_ident(action)?;
+                        (method.to_string(), Some(method))
+                    }
+                    None => (action.to_string(), None),
+                };
+                if let Some(method) = &method {
+                    handlers.add(&action, method)?;
+                } else if !action.is_empty() {
+                    *needs_fallback = true;
+                }
+                let action = LitStr::new(&action, Span::call_site());
                 let mut expr = quote!(rsfusion::menu::MenuItem::new(#text, #action));
                 if let Some(icon) = item.attr("icon") {
                     let icon = LitStr::new(icon, Span::call_site());
@@ -547,7 +595,7 @@ fn menu_items_regs(children: &[xml::Element]) -> Result<Vec<proc_macro2::TokenSt
                     .or_else(|| item.attr("title"))
                     .ok_or_else(|| "<Menu> needs a label".to_string())?;
                 let text = LitStr::new(text, Span::call_site());
-                let nested = menu_items_regs(&item.children)?;
+                let nested = menu_items_regs(&item.children, handlers, needs_fallback)?;
                 let mut expr = quote!(
                     rsfusion::menu::MenuItem::submenu(#text, vec![#(#nested),*])
                 );
@@ -577,7 +625,11 @@ fn menu_items_regs(children: &[xml::Element]) -> Result<Vec<proc_macro2::TokenSt
 
 /// `<ToolBar label="…"><MenuItem …/></ToolBar>` at the root of a view. Like the
 /// menu bar, it configures the backend rather than creating a node.
-fn tool_bar_regs(document: &xml::Element) -> Result<proc_macro2::TokenStream, String> {
+fn tool_bar_regs(
+    document: &xml::Element,
+    handlers: &mut ActionHandlerRegs,
+    needs_fallback: &mut bool,
+) -> Result<proc_macro2::TokenStream, String> {
     let Some(bar) = document
         .children
         .iter()
@@ -591,7 +643,7 @@ fn tool_bar_regs(document: &xml::Element) -> Result<proc_macro2::TokenStream, St
         .or_else(|| bar.attr("title"))
         .unwrap_or("Toolbar");
     let label = LitStr::new(label, Span::call_site());
-    let items = menu_items_regs(&bar.children)?;
+    let items = menu_items_regs(&bar.children, handlers, needs_fallback)?;
 
     let mut config = quote!(rsfusion::toolbar::ToolBarConfig::new(#label, vec![#(#items),*]));
     if let Some(icon) = bar.attr("icon") {
@@ -609,7 +661,11 @@ fn tool_bar_regs(document: &xml::Element) -> Result<proc_macro2::TokenStream, St
 }
 
 /// `<TrayIcon icon="…" tooltip="…"><MenuItem …/></TrayIcon>` at the root.
-fn tray_icon_regs(document: &xml::Element) -> Result<proc_macro2::TokenStream, String> {
+fn tray_icon_regs(
+    document: &xml::Element,
+    handlers: &mut ActionHandlerRegs,
+    needs_fallback: &mut bool,
+) -> Result<proc_macro2::TokenStream, String> {
     let Some(tray) = document
         .children
         .iter()
@@ -622,7 +678,7 @@ fn tray_icon_regs(document: &xml::Element) -> Result<proc_macro2::TokenStream, S
     let tooltip = tray.attr("tooltip").unwrap_or("");
     let icon = LitStr::new(icon, Span::call_site());
     let tooltip = LitStr::new(tooltip, Span::call_site());
-    let items = menu_items_regs(&tray.children)?;
+    let items = menu_items_regs(&tray.children, handlers, needs_fallback)?;
     let mut config = quote!(
         rsfusion::tray::TrayIconConfig::new(#icon, #tooltip, vec![#(#items),*])
     );

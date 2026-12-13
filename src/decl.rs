@@ -405,8 +405,12 @@ pub struct Declarative<S: 'static> {
     menu_bar: Vec<MenuBarEntry>,
     tool_bar: Option<ToolBarConfig>,
     tray_icon: Option<TrayIconConfig>,
-    /// Dispatches a native menu action by name. The derive macro wires this to
-    /// the controller's own `handle_menu_action` when a `<MenuBar>` is present.
+    /// Handlers for individual native menu actions, keyed by their action name.
+    /// The derive macro fills this from `<MenuItem action="#method">`.
+    action_handlers: Vec<(String, Box<dyn Fn(&mut S)>)>,
+    /// Dispatches an unclaimed native menu action by name. The derive macro wires
+    /// this to the controller's own `handle_menu_action` only when an item has
+    /// a plain `action="name"`.
     menu_action: Option<Box<dyn Fn(&mut S, &str)>>,
     pub(crate) externals: ExternalFields,
     pub(crate) config: Option<WindowConfig>,
@@ -429,6 +433,7 @@ impl<S: 'static> Declarative<S> {
             menu_bar: Vec::new(),
             tool_bar: None,
             tray_icon: None,
+            action_handlers: Vec::new(),
             menu_action: None,
             externals: ExternalFields::default(),
             config: None,
@@ -518,7 +523,22 @@ impl<S: 'static> Declarative<S> {
         self
     }
 
-    /// Route `Event::MenuAction` to a controller method.
+    /// Route one native menu action to a controller method.
+    ///
+    /// This is what `<MenuItem action="#method">` lowers to, matching
+    /// `<Shortcut action="#method">`. The method name becomes the action key. A
+    /// handler registered here takes precedence over `on_menu_action`.
+    pub fn on_action(
+        mut self,
+        action: impl Into<String>,
+        handler: impl Fn(&mut S) + 'static,
+    ) -> Self {
+        self.action_handlers.push((action.into(), Box::new(handler)));
+        self
+    }
+
+    /// Route every native menu action not claimed by `on_action` to one
+    /// controller method. The method receives the plain `action="name"` value.
     pub fn on_menu_action(mut self, handler: fn(&mut S, &str)) -> Self {
         self.menu_action = Some(Box::new(handler));
         self
@@ -610,6 +630,7 @@ impl<S: 'static> Declarative<S> {
             menu_bar,
             tool_bar,
             tray_icon,
+            action_handlers,
             menu_action,
             externals,
             config,
@@ -627,6 +648,7 @@ impl<S: 'static> Declarative<S> {
         drop(menu_bar);
         drop(tool_bar);
         drop(tray_icon);
+        drop(action_handlers);
         drop(menu_action);
         drop(externals);
         drop(config);
@@ -789,6 +811,14 @@ impl<S: 'static> View for Declarative<S> {
     }
 
     fn handle_menu_action(&mut self, action: &str) {
+        if let Some((_, handler)) = self
+            .action_handlers
+            .iter()
+            .find(|(name, _)| name == action)
+        {
+            handler(&mut self.state.borrow_mut());
+            return;
+        }
         if let Some(handler) = &self.menu_action {
             handler(&mut self.state.borrow_mut(), action);
         }

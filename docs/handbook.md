@@ -106,6 +106,41 @@ For collections, the things are also pretty straightforward:
 </MainWindow>
 ```
 
+## Threads & ASync
+
+**RSFusion** follows the message-passing concurrency model that may be familiar to you if you have any experience in developing Google Chrome or XUL apps. For passing messages from an external thread or asynchronous runtime to rsfusion UI thread, first of all define a message handler:
+```xml
+<MainWindow>
+    <mpsc name="messenger" onmessage="#onmessage"/>
+</MainWindow>
+```
+In controller, create ``rsfusion::mpsc::channel`` and put the receiver part into model:
+
+```rust,ignore
+struct MyApp {
+    messenger: Receiver<MyMessageType>,
+}
+
+impl MyApp {
+    fn onmessage(&mut self, msg: MyMessageType) {
+        // ... any updates you need ...
+    }
+}
+
+fn main() {
+    let (tx, rx) = rsfusion::mpsc::channel::<MyMessageType>();
+    let app = MyApp { messenger: rx };
+    std::thread::spawn(move || {
+        // ... call tx.send(message) when you need ...
+    });
+    rsfusion::runner::run(app);
+}
+```
+As soon as the messages arrive, ``onmessage`` will be called and any requested UI propagations will be handled afterwards.
+
+* Although **RSFusion** is synchronous by design, don't worry about calling tx.send() from asynchronous runtimes like [tokio](https://crates.io/crates/tokio) as it shouldn't be IO-bound in any way
+* For sending messages from UI thread (the opposite operation), use any channel flavor which is convenient for you. It can be std::sync::mpsc, tokio::sync::mpsc, or whatever else.
+
 ---
 
 ## Dynamic UI

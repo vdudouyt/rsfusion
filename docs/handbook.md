@@ -790,10 +790,13 @@ A child with no `row` is auto-placed. Window `margin` (on
 
 This is the exhaustive lookup for the XML vocabulary: each tag, its
 attributes, and the native widget the Qt5, Win32 and AppKit ports create.
-The tutorial sections above explain the reactive model; this part is for
-finding the exact spelling.
+Visual tags open with their native counterpart on Windows, macOS and
+Linux/Qt5. The tutorial sections above explain the reactive model; this part
+is for finding the exact spelling.
 
 ## Button
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> BUTTON | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSButton | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QPushButton
 
 A push button; the body is its label.
 
@@ -812,10 +815,9 @@ A push button; the body is its label.
 <Button onclick="#cancel">Cancel</Button>
 ```
 
-Native widgets: Qt5 `QPushButton`; Win32 `BUTTON` with `BS_PUSHBUTTON`
-(`BS_FLAT`, `BS_ICON`, `BS_DEFPUSHBUTTON` as needed); AppKit `NSButton`.
-
 ## CheckBox
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> BUTTON | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSButton | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QCheckBox
 
 An independent on/off box; the body is its label.
 
@@ -828,10 +830,9 @@ An independent on/off box; the body is its label.
 <CheckBox model="verbose">Verbose output</CheckBox>
 ```
 
-Native widgets: Qt5 `QCheckBox`; Win32 `BUTTON` with `BS_AUTOCHECKBOX`; AppKit
-`NSButton` with the switch button type.
-
 ## ComboBox
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> COMBOBOX | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSComboBox | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QComboBox
 
 A drop-down; the body of each `<Option>` child is one choice.
 
@@ -848,18 +849,16 @@ A drop-down; the body of each `<Option>` child is one choice.
 </ComboBox>
 ```
 
-Native widgets: Qt5 `QComboBox`; Win32 `COMBOBOX` with `CBS_DROPDOWNLIST`;
-AppKit `NSComboBox`.
-
 **Option**
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> COMBOBOX item | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSComboBox item | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QComboBox item
 
 One choice inside a `<ComboBox>`. It has no attributes; its text is the label
 and may be interpolated. It is not a standalone widget.
 
-Native representation: a `QComboBox` item, a `COMBOBOX` `CB_ADDSTRING` entry, or
-an `NSComboBox` item.
-
 ## DatePicker
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> SysDateTimePick32 | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSDatePicker | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QDateEdit
 
 A date field. The model is an ISO `yyyy-mm-dd` string.
 
@@ -868,11 +867,9 @@ A date field. The model is an ISO `yyyy-mm-dd` string.
 | `model` | `field` (`Scalar<String>`) | The date, two-way. |
 | `fgcolor`, `bgcolor` | `color` | Colour overrides. |
 
-Native widgets: Qt5 `QDateEdit` with a calendar popup; Win32
-`SysDateTimePick32` (`DATETIMEPICK_CLASSW`) with a `yyyy-MM-dd` format; AppKit
-`NSDatePicker` with year/month/day elements.
-
 ## Dialog
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom modal window | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSWindow | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QDialog
 
 A modal dialog root. It is a view exactly like `<MainWindow>`, but it is opened
 from Rust with [`run_dialog`](crate::run_dialog) (or the lower-level
@@ -888,16 +885,14 @@ file.
 | `margin` | `int` | Content inset. Default is 10. |
 | `icon` | embedded path | Accepted; `run_dialog` does not currently apply it. |
 
-Native widgets: Qt5 `QDialog`; Win32 a custom modal top-level window
-(`WS_EX_DLGMODALFRAME`) with its own nested message loop; AppKit an `NSWindow`
-run with `runModalForWindow:`.
-
 `<Dialog>` does **not** run an `oninit` hook in the current implementation:
 [`run_dialog`](crate::run_dialog) calls `prepare` and builds/sizes the dialog
 directly. Put dialog setup in its constructor or in the `prepare` method named
 by `#[view(path = "…", prepare = "#prepare")]`.
 
 ## DoubleSpinBox
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> EDIT + msctls_updown32 | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTextField + NSStepper | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QDoubleSpinBox
 
 A floating-point spin box.
 
@@ -909,11 +904,9 @@ A floating-point spin box.
 | `decimals` | `int` | Digits after the decimal point. Binding is allowed. |
 | `fgcolor`, `bgcolor` | `color` | Colour overrides. |
 
-Native widgets: Qt5 `QDoubleSpinBox`; Win32 the same composite as `<SpinBox>`,
-formatted with fractional digits; AppKit an `NSTextField` plus `NSStepper` in an
-`NSView`.
-
 ## GroupBox
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> BUTTON | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSBox | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QGroupBox
 
 A titled frame whose children are laid out vertically.
 
@@ -925,18 +918,15 @@ A titled frame whose children are laid out vertically.
 Both spellings are accepted; use whichever reads better. `spacing` is also
 accepted for the vertical gap.
 
-Native widgets: Qt5 `QGroupBox`; Win32 `BUTTON` with `BS_GROUPBOX`; AppKit
-`NSBox` in its primary framed style.
-
 ## HLine, VLine
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> STATIC | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSBox / NSView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QFrame
 
 Static horizontal and vertical dividers. They have no own attributes.
 
-Native widgets: Qt5 `QFrame` with the `HLine`/`VLine` shape; Win32 `STATIC`
-with `SS_ETCHEDHORZ`/`SS_ETCHEDVERT`; AppKit `NSBox` separator for `<HLine>` and
-a small custom `NSView` that paints the separator for `<VLine>`.
-
 ## Hyperlink
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> STATIC | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTextField | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QLabel
 
 A clickable link. The body is the visible text and may be interpolated.
 
@@ -947,11 +937,6 @@ A clickable link. The body is the visible text and may be interpolated.
 ```xml
 <Hyperlink href="https://example.com/docs">Documentation</Hyperlink>
 ```
-
-Native widgets: Qt5 `QLabel` in rich-text mode with external links enabled;
-Win32 `STATIC` with `SS_NOTIFY` and link colour, opening the URL with
-`ShellExecuteW`; AppKit `NSTextField` with an attributed link, opening it through
-`NSWorkspace`.
 
 ## Icons
 
@@ -968,6 +953,8 @@ One embedded image path, inside `<Icons>`.
 | `path` | path (literal) | The file to embed, relative to the crate root. |
 
 ## Image
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom-painted window | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSImageView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QLabel
 
 Shows an embedded image or icon by path.
 
@@ -994,10 +981,9 @@ compile time. To show a path selected at runtime, declare it in the root-level
 self.picture.set("icons/dot.png".into());
 ```
 
-Native widgets: Qt5 `QLabel` with a pixmap; Win32 a custom-painted child window
-that draws the decoded PNG; AppKit `NSImageView`.
-
 ## ListBox
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> LISTBOX | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTableView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QListWidget
 
 A list of selectable rows.
 
@@ -1007,10 +993,9 @@ A list of selectable rows.
 | `selection` | `field` (`Scalar<Vec<usize>>`) | Selected row indexes, two-way. |
 | `fgcolor`, `bgcolor` | `color` | Colour overrides. |
 
-Native widgets: Qt5 `QListWidget`; Win32 `LISTBOX` with `LBS_NOTIFY`; AppKit an
-`NSTableView` inside an `NSScrollView`.
-
 ## MainWindow
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom top-level window | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSWindow | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QMainWindow
 
 The root of an ordinary application window. A template has exactly one root
 window and exactly one visual child (plus any root-level non-visual
@@ -1038,10 +1023,6 @@ declarations).
 | `icon` | embedded path | Window and taskbar icon. |
 | `oninit` | `#method` | Runs once, after the window is on screen and before the event loop starts. |
 
-Native widgets: Qt5 `QMainWindow` (with its central widget); Win32 a custom
-top-level window class (`WS_OVERLAPPEDWINDOW`, `WS_EX_COMPOSITED`) with a content
-host; AppKit `NSWindow`.
-
 > **Sizing note.** The framework deliberately does not require a declared
 > `width`/`height`; natural and minimum sizes are propagated automatically. The
 > `resizable` attribute is parsed into the window configuration but no port
@@ -1049,6 +1030,8 @@ host; AppKit `NSWindow`.
 > resizability.
 
 ## Menu
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> HMENU popup | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSMenu | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QMenu
 
 One menu or submenu.
 
@@ -1062,9 +1045,9 @@ One menu or submenu.
 
 Children are `<MenuItem>`, `<Separator>`, or a nested `<Menu>` for a submenu.
 
-Native widgets: Qt5 `QMenu`; Win32 an `HMENU` popup; AppKit `NSMenu`.
-
 ## MenuBar
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> HMENU | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSMenu | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QMenuBar
 
 `<MenuBar>`, `<ToolBar>` and `<TrayIcon>` are root-level, non-visual
 declarations. Any view using them must implement:
@@ -1094,11 +1077,9 @@ A native menu bar. It has no attributes; its children are `<Menu>` entries.
 </MenuBar>
 ```
 
-Native widgets: Qt5 `QMenuBar` installed on the `QMainWindow`; Win32 an `HMENU`
-installed with `SetMenu`; AppKit `NSApp.mainMenu` (`NSMenu`), with a synthetic
-application menu containing Quit ahead of the declared menus.
-
 ## MenuItem
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> MENUITEM / toolbar BUTTON | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSMenuItem / NSToolbarItem | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QAction
 
 One leaf action in a menu, toolbar or tray menu.
 
@@ -1111,10 +1092,9 @@ One leaf action in a menu, toolbar or tray menu.
 | `shortcut` | `string` | Display/activation shortcut text, for example `Ctrl+O`. |
 | `checked` | `bool` | Make the entry checkable with this initial state. |
 
-Native widgets: Qt5 `QAction`; Win32 a menu item (`AppendMenuW`/`MENUITEMINFO`)
-or a toolbar `BUTTON`; AppKit `NSMenuItem` or an `NSToolbarItem`/`NSButton`.
-
 ## ProgressBar
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom-painted window | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSProgressIndicator | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QProgressBar
 
 A progress indicator over a fixed 0–100 range. It is one-way: use
 `progress="{{ field }}"`, not `model=`.
@@ -1128,10 +1108,9 @@ A progress indicator over a fixed 0–100 range. It is one-way: use
 <ProgressBar progress="{{ loaded }}"/>
 ```
 
-Native widgets: Qt5 `QProgressBar`; Win32 a custom-painted child window (so the
-percentage text is available); AppKit `NSProgressIndicator` in bar style.
-
 ## RadioButton
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> BUTTON | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSButton | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QRadioButton
 
 One member of a radio group. All radios sharing a `model=` belong to the same
 group; each must have a distinct `value=`.
@@ -1150,12 +1129,9 @@ The group is the model field, not a native parent widget. Clicking a radio
 writes its `value` into the shared field and the update pass checks or unchecks
 every radio that shares it.
 
-Native widgets: Qt5 `QRadioButton` with native auto-exclusivity disabled;
-Win32 `BUTTON` with `BS_RADIOBUTTON` (manual grouping); AppKit `NSButton` with
-the radio button type and a generated per-button action selector, so AppKit's
-native radio grouping does not fight the model-driven group.
-
 ## RichTextArea / Editor
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> RICHEDIT50W / EDIT | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTextView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QTextEdit
 
 A rich-text editor. Its model contains HTML rather than plain text.
 
@@ -1168,13 +1144,9 @@ A rich-text editor. Its model contains HTML rather than plain text.
 
 `<Editor>` is an alias for `<RichTextArea>`.
 
-Native widgets: Qt5 `QTextEdit`; Win32 `RICHEDIT50W` when the RichEdit library is
-available, otherwise a plain `EDIT` control. The Win32 adapter strips HTML to
-its text content and reports plain text back as paragraphs; full HTML formatting
-is preserved by Qt5 and AppKit. AppKit uses an `NSTextView` inside an
-`NSScrollView` and imports/exports HTML.
-
 ## ScrollBar
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> SCROLLBAR | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSScroller | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QScrollBar
 
 A standalone scroll bar.
 
@@ -1188,25 +1160,18 @@ A standalone scroll bar.
 | `horizontal` | `bool` | `true` for a horizontal bar; default vertical. |
 | `fgcolor`, `bgcolor` | `color` | Colour overrides. |
 
-Native widgets: Qt5 `QScrollBar`; Win32 the `SCROLLBAR` (`WC_SCROLLBAR`) class;
-AppKit `NSScroller`.
-
 ## Separator
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> menu separator / STATIC | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSMenuItem separator / NSToolbarSpaceItemIdentifier | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QMenu / QToolBar separator
 
 A divider between menu, toolbar or tray entries. It has no attributes.
 
-Native representation: `QMenu::addSeparator`/`QToolBar::addSeparator`; a Win32
-menu separator or etched `STATIC` in the toolbar; an `NSMenuItem` separator or
-an `NSToolbarSpaceItemIdentifier`.
-
 ## Shortcuts
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> ACCEL | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSEvent monitor | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QShortcut
 
 A root-level container for keyboard shortcuts. It has no attributes; its
 children are `<Shortcut>` entries.
-
-Native representation: Qt5 installs `QShortcut` objects on the window; Win32
-creates an `ACCEL` accelerator table; AppKit installs a local `NSEvent` key
-monitor scoped to the active window.
 
 **Shortcut**
 
@@ -1233,6 +1198,8 @@ The handler takes `&mut self` and no arguments; it is not routed through
 
 ## Slider
 
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> msctls_trackbar32 | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSSlider | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QSlider
+
 A horizontal slider.
 
 | Attribute | Type | Notes |
@@ -1241,20 +1208,18 @@ A horizontal slider.
 | `min` | `int` | Minimum value. Binding is allowed. |
 | `max` | `int` | Maximum value. Binding is allowed. |
 
-Native widgets: Qt5 `QSlider`; Win32 `msctls_trackbar32` (`TRACKBAR_CLASSW`)
-with `TBS_HORZ`; AppKit `NSSlider`.
-
 ## Spacer
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> no native window | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QWidget
 
 Empty space that absorbs layout room. It has no own attributes. Its default
 horizontal policy is expanding, so a `<Spacer/>` in an `<HStack>` pushes the
 following children to the right. Add `vstretch` when you also want it to absorb
 vertical space.
 
-Native widgets: Qt5 `QWidget`; Win32 no native window (logical only); AppKit a
-plain `NSView`.
-
 ## SpinBox
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> EDIT + msctls_updown32 | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTextField + NSStepper | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QSpinBox
 
 An integer spin box.
 
@@ -1265,11 +1230,9 @@ An integer spin box.
 | `max` | `int` | Maximum value. Binding is allowed. |
 | `fgcolor`, `bgcolor` | `color` | Colour overrides. |
 
-Native widgets: Qt5 `QSpinBox`; Win32 a custom composite window containing an
-`EDIT` control and a `msctls_updown32` (`UPDOWN_CLASSW`) buddy; AppKit a plain
-`NSView` containing an `NSTextField` and an `NSStepper`.
-
 ## Splitter
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom child window | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSSplitView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QSplitter
 
 Resizable panes.
 
@@ -1279,10 +1242,9 @@ Resizable panes.
 
 The direct visual children are the panes.
 
-Native widgets: Qt5 `QSplitter`; Win32 a custom child window that owns and
-positions its panes and paints the divider; AppKit `NSSplitView`.
-
 ## TabBar
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> SysTabControl32 | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSSegmentedControl | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QTabBar
 
 A bare tab strip without pages.
 
@@ -1300,10 +1262,9 @@ body or in `label=`:
 </TabBar>
 ```
 
-Native widgets: Qt5 `QTabBar`; Win32 `SysTabControl32`; AppKit
-`NSSegmentedControl`.
-
 ## TabBox
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> SysTabControl32 host | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSSegmentedControl host | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QTabBar host
 
 A tabbed page container. It is assembled from a `<TabBar>` plus one page
 container per tab; it is not a single native tab widget.
@@ -1333,12 +1294,9 @@ container per tab; it is not a single native tab widget.
 be `<Tab>` pages; each page requires `label=` and may contain ordinary visual
 children. Each page also accepts the common layout attributes.
 
-Native widgets: Qt5 a `QWidget` host containing a `QTabBar` and page
-`QWidget`s; Win32 a logical host with a `SysTabControl32` strip and pages with
-no native window of their own; AppKit an `NSView` host with an
-`NSSegmentedControl` strip and `NSView` pages.
-
 ## Table
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> owner-painted grid | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTableView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QTableWidget
 
 A multi-column, selectable table. The columns are declared in a `<Header>`;
 rows are built from `<Row>` elements, and every `<Cell>` holds either text or
@@ -1383,17 +1341,14 @@ Cells are real native widgets, not markup in a string. A text cell becomes a
 instead. The ports position those children inside their native table, so a
 progress bar, button, combo box or custom self-drawn widget behaves normally.
 
-Native widgets: Qt5 `QTableWidget` (with a native `QHeaderView`); Win32 a
-double-buffered, owner-painted grid window with native child widgets reparented
-into cells; AppKit an `NSTableView` inside an `NSScrollView`, with native cell
-views and cell widget subviews.
-
 **Header**
 
 The `<Header>` lists the columns. It is optional, but a table with no header has
 no columns for its cells to occupy.
 
 **Column**
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> grid column spec | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTableColumn | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QTableWidget / QTreeWidget column
 
 One column inside `<Table><Header>` or `<Tree>`.
 
@@ -1408,9 +1363,6 @@ Inside a `<Header>`, the column label is normally the element body:
 `<Column>Name</Column>`. The older `name="Name"` spelling is accepted too.
 `weight` and `width` are read at template expansion time, so they are literals,
 not bindings. `name` is a string rope and can contain `{{ field }}`.
-
-Native representation: a `QTableWidget`/`QTreeWidget` column; a column spec in
-the Win32 owner-painted grid; an `NSTableColumn` on AppKit.
 
 **Row**
 
@@ -1437,6 +1389,8 @@ in the layout pass.
 
 ## Text
 
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> STATIC | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTextField | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QLabel
+
 A static label; its body is the text to display and may contain interpolations.
 
 | Attribute | Type | Notes |
@@ -1449,10 +1403,9 @@ A static label; its body is the text to display and may contain interpolations.
 <Text fgcolor="#2da44e" bgcolor="{{ row.tint }}">coloured</Text>
 ```
 
-Native widgets: Qt5 `QLabel`; Win32 `STATIC` (`SS_LEFT`/`SS_CENTER`/`SS_RIGHT`);
-AppKit `NSTextField` created as a label.
-
 ## TextArea
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> EDIT | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTextView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QPlainTextEdit
 
 A multi-line plain-text editor.
 
@@ -1466,10 +1419,9 @@ A multi-line plain-text editor.
 The whole buffer is synchronised on every keystroke. Keep megabyte-scale
 documents out of a bound `TextArea`.
 
-Native widgets: Qt5 `QPlainTextEdit`; Win32 a multi-line `EDIT` control; AppKit
-an `NSTextView` inside an `NSScrollView`.
-
 ## TextField
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> EDIT | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTextField / NSSecureTextField | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QLineEdit
 
 A single-line text field.
 
@@ -1488,11 +1440,9 @@ A single-line text field.
 <TextField model="password" password/>
 ```
 
-Native widgets: Qt5 `QLineEdit` (a leading icon becomes a `QAction`); Win32 an
-`EDIT` control with a subclass that vertically centres its text; AppKit
-`NSTextField`, or `NSSecureTextField` when `password` is set.
-
 ## TimePicker
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> SysDateTimePick32 | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSDatePicker | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QTimeEdit
 
 A time field. The model is an `hh:mm:ss` string.
 
@@ -1501,11 +1451,9 @@ A time field. The model is an `hh:mm:ss` string.
 | `model` | `field` (`Scalar<String>`) | The time, two-way. |
 | `fgcolor`, `bgcolor` | `color` | Colour overrides. |
 
-Native widgets: Qt5 `QTimeEdit` with an `HH:mm:ss` display format; Win32
-`SysDateTimePick32` with `DTS_TIMEFORMAT` and `HH:mm:ss`; AppKit `NSDatePicker`
-with hour/minute/second elements.
-
 ## ToolBar
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom child window | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSToolbar | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QToolBar
 
 A native toolbar at the root of a view.
 
@@ -1520,10 +1468,9 @@ A native toolbar at the root of a view.
 Children are `<MenuItem>` and `<Separator>` entries. Actions are routed through
 `handle_menu_action`.
 
-Native widgets: Qt5 `QToolBar`; Win32 a custom child window containing stock
-`BUTTON` children; AppKit `NSToolbar`.
-
 ## TrayIcon
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> Shell_NotifyIconW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSStatusItem | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QSystemTrayIcon
 
 A system-tray/status-bar icon at the root of a view.
 
@@ -1536,10 +1483,9 @@ A system-tray/status-bar icon at the root of a view.
 Children are `<MenuItem>` and `<Separator>` entries. Actions are routed through
 `handle_menu_action`.
 
-Native widgets: Qt5 `QSystemTrayIcon`; Win32 `Shell_NotifyIconW`; AppKit
-`NSStatusBar`/`NSStatusItem`.
-
 ## Tree
+
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> owner-painted grid | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSOutlineView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QTreeWidget
 
 A hierarchical table. Each row is `[depth, cell, cell, …]`: the first string is
 the zero-based nesting level, and the remaining strings are the column cells.
@@ -1569,25 +1515,6 @@ recent row at depth `n`.
 
 The `<Column>` child is declared exactly as under `<Table>`.
 
-Native widgets: Qt5 `QTreeWidget`; Win32 a double-buffered, owner-painted grid
-with an outline column; AppKit an `NSOutlineView` inside an `NSScrollView`.
-
 > `rowmenu=` on `<Table>` and `<Tree>` names a menu by id. The menu definition
 > itself is supplied by the application; the XML frontend does not synthesize
 > context menus from it.
-
-## VStack, HStack, Grid
-
-Plain layout containers. They create no native layout manager of their own:
-rsfusion computes the child rectangles and sends low-level geometry updates.
-
-| Attribute | Type | Notes |
-|---|---|---|
-| `spacing` | `int` (literal) | Gap between children, in logical pixels. Default 0. |
-
-`<VStack>` lays children out vertically, `<HStack>` horizontally, and `<Grid>`
-on a row/column grid. A grid child places itself with `row`, `column` and
-`colspan`; a child with no `row` is auto-placed.
-
-Native widgets: Qt5 `QWidget`; Win32 no native window (logical container only);
-AppKit a plain `NSView` used as a layout rectangle.

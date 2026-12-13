@@ -58,6 +58,21 @@ pub(super) unsafe fn create(
     connect_section_clicked(header, move |col| {
         (&mut *self_ptr).fire_event(id, Event::HeaderClicked(col as usize));
     });
+    // Cell widgets are plain viewport children, so both scrollbars have to
+    // move them whenever the table scrolls. The callbacks run after Qt has
+    // updated the viewport positions.
+    let vbar = QAbstractScrollArea_verticalScrollBar(table as *const c_void);
+    if !vbar.is_null() {
+        connect_scroll_bar_value_changed(vbar, move |_| {
+            (&mut *self_ptr).layout_table_cells(id);
+        });
+    }
+    let hbar = QAbstractScrollArea_horizontalScrollBar(table as *const c_void);
+    if !hbar.is_null() {
+        connect_scroll_bar_value_changed(hbar, move |_| {
+            (&mut *self_ptr).layout_table_cells(id);
+        });
+    }
     // Watched for its own resizes: the columns are a share of the
     // viewport, and the viewport narrows on its own whenever the rows
     // grow past it and Qt puts a vertical scrollbar in.

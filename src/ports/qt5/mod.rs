@@ -318,6 +318,7 @@ impl Qt5Backend {
         }
         apply_column_widths(table, specs);
         self.table_refits.insert(id, (usable, specs.clone()));
+        self.layout_table_cells(id);
     }
 
     /// Drop every native progress bar belonging to `table`, handing the cells
@@ -358,7 +359,7 @@ impl Qt5Backend {
 
     /// Attach one native child widget to a table cell, once the table has enough
     /// rows and columns to name it.
-    fn attach_cell_widget(&mut self, table: EltId, child: EltId, row: usize, column: usize) {
+    fn attach_cell_widget(&mut self, table: EltId, child: EltId, _row: usize, _column: usize) {
         if self.kinds.get(&table) != Some(&WidgetKind::Table) {
             return;
         }
@@ -370,16 +371,70 @@ impl Qt5Backend {
         if table_widget.is_null() || child_widget.is_null() {
             return;
         }
-        let rows = unsafe { QTableWidget_rowCount(table_widget as *const QTableWidget) };
-        let columns = unsafe { QTableWidget_columnCount(table_widget as *const QTableWidget) };
-        if row < rows as usize && column < columns as usize {
+        let viewport = unsafe { QAbstractScrollArea_viewport(table_widget as *const c_void) };
+        if viewport.is_null() {
+            return;
+        }
+        // Keep cell widgets out of QAbstractItemView's index-widget machinery.
+        // That machinery keeps an editor record for each cell widget and crashes
+        // when a repeated row is destroyed and its table rebuilt on the next
+        // layout timer. The table still owns the scroll/selection/header
+        // behaviour; the cell widgets are ordinary children of its viewport,
+        // positioned from the table's own row and column geometry.
+        unsafe {
+            QWidget_setParent(child_widget as *mut QWidget, viewport as *mut QWidget);
+        }
+        self.layout_table_cells(table);
+    }
+
+    fn layout_table_cells(&mut self, table: EltId) {
+        let Some(&table_widget) = self.widgets.get(&table) else {
+            return;
+        };
+        if table_widget.is_null() {
+            return;
+        }
+        let viewport = unsafe { QAbstractScrollArea_viewport(table_widget as *const c_void) };
+        if viewport.is_null() {
+            return;
+        }
+        let table_ptr = table_widget as *const QTableWidget;
+        let rows = unsafe { QTableWidget_rowCount(table_ptr) as usize };
+        let columns = unsafe { QTableWidget_columnCount(table_ptr) as usize };
+        let cells: Vec<(EltId, usize, usize)> = self
+            .table_cells
+            .iter()
+            .filter(|(_, (owner, _, _))| *owner == table)
+            .map(|(child, (_, row, column))| (*child, *row, *column))
+            .collect();
+        for (child, row, column) in cells {
+            let Some(&child_widget) = self.widgets.get(&child) else {
+                continue;
+            };
+            if child_widget.is_null() {
+                continue;
+            }
+            if row >= rows || column >= columns {
+                unsafe { QWidget_hide(child_widget as *mut QWidget) };
+                continue;
+            }
+            let (x, y, w, h) = unsafe {
+                (
+                    QTableView_columnViewportPosition(table_ptr, column as c_int),
+                    QTableView_rowViewportPosition(table_ptr, row as c_int),
+                    QTableView_columnWidth(table_ptr, column as c_int).max(1),
+                    QTableView_rowHeight(table_ptr, row as c_int).max(1),
+                )
+            };
+            let rect = QRect {
+                x1: x,
+                y1: y,
+                x2: x + w,
+                y2: y + h,
+            };
             unsafe {
-                QTableWidget_setCellWidget(
-                    table_widget as *mut QTableWidget,
-                    row as c_int,
-                    column as c_int,
-                    child_widget as *mut QWidget,
-                );
+                QWidget_setGeometry(child_widget as *mut QWidget, &rect);
+                QWidget_show(child_widget as *mut QWidget);
             }
         }
     }
@@ -518,38 +573,21 @@ impl Qt5Backend {
     }
 
     fn reattach_cells(&mut self, table: EltId) {
-        let cells: Vec<(EltId, usize, usize)> = self
-            .table_cells
-            .iter()
-            .filter(|(_, (owner, _, _))| *owner == table)
-            .map(|(child, (_, row, column))| (*child, *row, *column))
-            .collect();
-        for (child, row, column) in cells {
-            self.attach_cell_widget(table, child, row, column);
-        }
+        self.layout_table_cells(table);
     }
 
     fn detach_cells(&mut self, table: EltId) {
-        let Some(&table_widget) = self.widgets.get(&table) else {
-            return;
-        };
-        if table_widget.is_null() {
-            return;
-        }
-        let cells: Vec<(usize, usize)> = self
+        let cells: Vec<EltId> = self
             .table_cells
             .iter()
             .filter(|(_, (owner, _, _))| *owner == table)
-            .map(|(_, (_, row, column))| (*row, *column))
+            .map(|(child, _)| *child)
             .collect();
-        for (row, column) in cells {
-            unsafe {
-                QTableWidget_setCellWidget(
-                    table_widget as *mut QTableWidget,
-                    row as c_int,
-                    column as c_int,
-                    std::ptr::null_mut(),
-                );
+        for child in cells {
+            if let Some(&child_widget) = self.widgets.get(&child) {
+                if !child_widget.is_null() {
+                    unsafe { QWidget_hide(child_widget as *mut QWidget) };
+                }
             }
         }
     }
@@ -581,6 +619,7 @@ impl Qt5Backend {
                             backend.table_viewports.iter().find(|&&(w, _)| w == watched)
                         {
                             backend.refit_columns(id);
+                            backend.layout_table_cells(id);
                             return;
                         }
                         // Report it against the window that was resized, so the
@@ -926,6 +965,7 @@ impl Qt5Backend {
                             .unwrap_or(height);
                         QTableWidget_setRowHeight(table, row, row_height);
                     }
+                    self.layout_table_cells(id);
                 }
             }
             (PropKind::NoSelection, PropValue::Bool(no_selection)) => {
@@ -1159,6 +1199,12 @@ impl Qt5Backend {
                     pair.1 = c
                 }
                 let (fg, bg) = *pair;
+                if matches!(widget_kind, WidgetKind::Text | WidgetKind::Image) {
+                    QWidget_setAutoFillBackground(
+                        widget as *mut QWidget,
+                        bg != crate::types::Color::Inherit,
+                    );
+                }
                 apply_widget_colors(widget, fg, bg);
             }
             (PropKind::Selection, PropValue::Selection(rows)) => {
@@ -1764,24 +1810,15 @@ impl Services for Qt5Backend {
                     if self.kinds.get(&id) == Some(&WidgetKind::Table) {
                         self.table_cells.retain(|_, (owner, _, _)| *owner != id);
                     }
-                    if let Some((table, row, column)) = self.table_cells.remove(&id) {
-                        if let Some(&table_widget) = self.widgets.get(&table) {
-                            if !table_widget.is_null() {
-                                unsafe {
-                                    QTableWidget_setCellWidget(
-                                        table_widget as *mut QTableWidget,
-                                        row as c_int,
-                                        column as c_int,
-                                        std::ptr::null_mut(),
-                                    );
-                                }
-                            }
-                        }
-                    }
+                    self.table_cells.remove(&id);
                     if let Some(widget) = self.widgets.remove(&id) {
                         widgets::forget_self_drawn(widget);
                         if !widget.is_null() {
                             unsafe {
+                                // deleteLater is deferred; hide now so a node that
+                                // sat in a table cell cannot paint at its old
+                                // position for another event-loop turn.
+                                QWidget_hide(widget as *mut QWidget);
                                 QObject_deleteLater(widget as *mut QWidget);
                             }
                         }

@@ -27,6 +27,11 @@ extern "C" {
     #[link_name = "_ZN7QWidget6updateEv"]
     pub fn QWidget_update(this: *mut QWidget);
 
+    // QWidget::setAutoFillBackground(bool) — a plain QLabel only paints its
+    // palette background when this is on.
+    #[link_name = "_ZN7QWidget21setAutoFillBackgroundEb"]
+    pub fn QWidget_setAutoFillBackground(this: *mut QWidget, enabled: bool);
+
     // QWidget::paintEvent(QPaintEvent*) — used as the vtable slot marker for
     // self-drawn widgets, never called directly.
     #[link_name = "_ZN7QWidget10paintEventEP11QPaintEvent"]
@@ -128,6 +133,11 @@ extern "C" {
     pub fn QWidget_heightForWidth(this: *const QWidget, w: c_int) -> c_int;
 
     // QWidget::setToolTip(const QString&)
+    // QWidget::setParent(QWidget*) — reparent without going through an item
+    // view's index-widget machinery.
+    #[link_name = "_ZN7QWidget9setParentEPS_"]
+    pub fn QWidget_setParent(this: *mut QWidget, parent: *mut QWidget);
+
     #[link_name = "_ZN7QWidget10setToolTipERK7QString"]
     pub fn QWidget_setToolTip(this: *mut QWidget, tooltip: *const QString);
 

@@ -1,5 +1,6 @@
 use super::header_view::*;
 use super::object::*;
+use super::scroll_bar::*;
 use super::slots::*;
 use super::strings::*;
 use super::types::*;
@@ -300,6 +301,32 @@ extern "C" {
     // QTableView::setColumnWidth(int column, int width)
     #[link_name = "_ZN10QTableView14setColumnWidthEii"]
     pub fn QTableView_setColumnWidth(this: *mut QTableWidget, column: c_int, width: c_int);
+
+    // QTableView::columnWidth(int) const
+    #[link_name = "_ZNK10QTableView11columnWidthEi"]
+    pub fn QTableView_columnWidth(this: *const QTableWidget, column: c_int) -> c_int;
+
+    // QTableView::rowHeight(int) const
+    #[link_name = "_ZNK10QTableView9rowHeightEi"]
+    pub fn QTableView_rowHeight(this: *const QTableWidget, row: c_int) -> c_int;
+
+    // QTableView::columnViewportPosition(int) const
+    #[link_name = "_ZNK10QTableView22columnViewportPositionEi"]
+    pub fn QTableView_columnViewportPosition(
+        this: *const QTableWidget,
+        column: c_int,
+    ) -> c_int;
+
+    // QTableView::rowViewportPosition(int) const
+    #[link_name = "_ZNK10QTableView19rowViewportPositionEi"]
+    pub fn QTableView_rowViewportPosition(this: *const QTableWidget, row: c_int) -> c_int;
+
+    // QAbstractScrollArea::verticalScrollBar() / horizontalScrollBar()
+    #[link_name = "_ZNK19QAbstractScrollArea17verticalScrollBarEv"]
+    pub fn QAbstractScrollArea_verticalScrollBar(this: *const c_void) -> *mut QScrollBar;
+
+    #[link_name = "_ZNK19QAbstractScrollArea19horizontalScrollBarEv"]
+    pub fn QAbstractScrollArea_horizontalScrollBar(this: *const c_void) -> *mut QScrollBar;
 
     // QTableView::resizeColumnToContents(int column) — size a column to its
     // widest cell/header (mirrors the original qhostman's resizeColumnsToContents).

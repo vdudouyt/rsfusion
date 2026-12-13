@@ -1175,14 +1175,7 @@ impl Win32Backend {
                 }
                 None => {
                     SetBkMode(hdc, TRANSPARENT);
-                    // A label with no background of its own should let what is
-                    // behind it show through — notably the row highlight of a
-                    // table that hosts it in a cell.
-                    if self.kinds.get(&id) == Some(&WidgetKind::Text) {
-                        GetStockObject(NULL_BRUSH)
-                    } else {
-                        HGDIOBJ(GetSysColorBrush(COLOR_WINDOW).0)
-                    }
+                    HGDIOBJ(GetSysColorBrush(COLOR_WINDOW).0)
                 }
             };
             LRESULT(brush.0 as isize)

@@ -96,7 +96,7 @@ Failure to comply with any of this rules results in a compilation error.
 
 Having that knowledge, let's now tweak our hello world app to greet exactly entered person name. First of all, add a field into ``struct HelloWorldApp`` to store typed person's name:
 
-```rust
+```rust,ignore
 #[derive(View)]
 #[view(path = "mainwindow.xml")]
 struct HelloWorldApp {
@@ -112,7 +112,7 @@ In mainwindow.xml, point RSFusion that it should establish a two-way binding bet
 
 Finally, we can extract the typed name in ``fn say_hello()`` now:
 
-```rust
+```rust,ignore
 impl HelloWorldApp {
    fn say_hello(&mut self) {
        msgbox_info!("Hello, {}!", self.person_name.get());

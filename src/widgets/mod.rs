@@ -138,6 +138,8 @@ pub struct Image {
     /// field. Inside a repeated table row this is the useful form.
     #[prop(message = Text)]
     pub src: Scalar<String>,
+    #[prop(message = BgColor)]
+    pub bgcolor: Scalar<Color>,
 }
 
 #[derive(Default, Widget)]

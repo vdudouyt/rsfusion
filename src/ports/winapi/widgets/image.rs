@@ -63,7 +63,18 @@ pub(crate) fn paint(backend: &Win32Backend, hwnd: HWND) -> windows::Win32::Found
         let (hdc, ps, mem, bmp, old) = backend.begin_paint(hwnd);
         let mut r = RECT::default();
         let _ = GetClientRect(hwnd, &mut r);
-        FillRect(mem, &r, GetSysColorBrush(COLOR_WINDOW));
+        let bg = backend
+            .colors
+            .get(&id)
+            .map(|colors| colors.1)
+            .unwrap_or(crate::types::Color::Inherit);
+        if let Some(color) = support::colorref(bg) {
+            let brush = CreateSolidBrush(color);
+            FillRect(mem, &r, brush);
+            let _ = DeleteObject(HGDIOBJ(brush.0));
+        } else {
+            FillRect(mem, &r, GetSysColorBrush(COLOR_WINDOW));
+        }
         if let Some(&dib) = backend.image_dibs.get(&id) {
             let (iw, ih) = backend
                 .image_sizes

@@ -519,20 +519,94 @@ Platform widgets: Qt5 `QProgressDialog`; Win32 a custom modeless window with a
 
 ---
 
-## Custom widgets
+## Compound widgets
 
-rsfusion has two kinds of custom widget:
+A **compound widget** has its own XML template and is assembled from ordinary
+built-in widgets. Its `#[prop]` fields are the attributes of the custom tag,
+and `#[children]` is the slot for caller-provided children.
 
-* **self-drawn** — one struct paints itself with [`Canvas`](crate::canvas::Canvas)
-  commands;
-* **compound** — one struct has its own XML template and is assembled from
-  ordinary built-in widgets.
+Like all custom widgets, compound widgets are declared with `#[derive(Widget)]`
+and mounted from XML by their qualified Rust path. The derive emits safe
+[`rsfusion::decl`](crate::decl) calls; custom widgets never need `unsafe`.
 
-Both are declared with `#[derive(Widget)]` and mounted from XML by their
-qualified Rust path. The derive emits safe [`rsfusion::decl`](crate::decl)
-calls; custom widgets never need `unsafe`.
+```rust,ignore
+use rsfusion::core::{Children, Scalar, Widget};
 
-### Self-drawn widgets
+#[derive(Default, Widget)]
+#[widget(path = "labeled.xml")]
+struct Labeled {
+    #[prop]
+    title: Scalar<String>,
+    #[children]
+    children: Children,
+}
+
+impl Labeled {
+    // Handlers in the component's own template run on the component.
+    fn bump(&mut self) {
+        let value = self.title.get().clone();
+        self.title.set(format!("{value}!"));
+    }
+}
+```
+
+`views/labeled.xml`:
+
+```xml
+<VStack spacing="4">
+    <Text>{{ title }}</Text>
+    <Button onclick="#bump">Bump</Button>
+    <Children/>
+</VStack>
+```
+
+The parent template mounts it through its qualified path and supplies children
+in the usual way:
+
+```xml
+<MainWindow title="Custom Widgets">
+    <VStack spacing="20">
+        <crate::Labeled title="First">
+            <Text>Child A</Text>
+        </crate::Labeled>
+        <crate::Labeled title="Second"/>
+    </VStack>
+</MainWindow>
+```
+
+`<Children/>` is where the caller's children are spliced. It has no attributes
+and creates no node. It is optional: a compound widget whose template has no
+`<Children/>` simply takes no children.
+A component template is content, not a window: its root is a container or leaf
+widget such as `<VStack>`, not `<MainWindow>`/`<Dialog>`.
+
+> **Current limitation.** The derive and XML frontend accept `#[children]` and
+> `<Children/>`, but the generated component build does not yet splice the
+> caller's children into the template. Until that is wired, the
+> `<Text>Child A</Text>` in the example above is not mounted. Pass child content
+> through a prop, or place it as a sibling of the component in the parent
+> template.
+
+**How props work.** `#[prop] title: Scalar<String>` is registered as a reactive
+field of the component, so the component's own `{{ title }}` binding updates
+when the component changes `title` (for example in `bump`). The attribute value
+itself is read once at mount time through `FromAttr`; custom-element attributes
+are **not** parent-state bindings in the current frontend. Use literal values
+(`title="First"`) or construct the widget in Rust when the initial value must
+come from the parent.
+
+`#[model]` fields work the same way as `#[prop]` fields for the component's own
+template: an internal widget can name the field with `model="…"`, and the
+component's template will be wired to it. The parent does not get direct access
+to that field; the component owns its state.
+
+## Self-drawn widgets
+
+A **self-drawn widget** paints itself with
+[`Canvas`](crate::canvas::Canvas) commands instead of being assembled from
+built-in widgets. It is declared with `#[derive(Widget)]` and mounted from XML
+by its qualified Rust path; the derive emits safe
+[`rsfusion::decl`](crate::decl) calls, so no `unsafe` is needed.
 
 Implement [`SelfDrawn`](crate::canvas::SelfDrawn) and mark the struct with
 `#[widget(draw)]`:
@@ -614,82 +688,6 @@ ui.self_drawn(BarWidget { color: Color::Red })
     .width(200)
     .height(30);
 ```
-
-### Compound widgets
-
-A compound widget has its own template. Its `#[prop]` fields are the attributes
-of the custom tag, and `#[children]` is the slot for caller-provided children.
-
-```rust,ignore
-use rsfusion::core::{Children, Scalar, Widget};
-
-#[derive(Default, Widget)]
-#[widget(path = "labeled.xml")]
-struct Labeled {
-    #[prop]
-    title: Scalar<String>,
-    #[children]
-    children: Children,
-}
-
-impl Labeled {
-    // Handlers in the component's own template run on the component.
-    fn bump(&mut self) {
-        let value = self.title.get().clone();
-        self.title.set(format!("{value}!"));
-    }
-}
-```
-
-`views/labeled.xml`:
-
-```xml
-<VStack spacing="4">
-    <Text>{{ title }}</Text>
-    <Button onclick="#bump">Bump</Button>
-    <Children/>
-</VStack>
-```
-
-The parent template mounts it through its qualified path and supplies children
-in the usual way:
-
-```xml
-<MainWindow title="Custom Widgets">
-    <VStack spacing="20">
-        <crate::Labeled title="First">
-            <Text>Child A</Text>
-        </crate::Labeled>
-        <crate::Labeled title="Second"/>
-    </VStack>
-</MainWindow>
-```
-
-`<Children/>` is where the caller's children are spliced. It has no attributes
-and creates no node. It is optional: a compound widget whose template has no
-`<Children/>` simply takes no children.
-A component template is content, not a window: its root is a container or leaf
-widget such as `<VStack>`, not `<MainWindow>`/`<Dialog>`.
-
-> **Current limitation.** The derive and XML frontend accept `#[children]` and
-> `<Children/>`, but the generated component build does not yet splice the
-> caller's children into the template. Until that is wired, the
-> `<Text>Child A</Text>` in the example above is not mounted. Pass child content
-> through a prop, or place it as a sibling of the component in the parent
-> template.
-
-**How props work.** `#[prop] title: Scalar<String>` is registered as a reactive
-field of the component, so the component's own `{{ title }}` binding updates
-when the component changes `title` (for example in `bump`). The attribute value
-itself is read once at mount time through `FromAttr`; custom-element attributes
-are **not** parent-state bindings in the current frontend. Use literal values
-(`title="First"`) or construct the widget in Rust when the initial value must
-come from the parent.
-
-`#[model]` fields work the same way as `#[prop]` fields for the component's own
-template: an internal widget can name the field with `model="…"`, and the
-component's template will be wired to it. The parent does not get direct access
-to that field; the component owns its state.
 
 ---
 

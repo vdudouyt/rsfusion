@@ -710,6 +710,7 @@ impl Qt5Backend {
         let handled = match widget_kind {
             WidgetKind::Splitter => widgets::splitter::apply(self, id, widget, kind, &value),
             WidgetKind::Tree => widgets::tree::apply(self, id, widget, kind, &value),
+            WidgetKind::Image => widgets::image::apply(self, id, widget, kind, &value),
             WidgetKind::RichTextArea => {
                 widgets::rich_text_area::apply(self, id, widget, kind, &value)
             }

@@ -1,14 +1,31 @@
 //! Small conversions shared by the AppKit backend and its widget modules.
 
 use crate::tree::WidgetKind;
-use crate::types::{QueryKind, Rect};
+use crate::types::{Color, QueryKind, Rect};
 use objc2::rc::Retained;
-use objc2_app_kit::NSView;
+use objc2_app_kit::{NSColor, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 /// An autoreleased `NSString` for a Rust string.
 pub(super) fn ns_string(text: &str) -> Retained<NSString> {
     NSString::from_str(text)
+}
+
+/// A portable colour as an AppKit colour.
+pub(super) fn ns_color(color: Color) -> Retained<NSColor> {
+    match color {
+        Color::Custom(red, green, blue) => NSColor::colorWithCalibratedRed_green_blue_alpha(
+            red as f64 / 255.0,
+            green as f64 / 255.0,
+            blue as f64 / 255.0,
+            1.0,
+        ),
+        Color::White => NSColor::whiteColor(),
+        Color::Red => NSColor::redColor(),
+        Color::Green => NSColor::greenColor(),
+        Color::Blue => NSColor::blueColor(),
+        Color::Inherit | Color::Black => NSColor::blackColor(),
+    }
 }
 
 /// Convert a layout rectangle (top-left origin, points) into AppKit's

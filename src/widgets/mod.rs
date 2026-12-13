@@ -112,6 +112,10 @@ pub struct Text {
     /// `left`, `right` or `center`.
     #[prop(message = Align)]
     pub align: Scalar<String>,
+    #[prop(message = FgColor)]
+    pub fgcolor: Scalar<Color>,
+    #[prop(message = BgColor)]
+    pub bgcolor: Scalar<Color>,
 }
 
 #[derive(Default, Widget)]
@@ -130,6 +134,10 @@ pub struct Hyperlink {
 pub struct Image {
     #[model(message = Text)]
     pub source: Scalar<String>,
+    /// The one-way spelling: `src="…"` shows an icon without claiming a model
+    /// field. Inside a repeated table row this is the useful form.
+    #[prop(message = Text)]
+    pub src: Scalar<String>,
 }
 
 #[derive(Default, Widget)]

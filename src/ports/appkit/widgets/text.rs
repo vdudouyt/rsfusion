@@ -28,5 +28,27 @@ pub(super) fn apply(
         ));
         return true;
     }
-    false
+    let Some(label) = view.downcast_ref::<NSTextField>() else {
+        return false;
+    };
+    match (prop, value) {
+        (PropKind::FgColor, PropValue::Color(color)) => {
+            if *color == crate::types::Color::Inherit {
+                label.setTextColor(None);
+            } else {
+                label.setTextColor(Some(&support::ns_color(*color)));
+            }
+            true
+        }
+        (PropKind::BgColor, PropValue::Color(color)) => {
+            if *color == crate::types::Color::Inherit {
+                label.setDrawsBackground(false);
+            } else {
+                label.setDrawsBackground(true);
+                label.setBackgroundColor(Some(&support::ns_color(*color)));
+            }
+            true
+        }
+        _ => false,
+    }
 }

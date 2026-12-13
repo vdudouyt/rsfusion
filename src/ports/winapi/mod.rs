@@ -1171,11 +1171,18 @@ impl Win32Backend {
             let brush = match support::colorref(bg) {
                 Some(c) => {
                     SetBkColor(hdc, c);
-                    self.brush_for(bg)
+                    HGDIOBJ(self.brush_for(bg).0)
                 }
                 None => {
                     SetBkMode(hdc, TRANSPARENT);
-                    GetSysColorBrush(COLOR_WINDOW)
+                    // A label with no background of its own should let what is
+                    // behind it show through — notably the row highlight of a
+                    // table that hosts it in a cell.
+                    if self.kinds.get(&id) == Some(&WidgetKind::Text) {
+                        GetStockObject(NULL_BRUSH)
+                    } else {
+                        HGDIOBJ(GetSysColorBrush(COLOR_WINDOW).0)
+                    }
                 }
             };
             LRESULT(brush.0 as isize)

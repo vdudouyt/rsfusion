@@ -13,7 +13,7 @@ pub(super) mod double_spin_box;
 mod group_box;
 mod h_line;
 mod hyperlink;
-mod image;
+pub(super) mod image;
 mod list_box;
 mod progress_bar;
 mod radio_button;

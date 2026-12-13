@@ -661,6 +661,10 @@ impl Services for AppKitBackend {
         dialogs::set_clipboard_text(text);
     }
 
+    fn get_clipboard_text(&mut self) -> Option<String> {
+        dialogs::get_clipboard_text()
+    }
+
     fn show_context_menu(&mut self, items: &[MenuItem]) -> Option<usize> {
         dialogs::show_context_menu(self, items)
     }

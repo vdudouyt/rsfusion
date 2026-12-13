@@ -52,6 +52,10 @@ pub(super) fn set_clipboard_text(text: &str) {
     file::set_clipboard_text(text);
 }
 
+pub(super) fn get_clipboard_text() -> Option<String> {
+    file::get_clipboard_text()
+}
+
 pub(super) fn show_context_menu(backend: &AppKitBackend, items: &[MenuItem]) -> Option<usize> {
     if in_snapshot_mode() {
         eprintln!("rsfusion: snapshot: context menu skipped");

@@ -57,6 +57,13 @@ fn dummy_backend_msgbox() {
 }
 
 #[test]
+fn dummy_backend_clipboard_roundtrip() {
+    let mut backend = DummyBackend::new();
+    backend.set_clipboard_text("hello");
+    assert_eq!(backend.get_clipboard_text(), Some("hello".to_string()));
+}
+
+#[test]
 fn dummy_backend_prop_changed_roundtrip() {
     let mut backend = DummyBackend::new();
     let mut tree = WidgetTree::new();

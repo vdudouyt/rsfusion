@@ -2005,6 +2005,19 @@ impl Services for Qt5Backend {
         }
     }
 
+    fn get_clipboard_text(&mut self) -> Option<String> {
+        unsafe {
+            let clip = QGuiApplication_clipboard();
+            if clip.is_null() {
+                return None;
+            }
+            let mut ret = MaybeUninit::<QString>::uninit();
+            QClipboard_text(ret.as_mut_ptr(), clip, 0);
+            let text = ret.assume_init().to_string_lossy();
+            (!text.is_empty()).then_some(text)
+        }
+    }
+
     fn show_context_menu(&mut self, items: &[MenuItem]) -> Option<usize> {
         unsafe {
             let menu_layout = layout_for::<QMenu>();

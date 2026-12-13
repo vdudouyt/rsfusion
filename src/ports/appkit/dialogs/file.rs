@@ -75,6 +75,14 @@ pub(super) fn set_clipboard_text(text: &str) {
     pasteboard.setString_forType(&ns_string(text), data_type);
 }
 
+pub(super) fn get_clipboard_text() -> Option<String> {
+    let pasteboard = NSPasteboard::generalPasteboard();
+    // SAFETY: NSPasteboardTypeString is an AppKit-owned immutable constant.
+    let data_type = unsafe { NSPasteboardTypeString };
+    let text = pasteboard.stringForType(data_type)?.to_string();
+    (!text.is_empty()).then_some(text)
+}
+
 /// Set the panel's extension filter, if `filter` contains any `*.ext` token.
 ///
 /// Accepts the customary Qt syntax ("Images (*.png *.jpg);;Text (*.txt)") as

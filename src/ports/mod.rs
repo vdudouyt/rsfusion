@@ -36,6 +36,8 @@ pub trait Services {
     fn save_file_dialog(&mut self, title: &str, filter: &str) -> Option<PathBuf>;
     fn pick_directory_dialog(&mut self, title: &str) -> Option<PathBuf>;
     fn set_clipboard_text(&mut self, text: &str);
+    /// The clipboard's text, or `None` when it holds no text.
+    fn get_clipboard_text(&mut self) -> Option<String>;
     fn show_context_menu(&mut self, items: &[MenuItem]) -> Option<usize>;
     /// Open a native colour chooser seeded with `initial`.
     fn color_dialog(&mut self, initial: crate::types::Color) -> Option<crate::types::Color>;

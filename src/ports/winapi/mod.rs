@@ -1487,6 +1487,10 @@ impl Services for Win32Backend {
         dialogs::clipboard::set_text(text);
     }
 
+    fn get_clipboard_text(&mut self) -> Option<String> {
+        dialogs::clipboard::get_text()
+    }
+
     fn show_context_menu(&mut self, items: &[MenuItem]) -> Option<usize> {
         dialogs::context_menu::show(self, items)
     }

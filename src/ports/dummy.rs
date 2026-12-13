@@ -10,6 +10,7 @@ pub struct DummyBackend {
     event_handler: Option<Box<dyn FnMut(&mut DummyBackend, EltId, Event)>>,
     nodes: HashMap<EltId, WidgetKind>,
     prop_store: HashMap<EltId, Vec<(PropKind, PropValue)>>,
+    clipboard: Option<String>,
     running: bool,
 }
 
@@ -20,6 +21,7 @@ impl DummyBackend {
             event_handler: None,
             nodes: HashMap::new(),
             prop_store: HashMap::new(),
+            clipboard: None,
             running: false,
         }
     }
@@ -175,6 +177,11 @@ impl Services for DummyBackend {
 
     fn set_clipboard_text(&mut self, text: &str) {
         println!("[clipboard] {}", text);
+        self.clipboard = Some(text.to_string());
+    }
+
+    fn get_clipboard_text(&mut self) -> Option<String> {
+        self.clipboard.clone()
     }
 
     fn show_context_menu(&mut self, items: &[MenuItem]) -> Option<usize> {

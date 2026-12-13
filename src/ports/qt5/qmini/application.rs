@@ -116,6 +116,11 @@ extern "C" {
     #[link_name = "_ZN10QClipboard7setTextERK7QStringNS_4ModeE"]
     pub fn QClipboard_setText(this: *mut c_void, text: *const QString, mode: c_int);
 
+    // QString QClipboard::text(QClipboard::Mode) const — returns QString by
+    // value (sret), with mode 0 = Clipboard.
+    #[link_name = "_ZNK10QClipboard4textENS_4ModeE"]
+    pub fn QClipboard_text(ret: *mut QString, this: *const c_void, mode: c_int);
+
     /// QCursor::pos() -> QPoint (8-byte trivial, returned in rax)
     #[link_name = "_ZN7QCursor3posEv"]
     pub fn QCursor_pos() -> QPoint;

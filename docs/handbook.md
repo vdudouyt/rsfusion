@@ -721,7 +721,13 @@ File and message dialogs are covered under [Dialogs](#dialogs).
 
 ```rust,ignore
 rsfusion::clipboard::set_text("copied!");
+
+if let Some(text) = rsfusion::clipboard::get_text() {
+    println!("clipboard: {text}");
+}
 ```
+
+`get_text()` returns `None` when the clipboard is unavailable or contains no text.
 
 ### Icons and images
 

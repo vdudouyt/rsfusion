@@ -131,4 +131,7 @@ extern "C" {
     /// Creates and returns a new QMenu owned by the menu bar.
     #[link_name = "_ZN8QMenuBar7addMenuERK7QString"]
     pub fn QMenuBar_addMenu(this: *mut QMenuBar, title: *const QString) -> *mut QMenu;
+
+    #[link_name = "_ZNK8QMenuBar8sizeHintEv"]
+    pub fn QMenuBar_sizeHint(this: *const QMenuBar) -> QSize;
 }

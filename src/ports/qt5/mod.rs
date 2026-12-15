@@ -1266,6 +1266,66 @@ impl Qt5Backend {
     }
 }
 
+/// Build a QFont from the canvas font description. The caller owns the value
+/// and must destroy it with `QFont_destroy`.
+unsafe fn canvas_qfont(font: &crate::canvas::FontSpec) -> QFont {
+    let mut qfont = MaybeUninit::<QFont>::uninit();
+    QFont_init(qfont.as_mut_ptr());
+    let mut qfont = qfont.assume_init();
+    if !font.family.is_empty() {
+        let family = QString::from_str(&font.family);
+        QFont_setFamily(&mut qfont, &family);
+    }
+    if font.size > 0 {
+        QFont_setPixelSize(&mut qfont, font.size);
+    }
+    if font.bold {
+        QFont_setWeight(&mut qfont, QFONT_WEIGHT_BOLD);
+    }
+    if font.italic {
+        QFont_setStyle(&mut qfont, 1);
+    }
+    if font.underline {
+        QFont_setUnderline(&mut qfont, true);
+    }
+    qfont
+}
+
+/// Query real Qt metrics for a canvas font.
+unsafe fn canvas_font_metrics(font: &crate::canvas::FontSpec) -> crate::canvas::FontMetrics {
+    let qfont = canvas_qfont(font);
+    let fm_layout = layout_for::<QFontMetrics>();
+    let fm = std::alloc::alloc_zeroed(fm_layout) as *mut QFontMetrics;
+    QFontMetrics_init(fm, &qfont);
+    let height = QFontMetrics_height(fm);
+    let ascent = QFontMetrics_ascent(fm);
+    let descent = QFontMetrics_descent(fm);
+    QFontMetrics_destroy(fm);
+    std::alloc::dealloc(fm as *mut u8, fm_layout);
+    let mut qfont = qfont;
+    QFont_destroy(&mut qfont);
+    crate::canvas::FontMetrics {
+        height: height.max(ascent + descent),
+        ascent,
+        descent,
+    }
+}
+
+unsafe fn canvas_measure_text(font: &crate::canvas::FontSpec, text: &str) -> (i32, i32) {
+    let qfont = canvas_qfont(font);
+    let fm_layout = layout_for::<QFontMetrics>();
+    let fm = std::alloc::alloc_zeroed(fm_layout) as *mut QFontMetrics;
+    QFontMetrics_init(fm, &qfont);
+    let qs = QString::from_str(text);
+    let width = QFontMetrics_horizontalAdvance(fm, &qs, -1);
+    let height = QFontMetrics_height(fm);
+    QFontMetrics_destroy(fm);
+    std::alloc::dealloc(fm as *mut u8, fm_layout);
+    let mut qfont = qfont;
+    QFont_destroy(&mut qfont);
+    (width, height)
+}
+
 unsafe fn draw_canvas(
     painter: *mut QPainter,
     w: i32,
@@ -1356,6 +1416,11 @@ unsafe fn draw_canvas(
                     y2: (*y + *eh - 1) as c_int,
                 };
                 QPainter_drawEllipse(painter, &r);
+            }
+            DrawCommand::SetFont(font) => {
+                let mut qfont = canvas_qfont(font);
+                QPainter_setFont(painter, &qfont);
+                QFont_destroy(&mut qfont);
             }
             DrawCommand::Text { x, y, text } => {
                 let qs = QString::from_str(text);
@@ -2216,8 +2281,26 @@ impl Services for Qt5Backend {
         }
     }
 
+    fn measure_text(&self, font: &crate::canvas::FontSpec, text: &str) -> (i32, i32) {
+        unsafe { canvas_measure_text(font, text) }
+    }
+
+    fn font_metrics(&self, font: &crate::canvas::FontSpec) -> crate::canvas::FontMetrics {
+        unsafe { canvas_font_metrics(font) }
+    }
+
     fn query(&self, id: EltId, what: crate::types::QueryKind) -> (i32, i32) {
         let kind = self.kinds.get(&id).copied();
+        // A self-drawn widget's natural size is its latest canvas, not Qt's
+        // default QWidget hint (which is invalid/empty).
+        if kind == Some(WidgetKind::SelfDrawn) {
+            if let Some((w, h, _)) = self.canvases.get(&id) {
+                return match what {
+                    crate::types::QueryKind::SizeHint => (*w, *h),
+                    crate::types::QueryKind::MinSizeHint => ((*w).min(80), (*h).min(48)),
+                };
+            }
+        }
         let text = self.get_text_for_widget(id);
 
         // Ask the widget itself first — Qt's hint accounts for the style's
@@ -2470,10 +2553,38 @@ impl Backend for Qt5Backend {
                 return;
             }
             if let Some((w, h)) = self.window_size {
-                let sz = QSize { w, h };
+                // `window_size` is the content size the layout asked for. A
+                // QMainWindow's menu bar lives above the central widget, so add
+                // its height to the top-level window's size; otherwise the
+                // bottom of the content (including a status bar drawn into a
+                // self-drawn widget) is clipped by the menu bar height.
+                let extra = {
+                    let bar = QMainWindow_menuBar(self.main_window as *const QMainWindow);
+                    if bar.is_null() {
+                        0
+                    } else {
+                        let hint = QMenuBar_sizeHint(bar);
+                        hint.h.max(0)
+                    }
+                };
+                let sz = QSize { w, h: h + extra };
                 QWidget_resize(self.main_window as *mut QWidget, &sz);
             }
             QWidget_show(self.main_window as *mut QWidget);
+            // Give a self-drawn input surface initial keyboard focus so typing
+            // works without clicking it first.
+            let first_self_drawn = self
+                .kinds
+                .iter()
+                .find(|(id, kind)| {
+                    **kind == WidgetKind::SelfDrawn && self.widgets.contains_key(id)
+                })
+                .and_then(|(id, _)| self.widgets.get(id).copied());
+            if let Some(widget) = first_self_drawn {
+                if !widget.is_null() {
+                    QWidget_setFocus(widget as *mut QWidget, QT_FOCUS_REASON_OTHER);
+                }
+            }
             // On screen now: from here the central widget's real size drives
             // the layout, and its resizes re-run it.
             if let Some(entry) = self.window_stack.first_mut() {

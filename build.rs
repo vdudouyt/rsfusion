@@ -65,7 +65,16 @@ pub const QT_EVENT_ENTER: u16 = 10;
 pub const QT_EVENT_RESIZE: u16 = 14;
 pub const QT_EVENT_PAINT: u16 = 12;
 pub const QT_EVENT_LEAVE: u16 = 11;
+pub const QT_EVENT_KEYPRESS: u16 = 6;
+pub const QT_EVENT_FOCUSIN: u16 = 8;
+pub const QT_EVENT_FOCUSOUT: u16 = 9;
+pub const QT_EVENT_WHEEL: u16 = 31;
+pub const QT_EVENT_INPUTMETHOD: u16 = 83;
 pub const QT_WA_MOUSETRACKING: i32 = 2;
+pub const QT_WA_INPUT_METHOD_ENABLED: i32 = 14;
+pub const QT_STRONG_FOCUS: i32 = 11;
+pub const QT_FOCUS_REASON_MOUSE: i32 = 0;
+pub const QT_FOCUS_REASON_OTHER: i32 = 7;
 pub const QT_SHORTCUT_CONTEXT_WINDOW: i32 = 1;
 pub const QT_IMAGE_FORMAT_RGBA8888: i32 = 17;
 pub const QT_MOUSEBUTTON_LEFT: u32 = 1;
@@ -82,6 +91,7 @@ fn main() {
     if target_os == "linux" {
         if qt5_available() {
             build_qt5_sizes();
+            build_qt_helpers();
             link_qt5();
             println!("cargo:rustc-cfg=rsfusion_qt5");
         } else {
@@ -304,6 +314,49 @@ fn link_qt5() {
     }
 }
 
+/// Compile the tiny C++ shim that exposes Qt's inline event accessors
+/// (`QKeyEvent::key()/text()`, `QInputMethodEvent::commitString()`, mouse and
+/// wheel coordinates) to Rust through a plain C ABI. The rest of the Qt port
+/// stays on hand-declared mangled symbols; only inline-only accessors live in
+/// this helper.
+fn build_qt_helpers() {
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+    let src = manifest_dir.join("src/ports/qt5/qt_helpers.cpp");
+    println!("cargo:rerun-if-changed={}", src.display());
+
+    let cflags = Command::new("pkg-config")
+        .args(["--cflags", "Qt5Core", "Qt5Gui", "Qt5Widgets"])
+        .output()
+        .expect("Failed to run pkg-config for Qt5 cflags");
+    let cflags = String::from_utf8_lossy(&cflags.stdout);
+
+    let obj = out_dir.join("rsfusion_qt_helpers.o");
+    let mut cmd = Command::new("g++");
+    cmd.args(["-std=c++11", "-fPIC", "-O2", "-c"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&obj);
+    for flag in cflags.split_whitespace() {
+        cmd.arg(flag);
+    }
+    let status = cmd.status().expect("Failed to compile Qt5 event helper");
+    assert!(status.success(), "Qt5 event helper compilation failed");
+
+    let lib = out_dir.join("librsfusion_qt5_helpers.a");
+    let _ = std::fs::remove_file(&lib);
+    let status = Command::new("ar")
+        .args(["crs"])
+        .arg(&lib)
+        .arg(&obj)
+        .status()
+        .expect("Failed to archive Qt5 event helper");
+    assert!(status.success(), "Qt5 event helper archiving failed");
+
+    println!("cargo:rustc-link-search=native={}", out_dir.display());
+    println!("cargo:rustc-link-lib=static=rsfusion_qt5_helpers");
+}
+
 fn write_dummy_qt5_sizes() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     std::fs::write(out_dir.join("qt5_sizes.rs"), DUMMY_QT5_SIZES)
@@ -466,7 +519,17 @@ int main() {
     printf("pub const QT_EVENT_RESIZE: u16 = %d;\n", (int)QEvent::Resize);
     printf("pub const QT_EVENT_PAINT: u16 = %d;\n", (int)QEvent::Paint);
     printf("pub const QT_EVENT_LEAVE: u16 = %d;\n", (int)QEvent::Leave);
+    printf("pub const QT_EVENT_KEYPRESS: u16 = %d;\n", (int)QEvent::KeyPress);
+    printf("pub const QT_EVENT_FOCUSIN: u16 = %d;\n", (int)QEvent::FocusIn);
+    printf("pub const QT_EVENT_FOCUSOUT: u16 = %d;\n", (int)QEvent::FocusOut);
+    printf("pub const QT_EVENT_WHEEL: u16 = %d;\n", (int)QEvent::Wheel);
+    printf("pub const QT_EVENT_INPUTMETHOD: u16 = %d;\n", (int)QEvent::InputMethod);
     printf("pub const QT_WA_MOUSETRACKING: i32 = %d;\n", (int)Qt::WA_MouseTracking);
+    printf("pub const QT_WA_INPUT_METHOD_ENABLED: i32 = %d;\n",
+           (int)Qt::WA_InputMethodEnabled);
+    printf("pub const QT_STRONG_FOCUS: i32 = %d;\n", (int)Qt::StrongFocus);
+    printf("pub const QT_FOCUS_REASON_MOUSE: i32 = %d;\n", (int)Qt::MouseFocusReason);
+    printf("pub const QT_FOCUS_REASON_OTHER: i32 = %d;\n", (int)Qt::OtherFocusReason);
     printf("pub const QT_SHORTCUT_CONTEXT_WINDOW: i32 = %d;\n", (int)Qt::WindowShortcut);
     printf("pub const QT_IMAGE_FORMAT_RGBA8888: i32 = %d;\n", (int)QImage::Format_RGBA8888);
     printf("pub const QT_MOUSEBUTTON_LEFT: u32 = %u;\n", (unsigned)Qt::LeftButton);

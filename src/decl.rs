@@ -728,7 +728,12 @@ impl<S: 'static> View for Declarative<S> {
     }
 
     fn dirty_fields(&self) -> Vec<usize> {
-        let state = self.state.borrow();
+        // A callback may be inside a native modal dialog while a nested event
+        // reaches the runner. There is no state to inspect while the outer
+        // callback holds it; report nothing dirty instead of panicking.
+        let Ok(state) = self.state.try_borrow() else {
+            return Vec::new();
+        };
         let mut dirty: Vec<usize> = self
             .fields
             .iter()
@@ -774,6 +779,12 @@ impl<S: 'static> View for Declarative<S> {
     }
 
     fn sync_collections(&mut self, tree: &mut WidgetTree) {
+        // A native modal dialog runs a nested event loop inside a callback that
+        // holds the controller state. Nested runner passes must not try to
+        // borrow it again; the outer callback will flush when the dialog closes.
+        if self.state.try_borrow().is_err() {
+            return;
+        }
         // Models first, then any repeat that changed, then models again for the
         // children the repeat just created. The second pass is a no-op for the
         // nodes the first one already settled.

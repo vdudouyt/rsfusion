@@ -1,32 +1,39 @@
-//! `<SelfDrawn>` — an `NSView` that paints the `Canvas` prop itself.
+//! `<SelfDrawn>` — an `NSView` that paints the `Canvas` prop and accepts
+//! native key/text/IME input through `NSTextInputClient`.
 //!
-//! The canvas commands are model data, not native state, so the latest
-//! `PropValue::Canvas` is kept in a side table keyed by `EltId`; the view only
-//! carries its element id and a `drawRect:` that replays the commands. Canvas
-//! coordinates have a top-left origin, which is what `isFlipped` asks AppKit to
-//! hand `drawRect:` as well, so no manual y-flip is needed.
+//! Canvas commands are model data, not native state, so the latest
+//! `PropValue::Canvas` is kept in a side table keyed by `EltId`. The view only
+//! carries its element id and backend pointer. Canvas coordinates have a
+//! top-left origin, which is what `isFlipped` asks AppKit to hand `drawRect:`
+//! as well.
 //!
-//! `SetColor` selects the stroke colour, `SetFill` the fill colour,
-//! `SetStrokeWidth` the pen width. Ellipses honour their `fill` flag just like
-//! rectangles. `Clear` and the implicit white background cover the whole canvas,
-//! mirroring the Qt5 painter.
+//! Keyboard input follows the same split as Scintilla: printable input goes
+//! through `interpretKeyEvents:` and the `NSTextInputClient` protocol, so the
+//! active keyboard layout, dead keys and input methods (including mark/commit
+//! composition) are handled by macOS. Command/control/function keys are
+//! mapped directly to portable key events so an editor can implement its own
+//! modal command bindings.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use super::super::AppKitBackend;
 use crate::canvas::DrawCommand;
-use crate::tree::EltId;
+use crate::input::{InputEvent, InputModifiers, KeyEvent, MouseButton};
+use crate::shortcut::Key;
+use crate::tree::{EltId, Event};
 use crate::types::{Color, PropKind, PropValue, QueryKind};
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, Sel};
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSBezierPath, NSColor, NSFont, NSFontAttributeName, NSForegroundColorAttributeName,
-    NSStringDrawing, NSView,
+    NSBezierPath, NSColor, NSFont, NSFontAttributeName, NSFontWeightBold, NSFontWeightRegular,
+    NSForegroundColorAttributeName, NSEvent, NSEventModifierFlags, NSStringDrawing,
+    NSTextInputClient, NSView,
 };
 use objc2_foundation::{
-    NSAttributedStringKey, NSDictionary, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+    NSArray, NSAttributedString, NSAttributedStringKey, NSDictionary, NSNotFound, NSPoint,
+    NSRange, NSRect, NSSize, NSString, NSObjectProtocol,
 };
 
 /// The canvas one element was last told to show.
@@ -44,11 +51,34 @@ thread_local! {
 }
 
 struct SelfDrawnIvars {
+    backend: Cell<usize>,
     id: EltId,
+    /// UTF-16 length of the current IME marked text (0 when none).
+    marked_len: Cell<usize>,
+    preedit: RefCell<String>,
+}
+
+impl SelfDrawnIvars {
+    fn new(backend: *mut AppKitBackend, id: EltId) -> Self {
+        Self {
+            backend: Cell::new(backend as usize),
+            id,
+            marked_len: Cell::new(0),
+            preedit: RefCell::new(String::new()),
+        }
+    }
+
+    fn with(&self, f: impl FnOnce(&mut AppKitBackend, EltId)) {
+        let backend = self.backend.get();
+        if backend == 0 {
+            return;
+        }
+        f(unsafe { &mut *(backend as *mut AppKitBackend) }, self.id);
+    }
 }
 
 define_class!(
-    /// The paint surface of one self-drawn element.
+    /// The paint and input surface of one self-drawn element.
     // SAFETY: `NSView` requires main-thread use, which the class declares, and
     // the class has no `Drop`; the canvas itself lives in the side table.
     #[unsafe(super(NSView))]
@@ -64,6 +94,11 @@ define_class!(
             true
         }
 
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            true
+        }
+
         #[unsafe(method(drawRect:))]
         fn draw(&self, _dirty: NSRect) {
             let id = self.ivars().id;
@@ -74,14 +109,288 @@ define_class!(
                 }
             });
         }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            if let Some(window) = self.window() {
+                let _ = window.makeFirstResponder(Some(self));
+            }
+            let point = self.convertPoint_fromView(event.locationInWindow(), None);
+            let (x, y) = (point.x.round() as i32, point.y.round() as i32);
+            self.ivars().with(|backend, id| {
+                backend.fire_event(
+                    id,
+                    Event::Input(InputEvent::MouseDown {
+                        x,
+                        y,
+                        button: MouseButton::Left,
+                    }),
+                );
+            });
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, event: &NSEvent) {
+            let point = self.convertPoint_fromView(event.locationInWindow(), None);
+            let (x, y) = (point.x.round() as i32, point.y.round() as i32);
+            self.ivars().with(|backend, id| {
+                backend.fire_event(id, Event::Input(InputEvent::MouseMove { x, y }));
+            });
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, event: &NSEvent) {
+            let point = self.convertPoint_fromView(event.locationInWindow(), None);
+            let (x, y) = (point.x.round() as i32, point.y.round() as i32);
+            self.ivars().with(|backend, id| {
+                backend.fire_event(
+                    id,
+                    Event::Input(InputEvent::MouseUp {
+                        x,
+                        y,
+                        button: MouseButton::Left,
+                    }),
+                );
+            });
+        }
+
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, event: &NSEvent) {
+            let point = self.convertPoint_fromView(event.locationInWindow(), None);
+            let mut dy = event.scrollingDeltaY();
+            if event.hasPreciseScrollingDeltas() {
+                dy /= 10.0;
+            }
+            let steps = dy.round() as i32;
+            if steps == 0 {
+                return;
+            }
+            self.ivars().with(|backend, id| {
+                backend.fire_event(
+                    id,
+                    Event::Input(InputEvent::Wheel {
+                        x: point.x.round() as i32,
+                        y: point.y.round() as i32,
+                        delta_x: 0,
+                        delta_y: steps,
+                    }),
+                );
+            });
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            let modifiers = modifiers_of(event);
+            let key_code = event.keyCode();
+            if let Some(key) = named_key(key_code) {
+                let repeat = event.isARepeat();
+                self.ivars().with(|backend, id| {
+                    backend.fire_event(
+                        id,
+                        Event::Input(InputEvent::Key(KeyEvent {
+                            key,
+                            modifiers,
+                            text: String::new(),
+                            repeat,
+                        })),
+                    );
+                });
+                return;
+            }
+
+            // Control/Command chords are commands. Option is deliberately left
+            // to `interpretKeyEvents:` so macOS handles dead keys and Option-
+            // composed characters through the text input system.
+            if modifiers.ctrl || modifiers.meta {
+                let chars = event.charactersIgnoringModifiers();
+                if let Some(ch) = chars.and_then(|s| s.to_string().chars().next()) {
+                    let ch = if modifiers.ctrl && ch.is_ascii_uppercase() {
+                        ch.to_ascii_lowercase()
+                    } else {
+                        ch
+                    };
+                    let repeat = event.isARepeat();
+                    self.ivars().with(|backend, id| {
+                        backend.fire_event(
+                            id,
+                            Event::Input(InputEvent::Key(KeyEvent {
+                                key: Key::Char(ch),
+                                modifiers,
+                                text: String::new(),
+                                repeat,
+                            })),
+                        );
+                    });
+                }
+                return;
+            }
+
+            // Let AppKit's text input system handle the layout, dead keys and
+            // IME composition. It calls insertText:/setMarkedText: back below.
+            let events = NSArray::from_slice(&[event]);
+            self.interpretKeyEvents(&events);
+        }
     }
 
     unsafe impl NSObjectProtocol for SelfDrawnView {}
+
+    unsafe impl NSTextInputClient for SelfDrawnView {
+        #[unsafe(method(insertText:replacementRange:))]
+        fn insert_text(&self, string: &AnyObject, _replacement_range: NSRange) {
+            let text = extract_string(string);
+            let had_marked = self.ivars().marked_len.get() > 0;
+            self.ivars().marked_len.set(0);
+            self.ivars().preedit.borrow_mut().clear();
+            self.ivars().with(|backend, id| {
+                if had_marked || text.chars().count() > 1 {
+                    backend.fire_event(id, Event::Input(InputEvent::Text(text.clone())));
+                    backend.fire_event(
+                        id,
+                        Event::Input(InputEvent::Preedit {
+                            text: String::new(),
+                            cursor: None,
+                        }),
+                    );
+                } else if let Some(ch) = text.chars().next() {
+                    backend.fire_event(
+                        id,
+                        Event::Input(InputEvent::Key(KeyEvent {
+                            key: Key::Char(ch),
+                            modifiers: InputModifiers::default(),
+                            text,
+                            repeat: false,
+                        })),
+                    );
+                }
+            });
+        }
+
+        #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
+        fn set_marked_text(
+            &self,
+            string: &AnyObject,
+            selected_range: NSRange,
+            _replacement_range: NSRange,
+        ) {
+            let text = extract_string(string);
+            let len = text.encode_utf16().count();
+            self.ivars().marked_len.set(len);
+            *self.ivars().preedit.borrow_mut() = text.clone();
+            let cursor = Some(selected_range.location);
+            self.ivars().with(|backend, id| {
+                backend.fire_event(
+                    id,
+                    Event::Input(InputEvent::Preedit { text, cursor }),
+                );
+            });
+        }
+
+        #[unsafe(method(unmarkText))]
+        fn unmark_text(&self) {
+            self.ivars().marked_len.set(0);
+            self.ivars().preedit.borrow_mut().clear();
+            self.ivars().with(|backend, id| {
+                backend.fire_event(
+                    id,
+                    Event::Input(InputEvent::Preedit {
+                        text: String::new(),
+                        cursor: None,
+                    }),
+                );
+            });
+        }
+
+        #[unsafe(method(selectedRange))]
+        fn selected_range(&self) -> NSRange {
+            NSRange::new(0, 0)
+        }
+
+        #[unsafe(method(markedRange))]
+        fn marked_range(&self) -> NSRange {
+            let len = self.ivars().marked_len.get();
+            if len > 0 {
+                NSRange::new(0, len)
+            } else {
+                NSRange::new(NSNotFound as usize, 0)
+            }
+        }
+
+        #[unsafe(method(hasMarkedText))]
+        fn has_marked_text(&self) -> bool {
+            self.ivars().marked_len.get() > 0
+        }
+
+        #[unsafe(method_id(attributedSubstringForProposedRange:actualRange:))]
+        fn attributed_substring(
+            &self,
+            _range: NSRange,
+            _actual_range: *mut NSRange,
+        ) -> Option<Retained<NSAttributedString>> {
+            None
+        }
+
+        #[unsafe(method_id(validAttributesForMarkedText))]
+        fn valid_attributes(&self) -> Retained<NSArray<NSAttributedStringKey>> {
+            NSArray::from_slice(&[])
+        }
+
+        #[unsafe(method(firstRectForCharacterRange:actualRange:))]
+        fn first_rect(&self, _range: NSRange, _actual_range: *mut NSRange) -> NSRect {
+            let local = NSRect::new(NSPoint::new(8.0, 8.0), NSSize::new(1.0, 18.0));
+            let in_window = self.convertRect_toView(local, None);
+            match self.window() {
+                Some(window) => window.convertRectToScreen(in_window),
+                None => in_window,
+            }
+        }
+
+        #[unsafe(method(characterIndexForPoint:))]
+        fn character_index(&self, _point: NSPoint) -> usize {
+            0
+        }
+
+        #[unsafe(method(doCommandBySelector:))]
+        fn do_command(&self, selector: Sel) {
+            let name = selector.name().to_string_lossy();
+            let (key, shift) = match name.as_ref() {
+                "deleteBackward:" => (Key::Backspace, false),
+                "deleteForward:" => (Key::Delete, false),
+                "insertNewline:" => (Key::Enter, false),
+                "insertTab:" => (Key::Tab, false),
+                "insertBacktab:" => (Key::Tab, true),
+                "cancelOperation:" => (Key::Escape, false),
+                "moveLeft:" | "moveLeftAndModifySelection:" => (Key::Left, false),
+                "moveRight:" | "moveRightAndModifySelection:" => (Key::Right, false),
+                "moveUp:" | "moveUpAndModifySelection:" => (Key::Up, false),
+                "moveDown:" | "moveDownAndModifySelection:" => (Key::Down, false),
+                "moveToBeginningOfLine:" | "moveToLeftEndOfLine:" => (Key::Home, false),
+                "moveToEndOfLine:" | "moveToRightEndOfLine:" => (Key::End, false),
+                "scrollPageUp:" | "pageUp:" => (Key::PageUp, false),
+                "scrollPageDown:" | "pageDown:" => (Key::PageDown, false),
+                _ => return,
+            };
+            let mut modifiers = InputModifiers::default();
+            modifiers.shift = shift;
+            self.ivars().with(|backend, id| {
+                backend.fire_event(
+                    id,
+                    Event::Input(InputEvent::Key(KeyEvent {
+                        key,
+                        modifiers,
+                        text: String::new(),
+                        repeat: false,
+                    })),
+                );
+            });
+        }
+    }
 );
 
 impl SelfDrawnView {
-    fn new(mtm: MainThreadMarker, id: EltId) -> Retained<Self> {
-        let this = mtm.alloc::<Self>().set_ivars(SelfDrawnIvars { id });
+    fn new(mtm: MainThreadMarker, backend: *mut AppKitBackend, id: EltId) -> Retained<Self> {
+        let this = mtm
+            .alloc::<Self>()
+            .set_ivars(SelfDrawnIvars::new(backend, id));
         unsafe {
             msg_send![
                 super(this),
@@ -91,6 +400,57 @@ impl SelfDrawnView {
     }
 }
 
+fn extract_string(object: &AnyObject) -> String {
+    if let Some(attr) = object.downcast_ref::<NSAttributedString>() {
+        attr.string().to_string()
+    } else if let Some(string) = object.downcast_ref::<NSString>() {
+        string.to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn modifiers_of(event: &NSEvent) -> InputModifiers {
+    let flags = event.modifierFlags();
+    InputModifiers {
+        ctrl: flags.contains(NSEventModifierFlags::Control),
+        shift: flags.contains(NSEventModifierFlags::Shift),
+        alt: flags.contains(NSEventModifierFlags::Option),
+        meta: flags.contains(NSEventModifierFlags::Command),
+    }
+}
+
+fn named_key(code: u16) -> Option<Key> {
+    Some(match code {
+        36 | 76 => Key::Enter,
+        48 => Key::Tab,
+        51 => Key::Backspace,
+        117 => Key::Delete,
+        53 => Key::Escape,
+        123 => Key::Left,
+        124 => Key::Right,
+        125 => Key::Down,
+        126 => Key::Up,
+        115 => Key::Home,
+        119 => Key::End,
+        116 => Key::PageUp,
+        121 => Key::PageDown,
+        122 => Key::F1,
+        120 => Key::F2,
+        99 => Key::F3,
+        118 => Key::F4,
+        96 => Key::F5,
+        97 => Key::F6,
+        98 => Key::F7,
+        100 => Key::F8,
+        101 => Key::F9,
+        109 => Key::F10,
+        103 => Key::F11,
+        111 => Key::F12,
+        _ => return None,
+    })
+}
+
 /// The canvas is a fixed picture, so both hints are its declared size. Before
 /// the first `Canvas` arrives there is nothing to measure and the backend's
 /// fallback applies.
@@ -98,13 +458,19 @@ pub(super) fn query(
     _backend: &AppKitBackend,
     id: EltId,
     _view: &NSView,
-    _what: QueryKind,
+    what: QueryKind,
 ) -> Option<(i32, i32)> {
     CANVASES.with(|canvases| {
         canvases
             .borrow()
             .get(&id)
-            .map(|canvas| (canvas.width, canvas.height))
+            .map(|canvas| {
+                if what == QueryKind::MinSizeHint {
+                    (canvas.width.min(80), canvas.height.min(48))
+                } else {
+                    (canvas.width, canvas.height)
+                }
+            })
             .filter(|(width, height)| *width > 0 || *height > 0)
     })
 }
@@ -114,8 +480,11 @@ pub(super) fn create(backend: &mut AppKitBackend, id: EltId, parent: &NSView) ->
         canvases.borrow_mut().remove(&id);
     });
 
-    let view = SelfDrawnView::new(backend.mtm(), id);
+    let view = SelfDrawnView::new(backend.mtm(), backend as *mut AppKitBackend, id);
     parent.addSubview(&view);
+    if let Some(window) = parent.window() {
+        let _ = window.makeFirstResponder(Some(&view));
+    }
     Retained::into_super(view)
 }
 
@@ -160,6 +529,8 @@ fn draw_canvas(canvas: &CanvasState) {
     let mut stroke = NSColor::blackColor();
     let mut fill = NSColor::whiteColor();
     let mut stroke_width = 1.0f64;
+    let mut current_font = NSFont::systemFontOfSize(12.0);
+    let mut current_underline = false;
 
     for command in &canvas.commands {
         match command {
@@ -213,8 +584,12 @@ fn draw_canvas(canvas: &CanvasState) {
                     path.stroke();
                 }
             }
+            DrawCommand::SetFont(font) => {
+                current_underline = font.underline;
+                current_font = canvas_font(font);
+            }
             DrawCommand::Text { x, y, text } => {
-                let font = NSFont::systemFontOfSize(12.0);
+                let font = current_font.clone();
                 let attributes: Retained<NSDictionary<NSAttributedStringKey, AnyObject>> = unsafe {
                     NSDictionary::from_slices(
                         &[NSFontAttributeName, NSForegroundColorAttributeName],
@@ -230,10 +605,87 @@ fn draw_canvas(canvas: &CanvasState) {
                         NSPoint::new(*x as f64, *y as f64 - font.ascender()),
                         Some(&attributes),
                     );
+                    if current_underline {
+                        let size = string.sizeWithAttributes(Some(&attributes));
+                        let path = NSBezierPath::bezierPath();
+                        path.setLineWidth(1.0);
+                        let uy = *y as f64 + 2.0;
+                        path.moveToPoint(NSPoint::new(*x as f64, uy));
+                        path.lineToPoint(NSPoint::new(*x as f64 + size.width, uy));
+                        stroke.setStroke();
+                        path.stroke();
+                    }
                 }
             }
         }
     }
+}
+
+/// Build an AppKit font from a canvas font description.
+pub(super) fn canvas_font(font: &crate::canvas::FontSpec) -> Retained<NSFont> {
+    if font.family.is_empty() && font.size <= 0 && !font.bold && !font.italic {
+        return NSFont::systemFontOfSize(12.0);
+    }
+    let size = if font.size > 0 { font.size } else { 12 } as f64;
+    let monospace = font.family.is_empty() || font.family.eq_ignore_ascii_case("monospace");
+    if monospace {
+        if font.italic {
+            let name = if font.bold {
+                "Menlo-BoldItalic"
+            } else {
+                "Menlo-Italic"
+            };
+            if let Some(font) = NSFont::fontWithName_size(&NSString::from_str(name), size) {
+                return font;
+            }
+        }
+        return NSFont::monospacedSystemFontOfSize_weight(
+            size,
+            if font.bold {
+                unsafe { NSFontWeightBold }
+            } else {
+                unsafe { NSFontWeightRegular }
+            },
+        );
+    }
+    if let Some(font) = NSFont::fontWithName_size(&NSString::from_str(&font.family), size) {
+        return font;
+    }
+    NSFont::systemFontOfSize(size)
+}
+
+pub(super) fn font_metrics_canvas(
+    spec: &crate::canvas::FontSpec,
+) -> crate::canvas::FontMetrics {
+    let font = canvas_font(spec);
+    let ascent = font.ascender().max(0.0);
+    let descent = (-font.descender()).max(0.0);
+    let leading = font.leading().max(0.0);
+    let height = (ascent + descent + leading).ceil() as i32;
+    crate::canvas::FontMetrics {
+        height: height.max(1),
+        ascent: ascent.ceil() as i32,
+        descent: descent.ceil() as i32,
+    }
+}
+
+pub(super) fn measure_text_canvas(
+    spec: &crate::canvas::FontSpec,
+    text: &str,
+) -> (i32, i32) {
+    let font = canvas_font(spec);
+    let attributes: Retained<NSDictionary<NSAttributedStringKey, AnyObject>> = unsafe {
+        NSDictionary::from_slices(
+            &[NSFontAttributeName],
+            &[as_object(&*font)],
+        )
+    };
+    let string = NSString::from_str(text);
+    let size = unsafe { string.sizeWithAttributes(Some(&attributes)) };
+    (
+        size.width.ceil() as i32,
+        font_metrics_canvas(spec).height,
+    )
 }
 
 fn rect(x: i32, y: i32, width: i32, height: i32) -> NSRect {

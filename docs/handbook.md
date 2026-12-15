@@ -589,17 +589,48 @@ The canvas API is deliberately small and portable:
 | `draw_line(x1, y1, x2, y2)` | A line. |
 | `draw_rect(x, y, w, h)` / `fill_rect(…)` | A rectangle outline / filled rectangle. |
 | `draw_ellipse(x, y, w, h)` / `fill_ellipse(…)` | An ellipse outline / filled ellipse. |
-| `draw_text(x, y, text)` | Text at the given baseline position. |
-| `measure_text(text)` | A platform-independent size estimate. |
+| `set_font(family, size, bold, italic, underline)` | Select the font for subsequent text drawing and measurement. An empty family/zero size keeps the backend default; `"monospace"` selects the platform fixed-pitch font. |
+| `draw_text(x, y, text)` | Text at the given baseline position in the current font. |
+| `measure_text(text)` | Text width/height in the current font, measured by the active backend. |
+| `font_metrics()` | Current font `height`, `ascent` and `descent`; use `ascent` to turn a line top into the baseline for `draw_text`. |
+
+Font metrics come from the real platform font engine (Qt `QFontMetrics`, GDI
+`TEXTMETRIC`/`GetTextExtentPoint32W`, AppKit `NSFont`/`NSStringDrawing`); when
+there is no active backend (headless tests) `Canvas` falls back to deterministic
+metrics. Higher-level layout such as monospace cell grids, line numbers and
+cursor/selection rectangles belongs in the widget code, built from these
+generic primitives.
 
 `Canvas::width()` and `Canvas::height()` are the size the widget is drawn at:
-the declared `width`/`height` attributes when present, otherwise the values
-from `size()`. The widget is repainted during update passes.
+the declared `width`/`height` attributes when present, `size()` before the
+first layout, and the allocated layout rectangle afterwards. The widget is
+repainted during update passes and whenever its allocated size changes, so a
+stretched self-drawn widget grows with the window; `size()` supplies its
+natural size.
 
-The `SelfDrawn` trait also declares `on_mouse_down`, `on_mouse_up`,
-`on_mouse_move`, `on_mouse_enter` and `on_mouse_leave`. They are reserved hooks;
-the current native ports do not yet dispatch mouse events into them. Use a
-built-in button or a native widget when you need click handling today.
+Self-drawn widgets receive native input through the `SelfDrawn` hooks
+`on_key`, `on_text`, `on_preedit`, `on_focus`, `on_mouse_down`, `on_mouse_up`,
+`on_mouse_move`, `on_mouse_enter`, `on_mouse_leave` and `on_mouse_wheel`. The
+ports translate their platform events into the portable types in
+`rsfusion::input` (`KeyEvent`, `InputEvent`, `InputModifiers`, `MouseButton`)
+and deliver them as `Event::Input(…)` to the widget's node:
+
+* **Qt5** replaces the self-drawn QWidget's event-handler vtable slots so
+  `keyPressEvent`, `inputMethodEvent`, mouse/wheel and focus events reach the
+  widget; `Qt::WA_InputMethodEnabled` is set so the platform input method
+  composes text and reports preedit/commit strings.
+* **Win32** routes `WM_KEYDOWN`/`WM_CHAR`/`WM_UNICHAR` plus mouse, wheel and
+  focus messages to the self-drawn HWND; printable text comes from
+  `TranslateMessage`/`WM_CHAR`, preserving keyboard layouts, dead keys and
+  IME composition. Ctrl+Alt is left to the layout so AltGr characters work.
+* **AppKit** implements `NSTextInputClient` and forwards printable keys
+  through `interpretKeyEvents:`, so dead keys, Option-composed characters and
+  input methods (marked text plus commit) go through the native text input
+  system. Control/Command/function keys map directly to portable key events.
+
+`on_key` returns whether the key was handled; ports treat input delivered to a
+self-drawn surface as consumed by it. `on_preedit` receives in-progress IME
+composition text (an empty string clears it).
 
 The same widget can be mounted directly in relation-level code:
 

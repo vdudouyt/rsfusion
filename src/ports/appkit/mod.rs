@@ -777,6 +777,21 @@ impl Services for AppKitBackend {
         (size.width.round() as i32, size.height.round() as i32)
     }
 
+    fn measure_text(
+        &self,
+        font: &crate::canvas::FontSpec,
+        text: &str,
+    ) -> (i32, i32) {
+        widgets::measure_text_canvas(font, text)
+    }
+
+    fn font_metrics(
+        &self,
+        font: &crate::canvas::FontSpec,
+    ) -> crate::canvas::FontMetrics {
+        widgets::font_metrics_canvas(font)
+    }
+
     fn content_size(&self) -> Option<(i32, i32)> {
         let entry = self
             .window_stack

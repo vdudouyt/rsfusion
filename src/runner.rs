@@ -327,6 +327,43 @@ fn handle_event(view: &mut dyn ViewTrait, tree: &mut WidgetTree, id: EltId, even
         Event::MenuAction(action) => {
             view.handle_menu_action(&action);
         }
+        Event::Input(input) => {
+            dispatch_self_drawn_input(tree, id, input);
+        }
+    }
+}
+
+fn dispatch_self_drawn_input(
+    tree: &mut WidgetTree,
+    id: EltId,
+    input: crate::input::InputEvent,
+) {
+    use crate::input::InputEvent;
+    let Some(sd) = tree.node_mut(id).self_drawn.as_mut() else {
+        return;
+    };
+    match input {
+        InputEvent::Key(event) => {
+            sd.on_key(&event);
+        }
+        InputEvent::Text(text) => {
+            sd.on_text(&text);
+        }
+        InputEvent::Preedit { text, cursor } => {
+            sd.on_preedit(&text, cursor);
+        }
+        InputEvent::Focus(focused) => sd.on_focus(focused),
+        InputEvent::MouseDown { x, y, .. } => sd.on_mouse_down(x, y),
+        InputEvent::MouseUp { x, y, .. } => sd.on_mouse_up(x, y),
+        InputEvent::MouseMove { x, y } => sd.on_mouse_move(x, y),
+        InputEvent::MouseEnter => sd.on_mouse_enter(),
+        InputEvent::MouseLeave => sd.on_mouse_leave(),
+        InputEvent::Wheel {
+            x,
+            y,
+            delta_x,
+            delta_y,
+        } => sd.on_mouse_wheel(x, y, delta_x, delta_y),
     }
 }
 
@@ -571,6 +608,9 @@ fn compute_and_push_layout(
     for (id, rect) in rects {
         tree.set_prop(id, PropKind::Geometry, PropValue::Rect(rect));
     }
+    // Now that every element has its allocated rectangle, repaint self-drawn
+    // widgets at the size they actually occupy.
+    redraw_self_drawn(tree);
 }
 
 /// Send everything a callback changed to the backend: re-evaluate bindings,
@@ -595,24 +635,39 @@ fn compute_and_push_layout_dyn<B: Backend>(
 
 fn redraw_self_drawn(tree: &mut WidgetTree) {
     for id in tree.all_nodes() {
-        let node = tree.node_mut(id);
-        let (fixed_w, fixed_h) = (node.fixed_width, node.fixed_height);
-        if let Some(ref mut sd) = node.self_drawn {
-            // `width=`/`height=` are layout attributes, so a self-drawn widget sized
-            // from the template draws onto a canvas of that size; `size()` supplies
-            // the natural size when the template says nothing.
-            let (w, h) = sd.size();
-            let cw = fixed_w.unwrap_or(w).max(1);
-            let ch = fixed_h.unwrap_or(h).max(1);
-            let mut canvas = crate::canvas::Canvas::new(cw, ch);
-            sd.draw(&mut canvas);
-            let commands = std::mem::take(&mut canvas.commands);
-            tree.set_prop(
-                id,
-                crate::types::PropKind::Canvas,
-                crate::types::PropValue::Canvas(cw, ch, commands),
-            );
-        }
+        let (fixed_w, fixed_h, geometry) = {
+            let node = tree.node(id);
+            let geometry = match node.get_prop(crate::types::PropKind::Geometry) {
+                Some(crate::types::PropValue::Rect(rect)) if rect.width > 0 && rect.height > 0 => {
+                    Some((rect.width, rect.height))
+                }
+                _ => None,
+            };
+            (node.fixed_width, node.fixed_height, geometry)
+        };
+        let Some(sd) = tree.node_mut(id).self_drawn.as_mut() else {
+            continue;
+        };
+        // The layout pass gives every element its real rectangle. Self-drawn
+        // widgets paint at that allocated size so resizing a window resizes
+        // their canvas too; before the first layout (and in headless tests)
+        // the fixed template size or the natural `size()` is used.
+        let (w, h) = sd.size();
+        let (cw, ch) = match geometry {
+            Some((w, h)) => (w.max(1), h.max(1)),
+            None => (
+                fixed_w.unwrap_or(w).max(1),
+                fixed_h.unwrap_or(h).max(1),
+            ),
+        };
+        let mut canvas = crate::canvas::Canvas::new(cw, ch);
+        sd.draw(&mut canvas);
+        let commands = std::mem::take(&mut canvas.commands);
+        tree.set_prop(
+            id,
+            crate::types::PropKind::Canvas,
+            crate::types::PropValue::Canvas(cw, ch, commands),
+        );
     }
 }
 

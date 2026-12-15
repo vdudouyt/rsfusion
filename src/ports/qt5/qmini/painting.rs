@@ -28,6 +28,12 @@ extern "C" {
     #[link_name = "_ZNK12QFontMetrics11lineSpacingEv"]
     pub fn QFontMetrics_lineSpacing(this: *const QFontMetrics) -> c_int;
 
+    #[link_name = "_ZNK12QFontMetrics6heightEv"]
+    pub fn QFontMetrics_height(this: *const QFontMetrics) -> c_int;
+
+    #[link_name = "_ZNK12QFontMetrics7descentEv"]
+    pub fn QFontMetrics_descent(this: *const QFontMetrics) -> c_int;
+
     // --- Native text color via QPalette (no stylesheets) ---
     // QColor(QRgb) — construct from a packed 0xAARRGGBB uint.
     #[link_name = "_ZN6QColorC1Ej"]

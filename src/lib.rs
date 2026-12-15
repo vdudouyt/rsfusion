@@ -19,6 +19,7 @@ pub mod dialog;
 pub mod filedialog;
 pub mod fontdialog;
 mod icon;
+pub mod input;
 pub mod inputdialog;
 pub mod layout;
 pub mod menu;
@@ -40,6 +41,7 @@ pub mod ui;
 pub mod widgets;
 
 pub use canvas::{Canvas, SelfDrawn};
+pub use input::{InputEvent, InputModifiers, KeyEvent, MouseButton};
 pub use core::{Callback, Children, RowCallback, Scalar, Widget, WidgetInstance};
 pub use dialog::DialogOutcome;
 pub use dialog::{current_window_handle, dialog, dialog_accept, dialog_cancel, run_dialog};

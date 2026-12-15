@@ -55,6 +55,19 @@ use crate::types::{PropKind, PropValue, QueryKind, Rect};
 use objc2::rc::Retained;
 use objc2_app_kit::NSView;
 
+pub(super) fn measure_text_canvas(
+    font: &crate::canvas::FontSpec,
+    text: &str,
+) -> (i32, i32) {
+    self_drawn::measure_text_canvas(font, text)
+}
+
+pub(super) fn font_metrics_canvas(
+    font: &crate::canvas::FontSpec,
+) -> crate::canvas::FontMetrics {
+    self_drawn::font_metrics_canvas(font)
+}
+
 pub(super) fn create_window(backend: &mut AppKitBackend, id: EltId) {
     window::create(backend, id);
 }

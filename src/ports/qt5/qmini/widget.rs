@@ -32,10 +32,34 @@ extern "C" {
     #[link_name = "_ZN7QWidget21setAutoFillBackgroundEb"]
     pub fn QWidget_setAutoFillBackground(this: *mut QWidget, enabled: bool);
 
-    // QWidget::paintEvent(QPaintEvent*) — used as the vtable slot marker for
-    // self-drawn widgets, never called directly.
+    // QWidget virtual event handlers — imported so the self-drawn widget
+    // vtable installer can locate their slots by value and replace them with
+    // one Rust trampoline.
     #[link_name = "_ZN7QWidget10paintEventEP11QPaintEvent"]
     pub fn QWidget_paintEvent(this: *mut QWidget, event: *mut c_void);
+    #[link_name = "_ZN7QWidget13keyPressEventEP9QKeyEvent"]
+    pub fn QWidget_keyPressEvent(this: *mut QWidget, event: *mut c_void);
+    #[link_name = "_ZN7QWidget15mousePressEventEP11QMouseEvent"]
+    pub fn QWidget_mousePressEvent(this: *mut QWidget, event: *mut c_void);
+    #[link_name = "_ZN7QWidget17mouseReleaseEventEP11QMouseEvent"]
+    pub fn QWidget_mouseReleaseEvent(this: *mut QWidget, event: *mut c_void);
+    #[link_name = "_ZN7QWidget14mouseMoveEventEP11QMouseEvent"]
+    pub fn QWidget_mouseMoveEvent(this: *mut QWidget, event: *mut c_void);
+    #[link_name = "_ZN7QWidget16inputMethodEventEP17QInputMethodEvent"]
+    pub fn QWidget_inputMethodEvent(this: *mut QWidget, event: *mut c_void);
+    #[link_name = "_ZN7QWidget10wheelEventEP11QWheelEvent"]
+    pub fn QWidget_wheelEvent(this: *mut QWidget, event: *mut c_void);
+    #[link_name = "_ZN7QWidget12focusInEventEP11QFocusEvent"]
+    pub fn QWidget_focusInEvent(this: *mut QWidget, event: *mut c_void);
+    #[link_name = "_ZN7QWidget13focusOutEventEP11QFocusEvent"]
+    pub fn QWidget_focusOutEvent(this: *mut QWidget, event: *mut c_void);
+
+    #[link_name = "_ZN7QWidget14setFocusPolicyEN2Qt11FocusPolicyE"]
+    pub fn QWidget_setFocusPolicy(this: *mut QWidget, policy: c_int);
+    #[link_name = "_ZN7QWidget8setFocusEN2Qt11FocusReasonE"]
+    pub fn QWidget_setFocus(this: *mut QWidget, reason: c_int);
+    #[link_name = "_ZNK7QWidget8hasFocusEv"]
+    pub fn QWidget_hasFocus(this: *const QWidget) -> bool;
 
     #[link_name = "_ZN7QWidget6resizeERK5QSize"]
     pub fn QWidget_resize(this: *mut QWidget, size: *const QSize);

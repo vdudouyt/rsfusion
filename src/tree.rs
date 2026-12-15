@@ -286,6 +286,9 @@ pub enum Event {
     MenuAction(String),
     /// The window's client area changed size; the layout has to be redone.
     Resized,
+    /// Keyboard, text-input or pointer input aimed at a focused self-drawn
+    /// widget.
+    Input(crate::input::InputEvent),
 }
 
 pub struct WidgetTree {

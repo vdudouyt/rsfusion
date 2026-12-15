@@ -29,6 +29,9 @@ extern "C" {
     #[link_name = "_ZN11QMainWindow10setMenuBarEP8QMenuBar"]
     pub fn QMainWindow_setMenuBar(this: *mut QMainWindow, bar: *mut QMenuBar);
 
+    #[link_name = "_ZNK11QMainWindow7menuBarEv"]
+    pub fn QMainWindow_menuBar(this: *const QMainWindow) -> *mut QMenuBar;
+
     /// QMainWindow::setCentralWidget(QWidget*) — installs the content widget.
     #[link_name = "_ZN11QMainWindow16setCentralWidgetEP7QWidget"]
     pub fn QMainWindow_setCentralWidget(this: *mut QMainWindow, widget: *mut QWidget);

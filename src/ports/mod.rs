@@ -110,6 +110,28 @@ pub trait Services {
     ) -> (i32, i32) {
         (100, 24)
     }
+
+    /// Measure text in `font` for self-drawn canvas drawing. Backends implement
+    /// this with their real font engine; the default keeps headless backends
+    /// working with deterministic metrics.
+    fn measure_text(
+        &self,
+        font: &crate::canvas::FontSpec,
+        text: &str,
+    ) -> (i32, i32) {
+        let metrics = crate::canvas::FontMetrics::fallback(font);
+        let char_w = if font.family.eq_ignore_ascii_case("monospace") {
+            (font.size.max(12) * 8 / 14).max(1)
+        } else {
+            (font.size.max(12) * 7 / 12).max(1)
+        };
+        (text.chars().count() as i32 * char_w, metrics.height)
+    }
+
+    /// Vertical metrics for a font selected on a canvas.
+    fn font_metrics(&self, font: &crate::canvas::FontSpec) -> crate::canvas::FontMetrics {
+        crate::canvas::FontMetrics::fallback(font)
+    }
     /// The client area of the window currently being laid out — the innermost
     /// one, so a modal dialog reports its own. `None` until the window is on
     /// screen and has a real size, in which case the declared size is used.
@@ -165,9 +187,15 @@ pub fn set_active_services(s: Option<*mut dyn Services>) {
 }
 
 pub fn with_services<R>(f: impl FnOnce(&mut dyn Services) -> R) -> R {
-    let ptr = ACTIVE_SERVICES.with(|c| c.get());
-    let ptr = ptr.expect("no active backend");
-    f(unsafe { &mut *ptr })
+    try_with_services(f).expect("no active backend")
+}
+
+/// Run `f` against the active backend if one is installed. Used by canvas
+/// measurement so self-drawn widgets can query real metrics during `draw` and
+/// still work in headless tests without a backend.
+pub fn try_with_services<R>(f: impl FnOnce(&mut dyn Services) -> R) -> Option<R> {
+    let ptr = ACTIVE_SERVICES.with(|c| c.get())?;
+    Some(f(unsafe { &mut *ptr }))
 }
 
 pub fn set_active_window(h: WindowHandle) {

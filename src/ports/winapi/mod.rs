@@ -933,10 +933,10 @@ impl Win32Backend {
                     }
                     LRESULT(0)
                 }
-                WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE | WM_MOUSELEAVE | WM_MOUSEWHEEL
-                | WM_SETCURSOR | WM_KEYDOWN | WM_CHAR | WM_GETDLGCODE => {
-                    self.on_custom_message(hwnd, msg, wparam, lparam)
-                }
+                WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_MOUSEMOVE
+                | WM_MOUSELEAVE | WM_MOUSEWHEEL | WM_SETCURSOR | WM_KEYDOWN
+                | WM_SYSKEYDOWN | WM_CHAR | WM_UNICHAR | WM_GETDLGCODE | WM_SETFOCUS
+                | WM_KILLFOCUS => self.on_custom_message(hwnd, msg, wparam, lparam),
                 _ => DefWindowProcW(hwnd, msg, wparam, lparam),
             }
         }
@@ -1611,6 +1611,61 @@ impl Services for Win32Backend {
             support::physical_to_logical(w, scale),
             support::physical_to_logical(h, scale),
         )
+    }
+
+    fn measure_text(
+        &self,
+        font: &crate::canvas::FontSpec,
+        text: &str,
+    ) -> (i32, i32) {
+        let scale = support::scale_of(self.current_top());
+        let dc = support::screen_dc();
+        let hfont = widgets::self_drawn::canvas_font(font, scale);
+        let mut size = SIZE::default();
+        let mut tm = TEXTMETRICW::default();
+        let wide = support::wide(text);
+        unsafe {
+            let old = SelectObject(dc, HGDIOBJ(hfont.0));
+            let _ = GetTextMetricsW(dc, &mut tm);
+            let _ = GetTextExtentPoint32W(dc, &wide[..wide.len() - 1], &mut size);
+            SelectObject(dc, old);
+            let _ = DeleteObject(HGDIOBJ(hfont.0));
+        }
+        support::release_screen_dc(dc);
+        (
+            support::physical_to_logical(size.cx, scale),
+            support::physical_to_logical(tm.tmHeight, scale),
+        )
+    }
+
+    fn font_metrics(
+        &self,
+        font: &crate::canvas::FontSpec,
+    ) -> crate::canvas::FontMetrics {
+        let scale = support::scale_of(self.current_top());
+        let dc = support::screen_dc();
+        let hfont = widgets::self_drawn::canvas_font(font, scale);
+        let mut tm = TEXTMETRICW::default();
+        unsafe {
+            let old = SelectObject(dc, HGDIOBJ(hfont.0));
+            if GetTextMetricsW(dc, &mut tm).as_bool() {
+                SelectObject(dc, old);
+                let _ = DeleteObject(HGDIOBJ(hfont.0));
+                support::release_screen_dc(dc);
+                let ascent = support::physical_to_logical(tm.tmAscent, scale);
+                let descent = support::physical_to_logical(tm.tmDescent, scale);
+                let height = support::physical_to_logical(tm.tmHeight, scale);
+                return crate::canvas::FontMetrics {
+                    height: height.max(ascent + descent),
+                    ascent,
+                    descent,
+                };
+            }
+            SelectObject(dc, old);
+            let _ = DeleteObject(HGDIOBJ(hfont.0));
+        }
+        support::release_screen_dc(dc);
+        crate::canvas::FontMetrics::fallback(font)
     }
 
     fn content_size(&self) -> Option<(i32, i32)> {

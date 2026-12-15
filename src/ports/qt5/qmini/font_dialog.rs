@@ -25,6 +25,9 @@ extern "C" {
     #[link_name = "_ZN5QFont12setPointSizeEi"]
     pub fn QFont_setPointSize(this: *mut QFont, point_size: c_int);
 
+    #[link_name = "_ZN5QFont12setPixelSizeEi"]
+    pub fn QFont_setPixelSize(this: *mut QFont, pixel_size: c_int);
+
     // QFont::setStyle(QFont::Style) — StyleNormal = 0, StyleItalic = 1.
     // Qt's header-inline setItalic() forwards here.
     #[link_name = "_ZN5QFont8setStyleENS_5StyleE"]

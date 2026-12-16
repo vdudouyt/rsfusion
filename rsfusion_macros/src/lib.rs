@@ -789,31 +789,25 @@ fn bool_from_xml(value: &str) -> bool {
 
 fn shortcut_regs(document: &xml::Element) -> Result<Vec<proc_macro2::TokenStream>, String> {
     let mut regs = Vec::new();
-    for group in document
+    for shortcut in document
         .children
         .iter()
-        .filter(|element| element.name == "Shortcuts")
+        .filter(|element| element.name == "Shortcut")
     {
-        for shortcut in group
-            .children
-            .iter()
-            .filter(|element| element.name == "Shortcut")
-        {
-            let key = shortcut
-                .attr("key")
-                .ok_or_else(|| "<Shortcut> needs a key".to_string())?;
-            let mods = shortcut.attr("mods").unwrap_or("");
-            let action = shortcut
-                .attr("action")
-                .ok_or_else(|| "<Shortcut> needs an action".to_string())?;
-            let method = method_ident(action)?;
-            let key = LitStr::new(key, Span::call_site());
-            let mods = LitStr::new(mods, Span::call_site());
-            let action = LitStr::new(action, Span::call_site());
-            regs.push(quote!(
-                .shortcut(#key, #mods, #action, Self::#method)
-            ));
-        }
+        let key = shortcut
+            .attr("key")
+            .ok_or_else(|| "<Shortcut> needs a key".to_string())?;
+        let mods = shortcut.attr("mods").unwrap_or("");
+        let action = shortcut
+            .attr("action")
+            .ok_or_else(|| "<Shortcut> needs an action".to_string())?;
+        let method = method_ident(action)?;
+        let key = LitStr::new(key, Span::call_site());
+        let mods = LitStr::new(mods, Span::call_site());
+        let action = LitStr::new(action, Span::call_site());
+        regs.push(quote!(
+            .shortcut(#key, #mods, #action, Self::#method)
+        ));
     }
     Ok(regs)
 }
@@ -923,7 +917,6 @@ fn icon_table_reg(
 fn validate_structural_attrs(element: &xml::Element) -> Result<(), String> {
     let allowed: Option<&[&str]> = match element.name.as_str() {
         "mpsc" => Some(&["name", "onmessage"]),
-        "Shortcuts" => Some(&[]),
         "Shortcut" => Some(&["key", "mods", "action"]),
         "MenuBar" => Some(&[]),
         "Menu" => Some(&["label", "title", "icon", "tooltip", "shortcut"]),
@@ -990,10 +983,6 @@ mod tests {
                 "unsupported attribute `focus` on <mpsc>",
             ),
             (
-                r##"<Shortcuts focus/>"##,
-                "unsupported attribute `focus` on <Shortcuts>",
-            ),
-            (
                 r##"<Shortcut key="A" action="#a" icon="x"/>"##,
                 "unsupported attribute `icon` on <Shortcut>",
             ),
@@ -1035,6 +1024,25 @@ mod tests {
     }
 
     #[test]
+    fn shortcuts_are_declared_directly_under_the_root() {
+        let direct = xml::parse(
+            r##"<MainWindow><Shortcut key="Enter" action="#add_person"/></MainWindow>"##,
+        )
+        .expect("parse xml");
+        assert_eq!(shortcut_regs(&direct).unwrap().len(), 1);
+
+        let wrapped = xml::parse(
+            r##"<MainWindow><Shortcuts><Shortcut key="Enter" action="#add_person"/></Shortcuts></MainWindow>"##,
+        )
+        .expect("parse xml");
+        assert_eq!(shortcut_regs(&wrapped).unwrap().len(), 0);
+        assert_eq!(
+            Ctx::new(Vec::new()).element(&wrapped).unwrap_err(),
+            "unknown element <Shortcuts>"
+        );
+    }
+
+    #[test]
     fn structural_declarations_accept_their_own_attributes() {
         let document = xml::parse(
             r##"
@@ -1048,9 +1056,7 @@ mod tests {
                 <ToolBar label="Main" title="Main" icon="icons/a.png" position="top" hidden="true"/>
                 <TrayIcon icon="icons/a.png" tooltip="Tray" visible="false"/>
                 <mpsc name="rx" onmessage="#handle"/>
-                <Shortcuts>
-                    <Shortcut key="Q" mods="Ctrl" action="#quit"/>
-                </Shortcuts>
+                <Shortcut key="Q" mods="Ctrl" action="#quit"/>
                 <Icons>
                     <Icon path="icons/a.png"/>
                 </Icons>

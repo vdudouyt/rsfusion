@@ -1,9 +1,7 @@
 <Dialog title="Shortcut dialog">
-    <Shortcuts>
-        <Shortcut key="D" mods="Ctrl" action="#dialog_hit"/>
-        <Shortcut key="Return" mods="Ctrl" action="#accept"/>
-        <Shortcut key="Escape" action="#cancel"/>
-    </Shortcuts>
+    <Shortcut key="D" mods="Ctrl" action="#dialog_hit"/>
+    <Shortcut key="Return" mods="Ctrl" action="#accept"/>
+    <Shortcut key="Escape" action="#cancel"/>
     <VStack spacing="8">
         <Text if="show_message">{{ dialog_message }}</Text>
         <Text>Ctrl+D - hit, Ctrl+Return - accept, Escape - cancel</Text>

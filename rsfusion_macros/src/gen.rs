@@ -325,7 +325,7 @@ impl Ctx {
                 // the view rather than a node in this tree.
                 if matches!(
                     child.name.as_str(),
-                    "Shortcuts" | "MenuBar" | "ToolBar" | "TrayIcon" | "mpsc" | "Icons"
+                    "Shortcut" | "MenuBar" | "ToolBar" | "TrayIcon" | "mpsc" | "Icons"
                 ) {
                     continue;
                 }

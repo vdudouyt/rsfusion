@@ -671,11 +671,6 @@ pub struct Separator {}
 
 #[derive(Default, Widget)]
 #[widget(structural)]
-/// Container for `<Shortcut>` declarations.
-pub struct Shortcuts {}
-
-#[derive(Default, Widget)]
-#[widget(structural)]
 /// A keyboard shortcut bound to an action.
 pub struct Shortcut {
     #[prop]

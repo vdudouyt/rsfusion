@@ -1,4 +1,4 @@
-//! Keyboard shortcuts for `<Shortcuts>` views.
+//! Keyboard shortcuts for views declaring `<Shortcut>` elements.
 //!
 //! AppKit's window-level shortcut system works through key equivalents on menu
 //! items, but the framework's `<Shortcut>` list is independent of any menu and

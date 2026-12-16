@@ -158,14 +158,12 @@ As soon as the messages arrive, ``onmessage`` will be called and any requested U
 
 ## Keyboard shortcuts
 
-Declared as a non-visual `<Shortcuts>` block:
+Declared as non-visual root-level `<Shortcut>` entries:
 
 ```xml
-<Shortcuts>
-    <Shortcut key="Q" mods="Ctrl" action="#quit"/>
-    <Shortcut key="F"             action="#find"/>
-    <Shortcut key="Escape"        action="#cancel"/>
-</Shortcuts>
+<Shortcut key="Q" mods="Ctrl" action="#quit"/>
+<Shortcut key="F"             action="#find"/>
+<Shortcut key="Escape"        action="#cancel"/>
 ```
 
 `key` is a character or a named key (`Escape`, `Enter`, `F1`…`F12`, arrows, etc.);
@@ -972,9 +970,7 @@ declarations).
         <!-- the one visual child -->
     </VStack>
 
-    <Shortcuts>
-        <Shortcut key="Q" mods="Ctrl" action="#quit"/>
-    </Shortcuts>
+    <Shortcut key="Q" mods="Ctrl" action="#quit"/>
 </MainWindow>
 ```
 
@@ -1123,16 +1119,11 @@ A standalone scroll bar.
 
 A divider between menu, toolbar or tray entries. It has no attributes.
 
-## Shortcuts
+## Shortcut
 
 <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> ACCEL | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSEvent monitor | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QShortcut
 
-A root-level container for keyboard shortcuts. It has no attributes; its
-children are `<Shortcut>` entries.
-
-**Shortcut**
-
-One keyboard shortcut.
+A root-level keyboard shortcut declaration.
 
 | Attribute | Type | Notes |
 |---|---|---|
@@ -1141,12 +1132,10 @@ One keyboard shortcut.
 | `action` | `#method` | The handler to call; the leading `#` is required in XML. |
 
 ```xml
-<Shortcuts>
-    <Shortcut key="Q" mods="Ctrl" action="#quit"/>
-    <Shortcut key="S" mods="Ctrl|Shift" action="#save_as"/>
-    <Shortcut key="F" action="#find"/>
-    <Shortcut key="Escape" action="#cancel"/>
-</Shortcuts>
+<Shortcut key="Q" mods="Ctrl" action="#quit"/>
+<Shortcut key="S" mods="Ctrl|Shift" action="#save_as"/>
+<Shortcut key="F" action="#find"/>
+<Shortcut key="Escape" action="#cancel"/>
 ```
 
 On macOS, `Ctrl` means the Command key (the same translation Qt applies).

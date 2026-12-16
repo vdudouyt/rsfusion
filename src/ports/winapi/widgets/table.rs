@@ -7,7 +7,7 @@
 use super::super::{support, Win32Backend};
 use super::grid::{self, CellMarkup, ColumnSpec};
 use super::*;
-use crate::tree::{EltId, Event};
+use crate::tree::{EltId, Event, WidgetKind};
 use crate::types::{PropKind, PropValue, QueryKind};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -206,6 +206,17 @@ fn layout_cells(backend: &Win32Backend, id: EltId, hwnd: HWND) {
         let Some((y, left, cw, rh)) = state else {
             continue;
         };
+        // Label-backed cells stand in for painted item text, so inset them
+        // horizontally by the same 4px the grid path uses in draw_text_cell.
+        // Other cell widgets keep the whole cell, like Qt's setCellWidget.
+        let pad = match backend.kinds.get(&child) {
+            Some(WidgetKind::Text | WidgetKind::Image | WidgetKind::Hyperlink) => {
+                support::logical_to_physical(4, scale)
+            }
+            _ => 0,
+        };
+        let left = left + pad;
+        let cw = (cw - 2 * pad).max(1);
         let visible = y + rh > header && y < height;
         if visible {
             unsafe {
@@ -214,7 +225,7 @@ fn layout_cells(backend: &Win32Backend, id: EltId, hwnd: HWND) {
                     None,
                     left,
                     y,
-                    cw.max(1),
+                    cw,
                     rh.max(1),
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );

@@ -1099,11 +1099,17 @@ fn layout_cells(backend: &AppKitBackend, id: EltId, scroll: &NSScrollView, resta
             continue;
         }
         let cell = table.frameOfCellAtColumn_row(column as isize, row as isize);
+        // Match the 4pt inset the delegate-rendered cell view gives its label
+        // and icon, so native cell widgets have the same padding.
+        const CELL_PADDING: f64 = 4.0;
         let frame = NSRect::new(
-            NSPoint::new(cell.origin.x + 2.0, cell.origin.y + 2.0),
+            NSPoint::new(
+                cell.origin.x + CELL_PADDING,
+                cell.origin.y + CELL_PADDING,
+            ),
             NSSize::new(
-                (cell.size.width - 4.0).max(1.0),
-                (cell.size.height - 4.0).max(1.0),
+                (cell.size.width - 2.0 * CELL_PADDING).max(1.0),
+                (cell.size.height - 2.0 * CELL_PADDING).max(1.0),
             ),
         );
         if !is_direct_subview(child_view, table) || restack {

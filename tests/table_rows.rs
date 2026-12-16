@@ -6,7 +6,7 @@ use rsfusion::runner::IntoView;
 use rsfusion::tree::{EltId, InboundUpdate, WidgetKind, WidgetTree};
 use rsfusion::types::{PropKind, PropValue};
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Row {
     name: String,
     load: i64,

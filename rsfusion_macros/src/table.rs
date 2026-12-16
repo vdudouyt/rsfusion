@@ -135,6 +135,7 @@ fn table_row_repeat(
         .item_ty
         .as_ref()
         .ok_or_else(|| format!("repeat source `{source}` has no item type"))?;
+    let items = crate::repeat::items_closure(field.kind, field_ident, item_ty);
     let (ctx, captures) = ctx.freeze_loops(|name| crate::repeat::subtree_uses_loop(row, name));
     let item = format_ident!("__rsf_item_{}", ctx.loop_depth());
     let body_ctx = ctx
@@ -148,7 +149,7 @@ fn table_row_repeat(
             #table,
             #index,
             #base,
-            |v: &Self| v.#field_ident.get().to_vec(),
+            #items,
             {
                 #(#captures)*
                 move |ui, __rsf_row_index: usize, #item: &#item_ty| {

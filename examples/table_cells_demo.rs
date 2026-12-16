@@ -2,7 +2,7 @@
 
 use rsfusion::core::{Collection, Scalar, View};
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Row {
     name: String,
     size: i32,

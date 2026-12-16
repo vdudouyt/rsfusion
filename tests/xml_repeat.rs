@@ -77,6 +77,16 @@ struct NestedLists {
     cols: Collection<String>,
 }
 
+struct Person {
+    full_name: String,
+}
+
+#[derive(View)]
+#[view(path = "repeat_person.xml")]
+struct PersonList {
+    people: Collection<Person>,
+}
+
 #[derive(Default, Widget)]
 #[widget(path = "repeat_component.xml")]
 struct TagList {
@@ -186,6 +196,27 @@ fn a_scalar_vec_is_another_repeat_source() {
 
     assert_only_existing_updates(&updates);
     assert_eq!(text_values(&tree), ["one", "two"]);
+}
+
+#[test]
+fn repeat_items_do_not_need_clone() {
+    let mut people = Collection::new(Vec::new());
+    people.push(Person {
+        full_name: "Ada".into(),
+    });
+    let mut view = IntoView::into_view(PersonList { people });
+    let mut tree = view.view();
+    tree.pull_updates();
+    assert_eq!(text_values(&tree), ["Ada"]);
+
+    view.state_mut().people.push(Person {
+        full_name: "Grace".into(),
+    });
+    rsfusion::runner::run_update_pass_public(&mut view, &mut tree);
+    let updates = tree.pull_updates();
+
+    assert_only_existing_updates(&updates);
+    assert_eq!(text_values(&tree), ["Ada", "Grace"]);
 }
 
 #[test]

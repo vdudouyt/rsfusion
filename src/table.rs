@@ -46,7 +46,7 @@ pub fn repeat_rows<S, T, I, B>(
 ) where
     S: 'static,
     T: 'static,
-    I: Fn(&S) -> Vec<T> + 'static,
+    I: for<'r> Fn(&'r S) -> &'r [T] + 'static,
     B: for<'u> Fn(&mut Ui<'u, S>, usize, &T) + 'static,
 {
     let entry = TableRepeat {
@@ -60,14 +60,15 @@ pub fn repeat_rows<S, T, I, B>(
     };
 
     // The first build happens now, exactly like `Ui::repeat`; later builds are
-    // driven from the update pass.
-    let current = {
-        let state = ui.state.borrow();
-        (entry.items)(&state)
-    };
-    let created = build_rows(ui, table, base, &current, &entry.body);
+    // driven from the update pass. Borrow from a local `Rc` clone so the slice
+    // stays live while `ui` is mutably used to mount the cells.
+    let state_rc = Rc::clone(&ui.state);
+    let state = state_rc.borrow();
+    let current = (entry.items)(&state);
+    let created = build_rows(ui, table, base, current, &entry.body);
     *entry.cells.borrow_mut() = created;
     set_row_count_in(ui.tree, table, base + current.len());
+    drop(state);
 
     ui.repeats
         .push(RepeatEntry::new_custom(table, field, Box::new(entry)));
@@ -116,7 +117,7 @@ impl<S, T, I, B> Rebuild for TableRepeat<S, T, I, B>
 where
     S: 'static,
     T: 'static,
-    I: Fn(&S) -> Vec<T>,
+    I: for<'r> Fn(&'r S) -> &'r [T],
     B: for<'u> Fn(&mut Ui<'u, S>, usize, &T),
 {
     fn rebuild(&self, ctx: &mut RepeatContext<'_>) {
@@ -138,11 +139,10 @@ where
             config: &mut *ctx.config,
             externals: &mut *ctx.externals,
         };
-        let current = {
-            let state = self.state.borrow();
-            (self.items)(&state)
-        };
-        let created = build_rows(&mut ui, self.table, self.base, &current, &self.body);
+        let state_rc = Rc::clone(&self.state);
+        let state = state_rc.borrow();
+        let current = (self.items)(&state);
+        let created = build_rows(&mut ui, self.table, self.base, current, &self.body);
         *self.cells.borrow_mut() = created;
         set_row_count_in(ctx.tree, self.table, self.base + current.len());
     }

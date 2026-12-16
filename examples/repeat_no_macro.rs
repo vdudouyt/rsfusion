@@ -40,9 +40,9 @@ fn build(ui: &mut Ui<App>) {
             });
             ui.repeat(
                 ITEMS,
-                |app| app.items.get().to_vec(),
+                |app| app.items.get(),
                 |ui, item| {
-                    ui.text().text(item.clone());
+                    ui.text().text(item.as_str());
                 },
             );
         });

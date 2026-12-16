@@ -62,6 +62,11 @@ pub(crate) fn expand(ctx: &Ctx, element: &Element, spec: &str) -> Result<TokenSt
 
     let index = ctx.ident(&source)?;
     let field_ident = &field.ident;
+    let item_ty = field
+        .item_ty
+        .as_ref()
+        .ok_or_else(|| format!("repeat source `{source}` has no item type"))?;
+    let items = items_closure(field.kind, field_ident, item_ty);
 
     let mut repeated = element.clone();
     repeated.attrs.retain(|(key, _)| key != "repeat");
@@ -79,15 +84,33 @@ pub(crate) fn expand(ctx: &Ctx, element: &Element, spec: &str) -> Result<TokenSt
     Ok(quote!(
         ui.repeat(
             #index,
-            |v: &Self| v.#field_ident.get().to_vec(),
+            #items,
             {
                 #(#captures)*
-                move |ui, #item| {
+                move |ui, #item: &#item_ty| {
                     #body;
                 }
             },
         )
     ))
+}
+
+/// The repeat source closure returns a slice borrowed from the view state.
+/// `Scalar<Vec<T>>` needs `as_slice()` because its getter returns `&Vec<T>`.
+pub(crate) fn items_closure(
+    kind: FieldKind,
+    field_ident: &Ident,
+    item_ty: &TokenStream,
+) -> TokenStream {
+    match kind {
+        FieldKind::Scalar => quote!(
+            |v: &Self| -> &[#item_ty] { v.#field_ident.get().as_slice() }
+        ),
+        FieldKind::Collection => quote!(
+            |v: &Self| -> &[#item_ty] { v.#field_ident.get() }
+        ),
+        FieldKind::Other => unreachable!("repeat source must be a Scalar or Collection"),
+    }
 }
 
 /// Whether `{{ name }}` or a field of it (`{{ name.field }}`) appears anywhere

@@ -14,7 +14,7 @@
 //! | `<VStack spacing="30"> … </VStack>` | `ui.vstack().spacing(30).with(\|ui\| …)` |
 //! | `{{ count }}` | `.expr(&[COUNT], \|s\| format!(…))` |
 //! | `if="show"` | `.when(&[SHOW], \|s\| *s.show.get())` |
-//! | `repeat="row in rows"` | `ui.repeat(ROWS, \|s\| s.rows.get().to_vec(), \|ui, row\| …)` |
+//! | `repeat="row in rows"` | `ui.repeat(ROWS, \|s\| s.rows.get(), \|ui, row\| …)` |
 //! | `model="name"` | `.model(NAME)` |
 //! | `selection="picked"` | `.selection(PICKED)` |
 //! | `onclick="#increment"` | `.on_click(App::increment)` |
@@ -82,7 +82,7 @@ impl<T: 'static> RepeatField for Scalar<T> {
     }
 }
 
-impl<T: Clone + 'static> RepeatField for Collection<T> {
+impl<T: 'static> RepeatField for Collection<T> {
     fn repeat_is_dirty(&self) -> bool {
         Collection::is_dirty(self)
     }
@@ -1248,22 +1248,27 @@ impl<'a, S: 'static> Ui<'a, S> {
     pub fn repeat<T, I, B>(&mut self, field: usize, items: I, body: B) -> Element<'_, 'a, S>
     where
         T: 'static,
-        I: Fn(&S) -> Vec<T> + 'static,
+        I: for<'r> Fn(&'r S) -> &'r [T] + 'static,
         B: for<'u> Fn(&mut Ui<'u, S>, &T) + 'static,
     {
         let id = self.add_node(WidgetKind::Container);
         self.tree.set_tag(id, "VStack".to_string());
 
-        let current = (items)(&self.state.borrow());
+        // Borrow from a local `Rc` clone rather than `self.state` so the slice
+        // can stay live while `self` is mutably used to mount the children.
+        let state_rc = Rc::clone(&self.state);
+        let state = state_rc.borrow();
+        let current = (items)(&state);
         let old_parent = self.parent;
         let old_insert = self.insert_at;
         self.parent = Some(id);
         self.insert_at = None;
-        for item in &current {
+        for item in current {
             (body)(self, item);
         }
         self.parent = old_parent;
         self.insert_at = old_insert;
+        drop(state);
 
         self.repeats.push(RepeatEntry::new(
             id,
@@ -2180,9 +2185,9 @@ mod tests {
         ui.window().with(|ui| {
             ui.repeat(
                 ITEMS,
-                |list| list.items.get().to_vec(),
+                |list| list.items.get(),
                 |ui, item| {
-                    ui.text().text(item.clone());
+                    ui.text().text(item.as_str());
                 },
             );
         });

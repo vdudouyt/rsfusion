@@ -1,0 +1,5 @@
+<MainWindow title="Repeat non-clone">
+    <VStack spacing="2">
+        <Text repeat="person in people">{{ person.full_name }}</Text>
+    </VStack>
+</MainWindow>

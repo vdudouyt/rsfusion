@@ -64,10 +64,10 @@ fn build(ui: &mut Ui<App>) {
                     table_id,
                     ROWS,
                     0,
-                    |app: &App| app.rows.get().to_vec(),
+                    |app: &App| app.rows.get(),
                     move |ui, row, item: &Row| {
                         ui.text()
-                            .text(item.name.clone())
+                            .text(item.name.as_str())
                             .table_cell(table_id, row, 0);
                         ui.text()
                             .text(item.size.to_string())

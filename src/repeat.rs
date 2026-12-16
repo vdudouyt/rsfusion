@@ -55,7 +55,7 @@ impl RepeatEntry {
     where
         S: 'static,
         T: 'static,
-        I: Fn(&S) -> Vec<T> + 'static,
+        I: for<'r> Fn(&'r S) -> &'r [T] + 'static,
         B: for<'u> Fn(&mut Ui<'u, S>, &T) + 'static,
     {
         Self {
@@ -96,7 +96,7 @@ impl<S, T, I, B> Rebuild for RepeatImpl<S, T, I, B>
 where
     S: 'static,
     T: 'static,
-    I: Fn(&S) -> Vec<T>,
+    I: for<'r> Fn(&'r S) -> &'r [T],
     B: for<'u> Fn(&mut Ui<'u, S>, &T),
 {
     fn rebuild(&self, ctx: &mut RepeatContext<'_>) {
@@ -114,7 +114,7 @@ where
         };
         let state = self.state.borrow();
         for item in (self.items)(&state) {
-            (self.body)(&mut ui, &item);
+            (self.body)(&mut ui, item);
         }
     }
 }

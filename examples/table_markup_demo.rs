@@ -5,7 +5,7 @@
 use rsfusion::core::{Collection, Scalar, View};
 use rsfusion::types::Color;
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Row {
     name: String,
     state: String,

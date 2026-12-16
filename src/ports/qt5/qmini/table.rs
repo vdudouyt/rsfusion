@@ -413,4 +413,7 @@ extern "C" {
     // QTableWidget::staticMetaObject
     #[link_name = "_ZN12QTableWidget16staticMetaObjectE"]
     pub static QTableWidget_staticMetaObject: QMetaObject;
+
+    /// Inset a cell widget's contents by Qt's default item-view cell padding.
+    pub fn rsf_qt_set_cell_padding(widget: *mut c_void);
 }

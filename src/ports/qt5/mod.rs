@@ -381,8 +381,18 @@ impl Qt5Backend {
         // layout timer. The table still owns the scroll/selection/header
         // behaviour; the cell widgets are ordinary children of its viewport,
         // positioned from the table's own row and column geometry.
+        //
+        // Label-backed cells stand in for QTableWidgetItem text, so inset their
+        // contents the way QStyledItemDelegate draws an item's text. Other
+        // widgets keep the full cell rect, just as setCellWidget gives them.
         unsafe {
             QWidget_setParent(child_widget as *mut QWidget, viewport as *mut QWidget);
+            if matches!(
+                self.kinds.get(&child),
+                Some(WidgetKind::Text | WidgetKind::Image | WidgetKind::Hyperlink)
+            ) {
+                rsf_qt_set_cell_padding(child_widget);
+            }
         }
         self.layout_table_cells(table);
     }

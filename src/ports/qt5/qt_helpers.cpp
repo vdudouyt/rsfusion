@@ -4,14 +4,20 @@
 // and the mouse/wheel accessors are inline in the Qt headers and therefore have
 // no exported symbols to bind directly. Keeping the few accesses here also
 // avoids depending on private QEvent field offsets across Qt5 builds.
+//
+// The same shim also reads QStyle's virtual pixel metrics for table cells,
+// which cannot be called through a direct mangled symbol.
 
+#include <QApplication>
 #include <QEvent>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
-#include <QWheelEvent>
+#include <QStyle>
 #include <QString>
 #include <QByteArray>
+#include <QWheelEvent>
+#include <QWidget>
 #include <cstring>
 
 namespace {
@@ -88,6 +94,27 @@ int rsf_qt_input_preedit_cursor(const void *event) {
         }
     }
     return -1;
+}
+
+// QStyledItemDelegate insets a cell's text by the style's focus margin + 1
+// (QCommonStyle::subElementRect(SE_ItemViewItemText)). Cell widgets bypass the
+// delegate, so give them the same padding as contents margins; that leaves the
+// widget's own background filling the whole cell while the text is inset.
+void rsf_qt_set_cell_padding(void *widget) {
+    if (widget == nullptr) {
+        return;
+    }
+    auto *w = static_cast<QWidget *>(widget);
+    QStyle *style = w->style();
+    if (style == nullptr) {
+        style = QApplication::style();
+    }
+    if (style == nullptr) {
+        return;
+    }
+    const int h = style->pixelMetric(QStyle::PM_FocusFrameHMargin, nullptr, w) + 1;
+    const int v = style->pixelMetric(QStyle::PM_FocusFrameVMargin, nullptr, w) + 1;
+    w->setContentsMargins(h, v, h, v);
 }
 
 } // extern "C"

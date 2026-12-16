@@ -16,7 +16,11 @@ pub struct Collection<T> {
 
 impl<T> Collection<T> {
     pub fn new(items: Vec<T>) -> Self {
-        let journal = (0..items.len()).map(Delta::Insert).collect();
+        let journal = if items.len() > 256 {
+            vec![Delta::Reset]
+        } else {
+            (0..items.len()).map(Delta::Insert).collect()
+        };
         Self {
             items,
             journal,
@@ -26,6 +30,11 @@ impl<T> Collection<T> {
 
     pub fn get(&self) -> &[T] {
         &self.items
+    }
+
+    /// Changes applied since the last update pass, in order.
+    pub fn journal(&self) -> &[Delta] {
+        &self.journal
     }
 
     pub fn len(&self) -> usize {
@@ -42,44 +51,49 @@ impl<T> Collection<T> {
 
     pub fn clear_dirty(&mut self) {
         self.dirty = false;
+        self.journal.clear();
+    }
+
+    fn record(&mut self, delta: Delta) {
+        if self.journal.len() >= 256 {
+            self.journal.clear();
+            self.journal.push(Delta::Reset);
+        } else {
+            self.journal.push(delta);
+        }
+        self.dirty = true;
     }
 
     pub fn push(&mut self, item: T) {
         let idx = self.items.len();
         self.items.push(item);
-        self.journal.push(Delta::Insert(idx));
-        self.dirty = true;
+        self.record(Delta::Insert(idx));
     }
 
     pub fn insert(&mut self, index: usize, item: T) {
         self.items.insert(index, item);
-        self.journal.push(Delta::Insert(index));
-        self.dirty = true;
+        self.record(Delta::Insert(index));
     }
 
     pub fn remove(&mut self, index: usize) -> T {
         let item = self.items.remove(index);
-        self.journal.push(Delta::Remove(index));
-        self.dirty = true;
+        self.record(Delta::Remove(index));
         item
     }
 
     pub fn update(&mut self, index: usize, item: T) {
         self.items[index] = item;
-        self.journal.push(Delta::Update(index));
-        self.dirty = true;
+        self.record(Delta::Update(index));
     }
 
     pub fn set(&mut self, items: Vec<T>) {
         self.items = items;
-        self.journal.push(Delta::Reset);
-        self.dirty = true;
+        self.record(Delta::Reset);
     }
 
     pub fn clear(&mut self) {
         self.items.clear();
-        self.journal.push(Delta::Reset);
-        self.dirty = true;
+        self.record(Delta::Reset);
     }
 
     pub fn take_journal(&mut self) -> Vec<Delta> {

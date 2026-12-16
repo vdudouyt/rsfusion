@@ -231,9 +231,8 @@ where
         if !self.is_dirty() {
             return;
         }
-        // Nothing reads the per-item deltas yet — every sync re-sends the whole
-        // list — but the journal is drained so that it cannot grow without bound.
-        let _journal = self.take_journal();
+        // Model sync still sends the whole list; the journal stays available for
+        // repeat relations during this update pass and is cleared at its end.
         let Some(kind) = tree.node(id).model_prop else {
             return;
         };

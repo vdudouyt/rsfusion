@@ -4,15 +4,17 @@
 //! sequences of strings. The template declares a `<Header>` and repeated
 //! `<Row>`s; each `<Cell>` mounts an ordinary widget, which the port places in
 //! the native table. This module owns the bookkeeping that is common to all
-//! ports: row indexes, the row count sent to the backend, and rebuilding the
-//! rows when a repeat source changes.
+//! ports: row indexes, the row count sent to the backend, and applying
+//! collection journal deltas so only changed rows are rebuilt.
 
+use crate::core::collection::Delta;
 use crate::decl::{Element, Ui};
-use crate::repeat::{Rebuild, RepeatContext, RepeatEntry};
+use crate::repeat::{
+    mount_children, plan_deltas, remove_nodes, DeltaPlan, Rebuild, RepeatContext, RepeatEntry,
+};
 use crate::tree::{EltId, WidgetTree};
 use crate::types::{PropKind, PropValue};
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::marker::PhantomData;
 use std::rc::Rc;
 
@@ -49,13 +51,15 @@ pub fn repeat_rows<S, T, I, B>(
     I: for<'r> Fn(&'r S) -> &'r [T] + 'static,
     B: for<'u> Fn(&mut Ui<'u, S>, usize, &T) + 'static,
 {
+    let first_child = ui.tree.children(table).len();
     let entry = TableRepeat {
         table,
         base,
+        first_child,
         state: Rc::clone(&ui.state),
         items,
         body,
-        cells: RefCell::new(Vec::new()),
+        rows: RefCell::new(Vec::new()),
         marker: PhantomData,
     };
 
@@ -65,8 +69,16 @@ pub fn repeat_rows<S, T, I, B>(
     let state_rc = Rc::clone(&ui.state);
     let state = state_rc.borrow();
     let current = (entry.items)(&state);
-    let created = build_rows(ui, table, base, current, &entry.body);
-    *entry.cells.borrow_mut() = created;
+    let mut rows = Vec::with_capacity(current.len());
+    let mut at = first_child;
+    for (index, item) in current.iter().enumerate() {
+        let nodes = mount_children(ui, table, at, |ui| {
+            (entry.body)(ui, base + index, item);
+        });
+        at += nodes.len();
+        rows.push(nodes);
+    }
+    *entry.rows.borrow_mut() = rows;
     set_row_count_in(ui.tree, table, base + current.len());
     drop(state);
 
@@ -74,43 +86,103 @@ pub fn repeat_rows<S, T, I, B>(
         .push(RepeatEntry::new_custom(table, field, Box::new(entry)));
 }
 
-/// Build every row into `table`, returning the cell nodes that were created.
-fn build_rows<S, T, B>(
-    ui: &mut Ui<'_, S>,
-    table: EltId,
-    base: usize,
-    items: &[T],
-    body: &B,
-) -> Vec<EltId>
-where
-    S: 'static,
-    T: 'static,
-    B: for<'u> Fn(&mut Ui<'u, S>, usize, &T),
-{
-    let before: HashSet<EltId> = ui.tree.children(table).into_iter().collect();
-    let old_parent = ui.parent;
-    ui.parent = Some(table);
-    for (index, item) in items.iter().enumerate() {
-        (body)(ui, base + index, item);
-    }
-    ui.parent = old_parent;
-    ui.tree
-        .children(table)
-        .into_iter()
-        .filter(|id| !before.contains(id))
-        .collect()
-}
-
 struct TableRepeat<S: 'static, T: 'static, I, B> {
     table: EltId,
     base: usize,
+    /// Child index where the repeated rows start, after any static rows.
+    first_child: usize,
     state: Rc<RefCell<S>>,
     items: I,
     body: B,
-    /// The cell nodes this repeat created last time. A rebuild removes exactly
-    /// these, leaving static rows and anything else in the table alone.
-    cells: RefCell<Vec<EltId>>,
+    /// The cell nodes each logical row created last time. A rebuild only
+    /// removes rows it is replacing or deleting, leaving static rows and
+    /// untouched repeated rows alone.
+    rows: RefCell<Vec<Vec<EltId>>>,
     marker: PhantomData<fn() -> T>,
+}
+
+impl<S, T, I, B> TableRepeat<S, T, I, B>
+where
+    S: 'static,
+    T: 'static,
+    I: for<'r> Fn(&'r S) -> &'r [T],
+    B: for<'u> Fn(&mut Ui<'u, S>, usize, &T),
+{
+    fn child_index(&self, rows: &[Vec<EltId>], index: usize) -> usize {
+        self.first_child + rows[..index].iter().map(Vec::len).sum::<usize>()
+    }
+
+    fn renumber_rows(&self, tree: &mut WidgetTree, rows: &[Vec<EltId>], from: usize) {
+        for (index, row) in rows.iter().enumerate().skip(from) {
+            let new_row = self.base + index;
+            for &id in row {
+                if let Some((old_row, column)) = tree.node(id).table_cell {
+                    if old_row != new_row {
+                        tree.set_table_cell_in(self.table, id, new_row, column);
+                    }
+                }
+            }
+        }
+    }
+
+    fn apply_deltas(
+        &self,
+        ui: &mut Ui<'_, S>,
+        items: &[T],
+        rows: &mut Vec<Vec<EltId>>,
+        deltas: &[Delta],
+        plan: &DeltaPlan,
+    ) -> bool {
+        for (step, delta) in deltas.iter().enumerate() {
+            match *delta {
+                Delta::Insert(i) => {
+                    if i > rows.len() {
+                        return false;
+                    }
+                    let nodes = match plan.insert_final[step] {
+                        Some(final_index) => {
+                            let Some(item) = items.get(final_index) else {
+                                return false;
+                            };
+                            let at = self.child_index(rows, i);
+                            mount_children(ui, self.table, at, |ui| {
+                                (self.body)(ui, self.base + i, item);
+                            })
+                        }
+                        None => Vec::new(),
+                    };
+                    rows.insert(i, nodes);
+                    self.renumber_rows(ui.tree, rows, i);
+                }
+                Delta::Remove(i) => {
+                    if i >= rows.len() {
+                        return false;
+                    }
+                    let old = rows.remove(i);
+                    remove_nodes(ui.tree, old);
+                    self.renumber_rows(ui.tree, rows, i);
+                }
+                Delta::Update(i) => {
+                    if i >= rows.len() {
+                        return false;
+                    }
+                    if let Some(final_index) = plan.update_final[step] {
+                        let Some(item) = items.get(final_index) else {
+                            return false;
+                        };
+                        let old = std::mem::take(&mut rows[i]);
+                        remove_nodes(ui.tree, old);
+                        let at = self.child_index(rows, i);
+                        rows[i] = mount_children(ui, self.table, at, |ui| {
+                            (self.body)(ui, self.base + i, item);
+                        });
+                    }
+                }
+                Delta::Reset => return false,
+            }
+        }
+        rows.len() == items.len()
+    }
 }
 
 impl<S, T, I, B> Rebuild for TableRepeat<S, T, I, B>
@@ -120,13 +192,7 @@ where
     I: for<'r> Fn(&'r S) -> &'r [T],
     B: for<'u> Fn(&mut Ui<'u, S>, usize, &T),
 {
-    fn rebuild(&self, ctx: &mut RepeatContext<'_>) {
-        for id in self.cells.borrow_mut().drain(..) {
-            if ctx.tree.contains(id) {
-                ctx.tree.remove_subtree(id);
-            }
-        }
-
+    fn rebuild(&self, ctx: &mut RepeatContext<'_>, deltas: Option<&[Delta]>) {
         let mut ui = Ui {
             tree: &mut *ctx.tree,
             bindings: &mut *ctx.bindings,
@@ -141,10 +207,31 @@ where
         };
         let state_rc = Rc::clone(&self.state);
         let state = state_rc.borrow();
-        let current = (self.items)(&state);
-        let created = build_rows(&mut ui, self.table, self.base, current, &self.body);
-        *self.cells.borrow_mut() = created;
-        set_row_count_in(ctx.tree, self.table, self.base + current.len());
+        let items = (self.items)(&state);
+        let mut rows = self.rows.borrow_mut();
+        if let Some(deltas) = deltas {
+            if !deltas.is_empty() && !deltas.contains(&Delta::Reset) {
+                if let Some(plan) = plan_deltas(deltas, items.len()) {
+                    if self.apply_deltas(&mut ui, items, &mut rows, deltas, &plan) {
+                        set_row_count_in(ui.tree, self.table, self.base + rows.len());
+                        return;
+                    }
+                }
+            }
+        }
+
+        for row in rows.drain(..) {
+            remove_nodes(ui.tree, row);
+        }
+        let mut at = self.first_child;
+        for (index, item) in items.iter().enumerate() {
+            let nodes = mount_children(&mut ui, self.table, at, |ui| {
+                (self.body)(ui, self.base + index, item);
+            });
+            at += nodes.len();
+            rows.push(nodes);
+        }
+        set_row_count_in(ui.tree, self.table, self.base + rows.len());
     }
 }
 

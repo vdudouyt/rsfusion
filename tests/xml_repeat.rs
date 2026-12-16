@@ -31,6 +31,37 @@ fn text_ids(tree: &WidgetTree) -> HashSet<EltId> {
         .collect()
 }
 
+fn text_node(tree: &WidgetTree, value: &str) -> EltId {
+    tree.all_nodes()
+        .into_iter()
+        .find(|id| {
+            tree.node(*id).kind == WidgetKind::Text
+                && matches!(
+                    tree.node(*id).get_prop(PropKind::Text),
+                    Some(PropValue::Text(text)) if text == value
+                )
+        })
+        .unwrap_or_else(|| panic!("no text node {value:?}"))
+}
+
+fn ordered_text_values(tree: &WidgetTree) -> Vec<String> {
+    let first = tree
+        .all_nodes()
+        .into_iter()
+        .find(|id| tree.node(*id).kind == WidgetKind::Text)
+        .expect("no text node");
+    let container = tree.parent(first).expect("text node has no parent");
+    tree.children(container)
+        .into_iter()
+        .filter_map(|id| match tree.node(id).get_prop(PropKind::Text) {
+            Some(PropValue::Text(text)) if tree.node(id).kind == WidgetKind::Text => {
+                Some(text.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 fn repeat_updates(updates: &[InboundUpdate]) -> bool {
     updates.iter().any(|update| {
         matches!(
@@ -141,7 +172,7 @@ fn a_collection_renders_once_per_item() {
 }
 
 #[test]
-fn a_collection_push_rebuilds_with_create_and_destroy() {
+fn a_collection_push_only_rebuilds_the_new_row() {
     let state = CollectionList {
         items: Collection::new(vec!["a".into(), "b".into()]),
     };
@@ -156,10 +187,10 @@ fn a_collection_push_rebuilds_with_create_and_destroy() {
 
     assert_only_existing_updates(&updates);
     assert!(
-        updates
+        !updates
             .iter()
-            .any(|update| matches!(update, InboundUpdate::Destroy { id } if before.contains(id))),
-        "the old rows were not destroyed: {updates:?}"
+            .any(|update| matches!(update, InboundUpdate::Destroy { .. })),
+        "a push destroyed existing rows: {updates:?}"
     );
     assert!(
         updates.iter().any(|update| matches!(
@@ -169,15 +200,119 @@ fn a_collection_push_rebuilds_with_create_and_destroy() {
                 ..
             }
         )),
-        "the new rows were not created: {updates:?}"
+        "the new row was not created: {updates:?}"
     );
 
     let after = text_ids(&tree);
     assert!(
-        after.is_disjoint(&before),
-        "a rebuilt text node was reused: before={before:?}, after={after:?}"
+        before.is_subset(&after),
+        "existing rows were replaced: before={before:?}, after={after:?}"
     );
+    assert_eq!(after.len(), before.len() + 1);
     assert_eq!(text_values(&tree), ["a", "b", "c"]);
+}
+
+#[test]
+fn collection_journal_updates_only_the_changed_rows() {
+    let mut view = IntoView::into_view(CollectionList {
+        items: Collection::new(vec!["a".into(), "b".into(), "c".into()]),
+    });
+    let mut tree = view.view();
+    tree.pull_updates();
+    let id_a = text_node(&tree, "a");
+    let id_b = text_node(&tree, "b");
+    let id_c = text_node(&tree, "c");
+    let text_before = text_ids(&tree);
+
+    view.state_mut().items.update(1, "B".into());
+    rsfusion::runner::run_update_pass_public(&mut view, &mut tree);
+    let updates = tree.pull_updates();
+    let destroyed_text: Vec<_> = updates
+        .iter()
+        .filter_map(|update| match update {
+            InboundUpdate::Destroy { id } if text_before.contains(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(destroyed_text, vec![id_b]);
+    assert_eq!(text_node(&tree, "a"), id_a);
+    assert_eq!(text_node(&tree, "c"), id_c);
+    assert_eq!(text_values(&tree), ["B", "a", "c"]);
+    let id_b_new = text_node(&tree, "B");
+    assert_ne!(id_b_new, id_b);
+
+    let text_before = text_ids(&tree);
+    view.state_mut().items.remove(0);
+    rsfusion::runner::run_update_pass_public(&mut view, &mut tree);
+    let updates = tree.pull_updates();
+    let destroyed_text: Vec<_> = updates
+        .iter()
+        .filter_map(|update| match update {
+            InboundUpdate::Destroy { id } if text_before.contains(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(destroyed_text, vec![id_a]);
+    assert_eq!(text_node(&tree, "B"), id_b_new);
+    assert_eq!(text_node(&tree, "c"), id_c);
+    assert_eq!(text_values(&tree), ["B", "c"]);
+
+    view.state_mut().items.insert(1, "b".into());
+    rsfusion::runner::run_update_pass_public(&mut view, &mut tree);
+    let updates = tree.pull_updates();
+    assert!(
+        !updates
+            .iter()
+            .any(|update| matches!(update, InboundUpdate::Destroy { .. })),
+        "an insert destroyed existing rows: {updates:?}"
+    );
+    assert_eq!(ordered_text_values(&tree), ["B", "b", "c"]);
+    assert_eq!(text_node(&tree, "B"), id_b_new);
+    assert_eq!(text_node(&tree, "c"), id_c);
+}
+
+#[test]
+fn compound_collection_deltas_resolve_shifted_indices() {
+    let mut view = IntoView::into_view(CollectionList {
+        items: Collection::new(vec!["a".into(), "b".into()]),
+    });
+    let mut tree = view.view();
+    tree.pull_updates();
+
+    // Initial -> [a,b]; push c, insert x at 0, update index 2 to B, remove
+    // index 1: the final rows are [x,B,c].
+    view.state_mut().items.push("c".into());
+    view.state_mut().items.insert(0, "x".into());
+    view.state_mut().items.update(2, "B".into());
+    view.state_mut().items.remove(1);
+    rsfusion::runner::run_update_pass_public(&mut view, &mut tree);
+
+    assert_eq!(ordered_text_values(&tree), ["x", "B", "c"]);
+    assert_eq!(text_values(&tree), ["B", "c", "x"]);
+}
+
+#[test]
+fn a_collection_reset_rebuilds_every_row() {
+    let mut view = IntoView::into_view(CollectionList {
+        items: Collection::new(vec!["a".into(), "b".into()]),
+    });
+    let mut tree = view.view();
+    tree.pull_updates();
+    let before = text_ids(&tree);
+
+    view.state_mut().items.set(vec!["c".into(), "d".into()]);
+    rsfusion::runner::run_update_pass_public(&mut view, &mut tree);
+    let updates = tree.pull_updates();
+
+    assert!(
+        before
+            .iter()
+            .all(|id| updates.iter().any(|update| matches!(update, InboundUpdate::Destroy { id: gone } if gone == id))),
+        "a reset did not destroy the old rows: {updates:?}"
+    );
+    let after = text_ids(&tree);
+    assert!(after.is_disjoint(&before));
+    assert_eq!(text_values(&tree), ["c", "d"]);
 }
 
 #[test]

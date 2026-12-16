@@ -161,6 +161,130 @@ fn a_changed_collection_rebuilds_the_rows() {
     );
 }
 
+fn table_texts(tree: &WidgetTree, table: EltId) -> Vec<String> {
+    tree.children(table)
+        .into_iter()
+        .filter_map(|id| match tree.node(id).get_prop(PropKind::Text) {
+            Some(PropValue::Text(text)) => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn row_numbers(tree: &WidgetTree, table: EltId) -> Vec<(usize, usize)> {
+    tree.children(table)
+        .into_iter()
+        .filter_map(|id| tree.node(id).table_cell)
+        .collect()
+}
+
+#[test]
+fn incremental_table_push_and_update_touch_only_changed_rows() {
+    let (mut view, mut tree) = built();
+    let table = one(&tree, WidgetKind::Table);
+    let _ = tree.pull_updates();
+    let before = tree.children(table);
+    assert_eq!(before.len(), 4);
+
+    view.state_mut().rows.push(Row {
+        name: "gamma".into(),
+        load: 30,
+    });
+    rsfusion::runner::run_update_pass_public(&mut view, &mut tree);
+    let updates = tree.pull_updates();
+    assert!(!updates
+        .iter()
+        .any(|update| matches!(update, InboundUpdate::Destroy { .. })));
+    assert!(before.iter().all(|id| tree.contains(*id)));
+    assert_eq!(tree.children(table).len(), 6);
+    assert_eq!(table_texts(&tree, table), ["alpha", "beta", "gamma"]);
+
+    // Updating one row replaces only that row's cells.
+    let cells_of_row = |tree: &WidgetTree, row: usize| -> Vec<EltId> {
+        tree.children(table)
+            .into_iter()
+            .filter(|id| tree.node(*id).table_cell.map(|(r, _)| r) == Some(row))
+            .collect()
+    };
+    let row_zero_cells = cells_of_row(&tree, 0);
+    let row_one_cells = cells_of_row(&tree, 1);
+    let row_two_cells = cells_of_row(&tree, 2);
+    view.state_mut().rows.update(0, Row {
+        name: "omega".into(),
+        load: 10,
+    });
+    rsfusion::runner::run_update_pass_public(&mut view, &mut tree);
+    let updates = tree.pull_updates();
+    let destroys: Vec<EltId> = updates
+        .iter()
+        .filter_map(|update| match update {
+            InboundUpdate::Destroy { id } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(destroys, row_zero_cells);
+    assert!(row_one_cells.iter().all(|id| tree.contains(*id)));
+    assert!(row_two_cells.iter().all(|id| tree.contains(*id)));
+    assert_eq!(table_texts(&tree, table), ["omega", "beta", "gamma"]);
+}
+
+#[test]
+fn incremental_table_insert_remove_renumbers_later_rows() {
+    let (mut view, mut tree) = built();
+    let table = one(&tree, WidgetKind::Table);
+    let _ = tree.pull_updates();
+    let initial = tree.children(table);
+    assert_eq!(row_numbers(&tree, table), [(0, 0), (0, 1), (1, 0), (1, 1)]);
+
+    view.state_mut().rows.insert(0, Row {
+        name: "zero".into(),
+        load: 5,
+    });
+    rsfusion::runner::run_update_pass_public(&mut view, &mut tree);
+    let updates = tree.pull_updates();
+    assert!(!updates
+        .iter()
+        .any(|update| matches!(update, InboundUpdate::Destroy { .. })));
+    assert!(initial.iter().all(|id| tree.contains(*id)));
+    assert_eq!(table_texts(&tree, table), ["zero", "alpha", "beta"]);
+    assert_eq!(
+        row_numbers(&tree, table),
+        [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)]
+    );
+
+    // Remove the middle row ("alpha"): only its cells disappear, and "beta"
+    // shifts from row 2 to row 1.
+    let alpha_cells: Vec<EltId> = tree
+        .children(table)
+        .into_iter()
+        .filter(|id| tree.node(*id).table_cell.map(|(row, _)| row) == Some(1))
+        .collect();
+    let beta_cells: Vec<EltId> = tree
+        .children(table)
+        .into_iter()
+        .filter(|id| tree.node(*id).table_cell.map(|(row, _)| row) == Some(2))
+        .collect();
+    assert_eq!(alpha_cells.len(), 2);
+    assert_eq!(beta_cells.len(), 2);
+    view.state_mut().rows.remove(1);
+    rsfusion::runner::run_update_pass_public(&mut view, &mut tree);
+    let updates = tree.pull_updates();
+    let destroys: Vec<EltId> = updates
+        .iter()
+        .filter_map(|update| match update {
+            InboundUpdate::Destroy { id } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(destroys, alpha_cells);
+    assert!(beta_cells.iter().all(|id| tree.contains(*id)));
+    assert_eq!(table_texts(&tree, table), ["zero", "beta"]);
+    assert_eq!(
+        row_numbers(&tree, table),
+        [(0, 0), (0, 1), (1, 0), (1, 1)]
+    );
+}
+
 #[test]
 fn a_selection_still_lands_in_the_selection_field() {
     let (mut view, mut tree) = built();

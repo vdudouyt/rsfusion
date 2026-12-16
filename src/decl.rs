@@ -31,12 +31,12 @@
 
 use crate::canvas::{mount_self_drawn, SelfDrawn};
 use crate::core::attr::ToPropValue;
-use crate::core::collection::Collection;
+use crate::core::collection::{Collection, Delta};
 use crate::core::scalar::{sync_selection, ApplyPropChange, FromPropValue, Scalar, SyncModel};
 use crate::core::view::View;
 use crate::menu::MenuBarEntry;
 use crate::mpsc::{Receiver, Waker};
-use crate::repeat::RepeatEntry;
+use crate::repeat::{mount_children, RepeatEntry};
 use crate::shortcut::{Key, Modifiers, Shortcut};
 use crate::toolbar::ToolBarConfig;
 use crate::tray::TrayIconConfig;
@@ -61,6 +61,12 @@ pub trait FieldValue {
     fn apply(&mut self, value: &PropValue);
     fn sync_model(&mut self, tree: &mut WidgetTree, id: EltId);
     fn sync_selection(&mut self, _tree: &mut WidgetTree, _id: EltId) {}
+
+    /// Per-item changes since the last update pass, if the field tracks them.
+    /// `None` means the only safe response is a full resync.
+    fn pending_deltas(&self) -> Option<Vec<Delta>> {
+        None
+    }
 }
 
 /// What a repeat source needs from its field: a dirty bit and a way to clear it.
@@ -70,6 +76,11 @@ pub trait FieldValue {
 pub trait RepeatField {
     fn repeat_is_dirty(&self) -> bool;
     fn repeat_clear_dirty(&mut self);
+
+    /// Per-item changes since the last update pass, if the source tracks them.
+    fn repeat_deltas(&self) -> Option<Vec<Delta>> {
+        None
+    }
 }
 
 impl<T: 'static> RepeatField for Scalar<T> {
@@ -89,6 +100,10 @@ impl<T: 'static> RepeatField for Collection<T> {
 
     fn repeat_clear_dirty(&mut self) {
         Collection::clear_dirty(self);
+    }
+
+    fn repeat_deltas(&self) -> Option<Vec<Delta>> {
+        Some(Collection::journal(self).to_vec())
     }
 }
 
@@ -137,6 +152,10 @@ where
     fn sync_model(&mut self, tree: &mut WidgetTree, id: EltId) {
         SyncModel::sync_model(self, tree, id);
     }
+
+    fn pending_deltas(&self) -> Option<Vec<Delta>> {
+        Some(Collection::journal(self).to_vec())
+    }
 }
 
 pub(crate) struct FieldEntry<S: 'static> {
@@ -146,6 +165,7 @@ pub(crate) struct FieldEntry<S: 'static> {
     apply: Box<dyn Fn(&mut S, &PropValue)>,
     sync_model: Box<dyn Fn(&mut S, &mut WidgetTree, EltId)>,
     sync_selection: Box<dyn Fn(&mut S, &mut WidgetTree, EltId)>,
+    pub(crate) deltas: Box<dyn Fn(&S) -> Option<Vec<Delta>>>,
 }
 
 // ── Bindings and conditions ───────────────────────────────────────────────
@@ -167,6 +187,7 @@ pub(crate) struct ExternalFields {
     dirty: Vec<(usize, Box<dyn Fn() -> bool>)>,
     clear: Vec<Box<dyn Fn()>>,
     apply: Vec<(usize, Box<dyn Fn(&PropValue)>)>,
+    deltas: Vec<(usize, Box<dyn Fn() -> Option<Vec<Delta>>>)>,
 }
 
 impl ExternalFields {
@@ -177,6 +198,13 @@ impl ExternalFields {
         self.dirty
             .iter()
             .any(|(field, dirty)| *field == index && dirty())
+    }
+
+    pub(crate) fn deltas(&self, index: usize) -> Option<Vec<Delta>> {
+        self.deltas
+            .iter()
+            .find(|(field, _)| *field == index)
+            .and_then(|(_, deltas)| deltas())
     }
 }
 
@@ -477,6 +505,7 @@ impl<S: 'static> Declarative<S> {
             apply: Box::new(move |s, value| get_mut(s).apply(value)),
             sync_model: Box::new(move |s, tree, id| get_mut(s).sync_model(tree, id)),
             sync_selection: Box::new(move |s, tree, id| get_mut(s).sync_selection(tree, id)),
+            deltas: Box::new(move |s| get(s).pending_deltas()),
         });
         self.externals.next = self.externals.next.max(index + 1);
         self
@@ -500,6 +529,7 @@ impl<S: 'static> Declarative<S> {
             apply: Box::new(|_, _| {}),
             sync_model: Box::new(|_, _, _| {}),
             sync_selection: Box::new(|_, _, _| {}),
+            deltas: Box::new(move |s| get(s).repeat_deltas()),
         });
         self.externals.next = self.externals.next.max(index + 1);
         self
@@ -708,6 +738,7 @@ impl<S: 'static> View for Declarative<S> {
         self.externals.dirty.clear();
         self.externals.clear.clear();
         self.externals.apply.clear();
+        self.externals.deltas.clear();
         self.externals.next = self
             .fields
             .iter()
@@ -731,8 +762,11 @@ impl<S: 'static> View for Declarative<S> {
             (self.build)(&mut ui);
         }
         // `model=` sends its first value at mount, exactly like a literal prop;
-        // the update pass then only sends later changes.
+        // the update pass then only sends later changes. The mounted tree
+        // already reflects current state, so initial dirty bits/journal entries
+        // must not be replayed on the first update pass.
         self.sync_models(&mut tree);
+        self.clear_dirty();
         tree
     }
 
@@ -991,6 +1025,12 @@ impl<'a, S: 'static> Ui<'a, S> {
             Box::new(move |value| get_mut(&mut apply_state.borrow_mut()).apply(value)),
         ));
 
+        let deltas_state = Rc::clone(&state);
+        self.externals.deltas.push((
+            index,
+            Box::new(move || get(&deltas_state.borrow()).pending_deltas()),
+        ));
+
         index
     }
 
@@ -1015,6 +1055,12 @@ impl<'a, S: 'static> Ui<'a, S> {
         self.externals.clear.push(Box::new(move || {
             get_mut(&mut state.borrow_mut()).repeat_clear_dirty()
         }));
+
+        let deltas_state = Rc::clone(&self.state);
+        self.externals.deltas.push((
+            index,
+            Box::new(move || get(&deltas_state.borrow()).repeat_deltas()),
+        ));
 
         index
     }
@@ -1243,8 +1289,9 @@ impl<'a, S: 'static> Ui<'a, S> {
     /// `field` whenever that collection changes. The XML macro lowers to this.
     ///
     /// The container is a plain `VStack`; use a `when` on its children, or a
-    /// nested `repeat`, for the usual list-of-widgets shapes. Rebuilding destroys
-    /// the old child nodes, so no stale rows survive.
+    /// nested `repeat`, for the usual list-of-widgets shapes. Collection
+    /// journals are applied row by row; a full reset or a `Scalar<Vec<_>>`
+    /// source rebuilds all children.
     pub fn repeat<T, I, B>(&mut self, field: usize, items: I, body: B) -> Element<'_, 'a, S>
     where
         T: 'static,
@@ -1259,21 +1306,18 @@ impl<'a, S: 'static> Ui<'a, S> {
         let state_rc = Rc::clone(&self.state);
         let state = state_rc.borrow();
         let current = (items)(&state);
-        let old_parent = self.parent;
-        let old_insert = self.insert_at;
-        self.parent = Some(id);
-        self.insert_at = None;
+        let mut rows = Vec::with_capacity(current.len());
         for item in current {
-            (body)(self, item);
+            let at = self.tree.children(id).len();
+            rows.push(mount_children(self, id, at, |ui| (body)(ui, item)));
         }
-        self.parent = old_parent;
-        self.insert_at = old_insert;
         drop(state);
 
         self.repeats.push(RepeatEntry::new(
             id,
             field,
             Rc::clone(&self.state),
+            rows,
             items,
             body,
         ));

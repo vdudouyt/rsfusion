@@ -100,3 +100,15 @@ fn collection_take_journal_drains() {
     let j2 = c.take_journal();
     assert!(j2.is_empty());
 }
+
+#[test]
+fn collection_journal_can_be_read_without_draining() {
+    let mut c = Collection::new(vec!["a"]);
+    c.take_journal();
+    c.push("b");
+    assert_eq!(c.journal(), &[Delta::Insert(1)]);
+    assert_eq!(c.journal(), &[Delta::Insert(1)]);
+    c.clear_dirty();
+    assert!(!c.is_dirty());
+    assert!(c.journal().is_empty());
+}

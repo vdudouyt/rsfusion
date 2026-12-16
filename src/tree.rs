@@ -735,7 +735,7 @@ impl WidgetTree {
         }
         let mut ids = Vec::with_capacity(1);
         ids.push(id);
-        ids.extend(self.descendants(id));
+        ids.extend(self.descendants(id).into_iter().filter(|desc| *desc != id));
         for removed in ids {
             self.updates.push(InboundUpdate::Destroy { id: removed });
         }

@@ -218,17 +218,20 @@ pub(super) fn show(backend: &mut Win32Backend) {
         let _ = ShowWindow(backend.main, SW_SHOW);
         let _ = UpdateWindow(backend.main);
         let _ = SetForegroundWindow(backend.main);
-        // Give a self-drawn input surface initial keyboard focus.
-        if let Some(hwnd) = backend
-            .kinds
-            .iter()
-            .find(|(id, kind)| {
-                **kind == WidgetKind::SelfDrawn && backend.widgets.contains_key(id)
-            })
-            .and_then(|(id, _)| backend.widgets.get(id).copied())
-        {
-            if !hwnd.0.is_null() {
-                let _ = SetFocus(Some(hwnd));
+        // An explicit `focus=` wins; otherwise give a self-drawn input surface
+        // initial keyboard focus so typing works without clicking it first.
+        if !backend.apply_pending_focus() {
+            if let Some(hwnd) = backend
+                .kinds
+                .iter()
+                .find(|(id, kind)| {
+                    **kind == WidgetKind::SelfDrawn && backend.widgets.contains_key(id)
+                })
+                .and_then(|(id, _)| backend.widgets.get(id).copied())
+            {
+                if !hwnd.0.is_null() {
+                    let _ = SetFocus(Some(hwnd));
+                }
             }
         }
     }

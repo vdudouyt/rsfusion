@@ -1,0 +1,7 @@
+<MainWindow title="Focus flag">
+    <VStack spacing="6">
+        <TextField model="first"/>
+        <TextArea model="notes" focus/>
+        <TextField model="bound" focus="{{ focus_bound }}"/>
+    </VStack>
+</MainWindow>

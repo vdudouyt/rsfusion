@@ -166,6 +166,9 @@ pub enum PropKind {
     PageStep,
     /// The URL a `<Hyperlink>` opens.
     Href,
+    /// `true` asks the native backend to give this widget keyboard focus when
+    /// its window appears.
+    Focus,
 }
 
 /// A font chosen through `FontDialog`. Only the portable subset that maps onto

@@ -104,6 +104,8 @@ pub struct AppKitBackend {
     /// Set while a programmatic text write runs, so the field's delegate does
     /// not report the echo back as a user edit.
     suppress_echo: bool,
+    /// An explicit `focus` request waiting for its window to be shown.
+    pending_focus: Option<EltId>,
     wake_state: Arc<WakeState>,
     root_id: Option<EltId>,
     quitting: bool,
@@ -147,6 +149,7 @@ impl AppKitBackend {
             event_handler: None,
             pending_outbound: Vec::new(),
             suppress_echo: false,
+            pending_focus: None,
             wake_state: Arc::new(WakeState {
                 pending: AtomicBool::new(false),
                 backend: Mutex::new(0),
@@ -212,6 +215,57 @@ impl AppKitBackend {
             .last()
             .and_then(|id| self.windows.get(id))
             .map(|entry| entry.content.clone())
+    }
+
+    /// Make the native responder behind `id` the key window's first responder.
+    /// Text areas and tables live inside an `NSScrollView`, and spin boxes wrap
+    /// their editable field in a composite view, so unwrap to the view AppKit
+    /// actually accepts as a responder.
+    fn focus_widget(&mut self, id: EltId) {
+        let Some(view) = self.widgets.get(&id).cloned() else {
+            return;
+        };
+        let mut responder = view.clone();
+        if let Some(scroll) = view.downcast_ref::<NSScrollView>() {
+            if let Some(document) = scroll.documentView() {
+                responder = document;
+            }
+        } else {
+            let subviews = view.subviews();
+            for index in 0..subviews.count() {
+                let child = subviews.objectAtIndex(index);
+                if child.downcast_ref::<NSTextField>().is_some() {
+                    responder = child;
+                    break;
+                }
+            }
+        }
+        if let Some(window) = responder.window() {
+            let _ = window.makeFirstResponder(Some(&responder));
+        }
+    }
+
+    /// Focus the widget named by the latest pending `focus` request when its
+    /// native view exists. Returns whether a request was applied.
+    fn apply_pending_focus(&mut self) -> bool {
+        let Some(id) = self.pending_focus.take() else {
+            return false;
+        };
+        if !self.widgets.contains_key(&id) {
+            return false;
+        }
+        self.focus_widget(id);
+        true
+    }
+
+    fn view_window_on_screen(&self, view: &NSView) -> bool {
+        let Some(window) = view.window() else {
+            return false;
+        };
+        let ptr = Retained::as_ptr(&window) as usize;
+        self.windows
+            .values()
+            .any(|entry| entry.on_screen && Retained::as_ptr(&entry.window) as usize == ptr)
     }
 
     /// The height of the innermost window's content view, used to flip the
@@ -432,6 +486,22 @@ impl AppKitBackend {
             (PropKind::Placeholder, PropValue::Text(text)) => {
                 if let Some(field) = view.downcast_ref::<NSTextField>() {
                     field.setPlaceholderString(Some(&support::ns_string(text)));
+                }
+            }
+            (PropKind::Focus, PropValue::Bool(focused)) => {
+                if !matches!(
+                    kind,
+                    WidgetKind::Window | WidgetKind::Container | WidgetKind::Spacer
+                ) {
+                    if *focused {
+                        if self.view_window_on_screen(&view) {
+                            self.focus_widget(id);
+                        } else {
+                            self.pending_focus = Some(id);
+                        }
+                    } else if self.pending_focus == Some(id) {
+                        self.pending_focus = None;
+                    }
                 }
             }
             _ => {}
@@ -841,6 +911,7 @@ impl Services for AppKitBackend {
         entry.on_screen = true;
         let window = entry.window.clone();
         window.makeKeyAndOrderFront(None);
+        self.apply_pending_focus();
         self.app.runModalForWindow(&window) == NSModalResponseOK
     }
 
@@ -919,6 +990,7 @@ impl Backend for AppKitBackend {
             entry.window.makeKeyAndOrderFront(None);
         }
         self.app.activate();
+        self.apply_pending_focus();
     }
 
     fn run_event_loop(&mut self) {

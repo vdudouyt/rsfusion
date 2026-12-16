@@ -66,6 +66,7 @@ pub trait WidgetInstance {
 pub const LAYOUT_ATTRS: &[&str] = &[
     "id",
     "if",
+    "focus",
     "width",
     "height",
     "hstretch",

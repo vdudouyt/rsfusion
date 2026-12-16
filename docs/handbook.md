@@ -718,6 +718,7 @@ Any visual element accepts these layout modifiers:
 | `hstretch`, `vstretch` | Mark the element as expanding on that axis (bare flag). |
 | `fixed-align` | `center` to centre a fixed-size child in its cell. |
 | `id` | A stable name for the generated node. |
+| `focus` | Bare flag / `bool`: focus this widget when its window or dialog appears. |
 
 An element with `hstretch`/`vstretch` absorbs leftover space on that axis. There
 are no numeric stretch weights. `<Spacer/>` is an empty, horizontally-expanding
@@ -1389,11 +1390,13 @@ A single-line text field.
 | `password` | `bool` | Mask the text. |
 | `selrange` | `all` \| `none` \| `start..end` | Which part of the text is shown selected. |
 | `fgcolor`, `bgcolor` | `color` | Foreground/background override. |
+| `focus` | `bool` | Bare flag / `true` focuses this field when its window appears; accepts `{{ field }}`. |
 | `onchange` | `#method` | Runs after the edited text has been written into the model. |
 
 ```xml
 <TextField model="name" placeholder="Your name" onchange="#validate"/>
 <TextField model="password" password/>
+<TextField model="search" focus/>
 ```
 
 ## TimePicker

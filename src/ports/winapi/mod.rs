@@ -186,6 +186,8 @@ pub struct Win32Backend {
     pub(super) event_handler: Option<Box<dyn FnMut(&mut Win32Backend, EltId, Event)>>,
     pub(super) pending_outbound: Vec<OutboundUpdate>,
     pub(super) suppress_echo: bool,
+    /// An explicit `focus` request waiting for its window to be shown.
+    pub(super) pending_focus: Option<EltId>,
     pub(super) wake_state: Arc<WakeState>,
     pub(super) root_id: Option<EltId>,
     pub(super) quitting: bool,
@@ -326,6 +328,7 @@ impl Win32Backend {
             event_handler: None,
             pending_outbound: Vec::new(),
             suppress_echo: false,
+            pending_focus: None,
             wake_state: Arc::new(WakeState::new()),
             root_id: None,
             quitting: false,
@@ -391,6 +394,23 @@ impl Win32Backend {
             Some(entry) => entry.top,
             None => self.host,
         }
+    }
+
+    /// Focus the control named by the latest pending `focus` request when its
+    /// native HWND exists. Returns whether a request was applied.
+    pub(super) fn apply_pending_focus(&mut self) -> bool {
+        let Some(id) = self.pending_focus.take() else {
+            return false;
+        };
+        if let Some(&hwnd) = self.widgets.get(&id) {
+            if !hwnd.0.is_null() {
+                unsafe {
+                    let _ = SetFocus(Some(hwnd));
+                }
+                return true;
+            }
+        }
+        false
     }
 
     pub(super) fn font_for(&mut self, hwnd: HWND) -> HFONT {
@@ -704,6 +724,26 @@ impl Win32Backend {
         }
 
         match (kind, value) {
+            (PropKind::Focus, PropValue::Bool(focused)) => {
+                if !matches!(
+                    widget_kind,
+                    Some(WidgetKind::Window | WidgetKind::Container | WidgetKind::Spacer)
+                ) && !widget.0.is_null()
+                {
+                    if focused {
+                        let visible = unsafe { IsWindowVisible(widget).as_bool() };
+                        if visible {
+                            unsafe {
+                                let _ = SetFocus(Some(widget));
+                            }
+                        } else {
+                            self.pending_focus = Some(id);
+                        }
+                    } else if self.pending_focus == Some(id) {
+                        self.pending_focus = None;
+                    }
+                }
+            }
             (PropKind::Text, PropValue::Text(s)) => {
                 if widget_kind == Some(WidgetKind::Window) {
                     return;
@@ -1745,6 +1785,7 @@ impl Services for Win32Backend {
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = SetForegroundWindow(hwnd);
         }
+        self.apply_pending_focus();
         self.modals.push(ModalState {
             top: hwnd,
             accepted: false,

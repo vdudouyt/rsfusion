@@ -157,6 +157,8 @@ pub struct Qt5Backend {
     event_handler: Option<Box<dyn FnMut(&mut Qt5Backend, EltId, Event)>>,
     pending_outbound: Vec<OutboundUpdate>,
     suppress_echo: bool,
+    /// An explicit `focus` request waiting for its window to be shown.
+    pending_focus: Option<EltId>,
     argc: Box<c_int>,
     argv: Box<[*mut c_char; 2]>,
     argv_str: Box<[u8]>,
@@ -208,6 +210,7 @@ impl Qt5Backend {
             event_handler: None,
             pending_outbound: Vec::new(),
             suppress_echo: false,
+            pending_focus: None,
             argc: Box::new(1),
             argv: Box::new([std::ptr::null_mut(); 2]),
             argv_str: b"rsfusion\0".to_vec().into_boxed_slice(),
@@ -665,6 +668,21 @@ impl Qt5Backend {
         }
     }
 
+    /// Focus the widget named by the latest pending `focus` request when its
+    /// native widget exists. Returns whether a request was applied.
+    fn apply_pending_focus(&mut self) -> bool {
+        let Some(id) = self.pending_focus.take() else {
+            return false;
+        };
+        if let Some(&widget) = self.widgets.get(&id) {
+            if !widget.is_null() {
+                unsafe { QWidget_setFocus(widget as *mut QWidget, QT_FOCUS_REASON_OTHER) };
+                return true;
+            }
+        }
+        false
+    }
+
     fn fm(&self) -> *const QFontMetrics {
         self.font_metrics as *const QFontMetrics
     }
@@ -927,6 +945,22 @@ impl Qt5Backend {
             (PropKind::Default, PropValue::Bool(b)) => {
                 if widget_kind == WidgetKind::Button {
                     QPushButton_setDefault(widget as *mut QPushButton, b);
+                }
+            }
+            (PropKind::Focus, PropValue::Bool(focused)) => {
+                if !matches!(
+                    widget_kind,
+                    WidgetKind::Window | WidgetKind::Container | WidgetKind::Spacer
+                ) {
+                    if focused {
+                        if QWidget_isVisibleTo(widget as *const QWidget, std::ptr::null()) {
+                            QWidget_setFocus(widget as *mut QWidget, QT_FOCUS_REASON_OTHER);
+                        } else {
+                            self.pending_focus = Some(id);
+                        }
+                    } else if self.pending_focus == Some(id) {
+                        self.pending_focus = None;
+                    }
                 }
             }
             (PropKind::ShowGrid, PropValue::Bool(show)) => {
@@ -1963,6 +1997,9 @@ impl Services for Qt5Backend {
         if let Some(entry) = self.window_stack.last_mut() {
             entry.on_screen = true;
         }
+        // Qt remembers a widget focused before it is shown and gives it focus
+        // when exec() maps the dialog.
+        self.apply_pending_focus();
         // exec() shows the dialog — with its children already created, they come
         // up with it — and runs a nested event loop until `end_modal`, Esc, or
         // the window manager's close button ends it.
@@ -2581,18 +2618,20 @@ impl Backend for Qt5Backend {
                 QWidget_resize(self.main_window as *mut QWidget, &sz);
             }
             QWidget_show(self.main_window as *mut QWidget);
-            // Give a self-drawn input surface initial keyboard focus so typing
-            // works without clicking it first.
-            let first_self_drawn = self
-                .kinds
-                .iter()
-                .find(|(id, kind)| {
-                    **kind == WidgetKind::SelfDrawn && self.widgets.contains_key(id)
-                })
-                .and_then(|(id, _)| self.widgets.get(id).copied());
-            if let Some(widget) = first_self_drawn {
-                if !widget.is_null() {
-                    QWidget_setFocus(widget as *mut QWidget, QT_FOCUS_REASON_OTHER);
+            // An explicit `focus=` wins; otherwise give a self-drawn input
+            // surface initial keyboard focus so typing works without clicking.
+            if !self.apply_pending_focus() {
+                let first_self_drawn = self
+                    .kinds
+                    .iter()
+                    .find(|(id, kind)| {
+                        **kind == WidgetKind::SelfDrawn && self.widgets.contains_key(id)
+                    })
+                    .and_then(|(id, _)| self.widgets.get(id).copied());
+                if let Some(widget) = first_self_drawn {
+                    if !widget.is_null() {
+                        QWidget_setFocus(widget as *mut QWidget, QT_FOCUS_REASON_OTHER);
+                    }
                 }
             }
             // On screen now: from here the central widget's real size drives

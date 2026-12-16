@@ -795,6 +795,15 @@ impl Ctx {
                     Ok(quote!(#expr.default(#value)))
                 }
             }
+            "focus" => {
+                if exact_expr(value).is_some() {
+                    let value = self.prop_source(value)?;
+                    Ok(quote!(#expr.attr(rsfusion::types::PropKind::Focus, #value)))
+                } else {
+                    let value = bool_value(value)?;
+                    Ok(quote!(#expr.focus(#value)))
+                }
+            }
             "selrange" => {
                 if exact_expr(value).is_some() {
                     let value = self.prop_source(value)?;
@@ -1019,7 +1028,7 @@ fn is_custom_element_attr(key: &str) -> bool {
 fn is_layout_attr(key: &str) -> bool {
     matches!(
         key,
-        "id" | "if"
+        "id" | "if" | "focus"
             | "width"
             | "height"
             | "hstretch"

@@ -1583,6 +1583,18 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
         self.attr(PropKind::Default, value)
     }
 
+    /// `focus`: ask the backend to focus this widget when its window appears.
+    pub fn focus(self, value: bool) -> Self {
+        self.attr(PropKind::Focus, value)
+    }
+
+    /// The bound form of [`focus`](Self::focus).
+    pub fn focus_expr(self, deps: &[usize], f: impl Fn(&S) -> bool + 'static) -> Self {
+        self.attr_expr(PropKind::Focus, deps, move |state| {
+            PropValue::Bool(f(state))
+        })
+    }
+
     pub fn title(mut self, value: impl Into<TextSource<S>>) -> Self {
         let value = value.into();
         if matches!(self.kind, WidgetKind::Window) {

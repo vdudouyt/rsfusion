@@ -414,22 +414,44 @@ impl Ctx {
         let ty: syn::Type = syn::parse_str(&element.name)
             .map_err(|err| format!("invalid widget path `{}`: {err}", element.name))?;
 
-        // Most compound-widget attributes stay compile-time literals. Inside a
-        // repeat, one that names a loop variable is formatted per item at mount.
-        let attrs: Vec<(&str, &str, Option<TokenStream>)> = element
-            .attrs
-            .iter()
-            .map(|(key, value)| {
-                Ok((
-                    key.as_str(),
-                    value.as_str(),
-                    crate::repeat::interpolate_loop(self, value)?,
-                ))
-            })
-            .collect::<Result<_, String>>()?;
+        // Custom-widget attributes are either:
+        // - literal strings parsed by FromAttr (`color="red"`),
+        // - loop interpolations evaluated per item in a repeat,
+        // - state bindings (`editor="{{ editor }}"`), cloned out of the view
+        //   controller into a field marked #[prop(state)].
+        // Layout attributes (`hstretch`, `width`, ...) are consumed by the
+        // surrounding element builder and not passed to the widget.
+        let mut literals: Vec<(&str, &str)> = Vec::new();
+        let mut dynamics: Vec<(&str, TokenStream)> = Vec::new();
+        let mut states: Vec<(&str, Ident)> = Vec::new();
+        for (key, value) in &element.attrs {
+            if is_custom_element_attr(key) {
+                continue;
+            }
+            if let Some(dynamic) = crate::repeat::interpolate_loop(self, value)? {
+                dynamics.push((key.as_str(), dynamic));
+                continue;
+            }
+            if let Some(expr) = exact_expr(value) {
+                let expr = expr.trim();
+                if !expr.contains('.')
+                    && !expr.contains(char::is_whitespace)
+                    && self
+                        .fields
+                        .iter()
+                        .any(|field| field.ident.to_string() == expr)
+                {
+                    let ident: Ident = syn::parse_str(expr)
+                        .map_err(|_| format!("invalid state attribute field `{expr}`"))?;
+                    states.push((key.as_str(), ident));
+                    continue;
+                }
+            }
+            literals.push((key.as_str(), value.as_str()));
+        }
 
-        if attrs.iter().all(|(_, _, dynamic)| dynamic.is_none()) {
-            let attrs = attrs.iter().map(|(key, value, _)| {
+        if dynamics.is_empty() && states.is_empty() {
+            let attrs = literals.into_iter().map(|(key, value)| {
                 let key = LitStr::new(key, Span::call_site());
                 let value = LitStr::new(value, Span::call_site());
                 quote!((#key, #value))
@@ -442,27 +464,56 @@ impl Ctx {
             ));
         }
 
-        let attrs = attrs.iter().map(|(key, value, dynamic)| {
+        let literal_pushes = literals.into_iter().map(|(key, value)| {
             let key = LitStr::new(key, Span::call_site());
-            let value = match dynamic {
-                Some(expr) => quote!(#expr),
-                None => {
-                    let value = LitStr::new(value, Span::call_site());
-                    quote!(::std::string::String::from(#value))
+            let value = LitStr::new(value, Span::call_site());
+            quote!(
+                __rsf_attrs.push((#key, ::std::string::String::from(#value)));
+            )
+        });
+        let dynamic_pushes = dynamics.into_iter().map(|(key, expr)| {
+            let key = LitStr::new(key, Span::call_site());
+            quote!(
+                __rsf_attrs.push((#key, #expr));
+            )
+        });
+        let state_sets = states.into_iter().map(|(key, ident)| {
+            let key_lit = LitStr::new(key, Span::call_site());
+            quote!(
+                {
+                    let __rsf_state_value =
+                        ::std::clone::Clone::clone(&ui.state().#ident);
+                    assert!(
+                        <#ty as rsfusion::decl::FromAttrs>::STATE_PROP_NAMES.contains(&#key_lit),
+                        "custom widget `{}` has no #[prop(state)] attribute `{}`",
+                        ::std::stringify!(#ty),
+                        #key_lit,
+                    );
+                    assert!(
+                        rsfusion::decl::FromAttrs::set_state_attr(
+                            &mut __rsf_widget,
+                            #key_lit,
+                            &__rsf_state_value,
+                        ),
+                        "state attribute `{}` on custom widget `{}` has the wrong type",
+                        #key_lit,
+                        ::std::stringify!(#ty),
+                    );
                 }
-            };
-            quote!((#key, #value))
+            )
         });
         Ok(quote!({
-            let __rsf_attrs = [#(#attrs),*];
-            let __rsf_attrs: ::std::vec::Vec<(&str, &str)> = __rsf_attrs
+            let mut __rsf_attrs: ::std::vec::Vec<(&str, ::std::string::String)> =
+                ::std::vec::Vec::new();
+            #(#literal_pushes)*
+            #(#dynamic_pushes)*
+            let __rsf_attrs_ref: ::std::vec::Vec<(&str, &str)> = __rsf_attrs
                 .iter()
                 .map(|(key, value)| (*key, value.as_str()))
                 .collect();
-            rsfusion::decl::DeclWidget::mount(
-                <#ty as rsfusion::decl::FromAttrs>::from_attrs(&__rsf_attrs),
-                ui,
-            )
+            let mut __rsf_widget = <#ty as rsfusion::decl::FromAttrs>::from_attrs(&__rsf_attrs_ref);
+            #(#state_sets)*
+            rsfusion::decl::DeclWidget::mount(__rsf_widget, ui)
         }))
     }
 

@@ -575,7 +575,26 @@ Use it in a template by qualified path:
 `#[prop]` fields become attributes of the custom tag. Their types are filled
 from the literal attribute text through [`FromAttr`](crate::core::FromAttr):
 `String`, `bool`, the integer types, `f64`, [`Color`](crate::types::Color),
-[`SelRange`](crate::types::SelRange) and `Scalar<T>` are supported. Layout
+[`SelRange`](crate::types::SelRange) and `Scalar<T>` are supported.
+
+A field marked `#[prop(state)]` instead receives a clone of a controller field
+written as `attr="{{ field }}"` on the element. This lets XML custom widgets
+share non-string handles such as `Rc<RefCell<…>>` without global state:
+
+```rust,ignore
+#[derive(Widget)]
+#[widget(draw)]
+struct EditorWidget {
+    #[prop(state)]
+    editor: Rc<RefCell<Editor>>,
+}
+```
+
+```xml
+<crate::EditorWidget editor="{{ editor }}"/>
+```
+
+`Default` supplies the field value when no state attribute is given. Layout
 attributes (`width`, `height`, `hstretch`, `if`, …) are consumed by the layout
 system, not by the widget's `#[prop]` fields.
 

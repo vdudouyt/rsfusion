@@ -295,9 +295,11 @@ struct WidgetField {
     index: usize,
     kind: FieldKind,
     item_ty: Option<proc_macro2::TokenStream>,
+    ty: Type,
     is_prop: bool,
     is_model: bool,
     is_text_prop: bool,
+    is_state_prop: bool,
 }
 
 fn view_fields(input: &DeriveInput) -> Result<Vec<FieldInfo>, String> {
@@ -332,19 +334,19 @@ fn widget_fields(input: &DeriveInput) -> Result<Vec<WidgetField>, String> {
         let mut is_prop = false;
         let mut is_model = false;
         let mut is_text_prop = false;
+        let mut is_state_prop = false;
         let mut is_callback = false;
         let mut is_children = false;
         for attr in &field.attrs {
             if attr.path().is_ident("prop") {
                 is_prop = true;
                 if let Meta::List(list) = &attr.meta {
-                    if list
-                        .tokens
-                        .to_string()
-                        .split(',')
-                        .any(|part| part.trim() == "text")
-                    {
+                    let tokens = list.tokens.to_string();
+                    if tokens.split(',').any(|part| part.trim() == "text") {
                         is_text_prop = true;
+                    }
+                    if tokens.split(',').any(|part| part.trim() == "state") {
+                        is_state_prop = true;
                     }
                 }
             } else if attr.path().is_ident("model") {
@@ -363,9 +365,11 @@ fn widget_fields(input: &DeriveInput) -> Result<Vec<WidgetField>, String> {
             index,
             kind: field_kind(&field.ty),
             item_ty: collection_item_type(&field.ty),
+            ty: field.ty.clone(),
             is_prop,
             is_model,
             is_text_prop,
+            is_state_prop,
         });
     }
     Ok(fields)
@@ -395,14 +399,36 @@ fn widget_from_attrs(
 ) -> proc_macro2::TokenStream {
     let arms = fields
         .iter()
-        .filter(|field| field.is_prop && !field.is_text_prop)
+        .filter(|field| field.is_prop && !field.is_text_prop && !field.is_state_prop)
         .map(|field| {
             let ident = &field.ident;
             let key = LitStr::new(&ident.to_string(), Span::call_site());
             quote!(#key => value.#ident = rsfusion::core::FromAttr::from_attr(raw),)
         });
+    let state_fields: Vec<&WidgetField> =
+        fields.iter().filter(|field| field.is_state_prop).collect();
+    let state_names = state_fields.iter().map(|field| {
+        let key = LitStr::new(&field.ident.to_string(), Span::call_site());
+        quote!(#key)
+    });
+    let state_arms = state_fields.iter().map(|field| {
+        let ident = &field.ident;
+        let key = LitStr::new(&ident.to_string(), Span::call_site());
+        let ty = &field.ty;
+        quote! {
+            #key => {
+                let Some(value) = value.downcast_ref::<#ty>() else {
+                    return false;
+                };
+                self.#ident = ::std::clone::Clone::clone(value);
+                true
+            }
+        }
+    });
     quote! {
         impl #impl_generics rsfusion::decl::FromAttrs for #name #ty_generics #where_clause {
+            const STATE_PROP_NAMES: &'static [&'static str] = &[#(#state_names),*];
+
             fn from_attrs(attrs: &[(&str, &str)]) -> Self {
                 let mut value = <Self as Default>::default();
                 for (name, raw) in attrs {
@@ -412,6 +438,17 @@ fn widget_from_attrs(
                     }
                 }
                 value
+            }
+
+            fn set_state_attr(
+                &mut self,
+                name: &str,
+                value: &dyn ::std::any::Any,
+            ) -> bool {
+                match name {
+                    #(#state_arms,)*
+                    _ => false,
+                }
             }
         }
     }

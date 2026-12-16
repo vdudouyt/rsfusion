@@ -185,8 +185,25 @@ impl ExternalFields {
 /// `#[derive(Widget)]` implements this for both self-drawn widgets and compound
 /// widgets, so the macro can construct `<crate::BarWidget color="red"/>` without
 /// resolving the struct's fields itself.
+///
+/// Besides literal attributes parsed through `FromAttr`, a widget field can be
+/// declared `#[prop(state)]`. Such a field is populated from a controller field
+/// written as `attr="{{ field }}"` on a custom element; the value is cloned out
+/// of the view state at mount time. This is how XML custom elements can receive
+/// shared handles such as `Rc<RefCell<…>>`.
 pub trait FromAttrs: Sized {
+    /// Literal attributes declared on a custom element.
     fn from_attrs(attrs: &[(&str, &str)]) -> Self;
+
+    /// Names of fields declared with `#[prop(state)]`.
+    const STATE_PROP_NAMES: &'static [&'static str] = &[];
+
+    /// Populate one `#[prop(state)]` field from a value cloned out of the view
+    /// controller. Returns `false` when the name is unknown or the value type
+    /// does not match the field's declared type.
+    fn set_state_attr(&mut self, _name: &str, _value: &dyn std::any::Any) -> bool {
+        false
+    }
 }
 
 /// A widget that can be mounted from the macro-generated relation tree.

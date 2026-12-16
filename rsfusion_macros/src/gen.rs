@@ -297,9 +297,6 @@ impl Ctx {
         };
 
         for (key, value) in &element.attrs {
-            if matches!(key.as_str(), "name" | "weight" | "oninit") {
-                continue;
-            }
             if custom && !is_custom_element_attr(key) {
                 continue;
             }
@@ -520,10 +517,12 @@ impl Ctx {
     fn item(&self, child: &Element, expr: TokenStream) -> Result<TokenStream, String> {
         match child.name.as_str() {
             "Option" => {
+                child.reject_unsupported_attrs(&[])?;
                 let text = self.text_source(&child.text)?;
                 Ok(quote!(#expr.option(#text)))
             }
             "Tab" => {
+                child.reject_unsupported_attrs(&["label"])?;
                 let text = match child.attr("label") {
                     Some(label) => self.text_source(label)?,
                     None => self.text_source(&child.text)?,
@@ -531,6 +530,7 @@ impl Ctx {
                 Ok(quote!(#expr.tab(#text)))
             }
             "Column" => {
+                child.reject_unsupported_attrs(&["name", "weight", "width", "align"])?;
                 let name = child
                     .attr("name")
                     .ok_or_else(|| "<Column> needs a name".to_string())?;
@@ -802,6 +802,13 @@ impl Ctx {
                 } else {
                     let value = bool_value(value)?;
                     Ok(quote!(#expr.focus(#value)))
+                }
+            }
+            "oninit" => {
+                if matches!(tag, "MainWindow" | "Dialog") {
+                    Ok(expr)
+                } else {
+                    Err(format!("unsupported attribute `oninit` on <{tag}>"))
                 }
             }
             "selrange" => {

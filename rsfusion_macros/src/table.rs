@@ -38,6 +38,7 @@ pub(crate) fn expand(ctx: &Ctx, element: &Element) -> Result<TokenStream, String
     for child in &element.children {
         match child.name.as_str() {
             "Header" => {
+                child.reject_unsupported_attrs(&[])?;
                 for column in &child.children {
                     if column.name != "Column" {
                         return Err(format!(
@@ -49,6 +50,7 @@ pub(crate) fn expand(ctx: &Ctx, element: &Element) -> Result<TokenStream, String
                 }
             }
             "Row" => {
+                child.reject_unsupported_attrs(&["repeat"])?;
                 let repeat = child.attr("repeat");
                 if repeat.is_some() {
                     if repeated.is_some() {
@@ -199,6 +201,7 @@ fn table_cells(ctx: &Ctx, row: &Element) -> Result<Vec<TokenStream>, String> {
 }
 
 fn table_column(ctx: &Ctx, column: &Element, expr: TokenStream) -> Result<TokenStream, String> {
+    column.reject_unsupported_attrs(&["name", "weight", "width", "align"])?;
     if !column.children.is_empty() {
         return Err("<Column> inside <Header> takes text, not child widgets".to_string());
     }

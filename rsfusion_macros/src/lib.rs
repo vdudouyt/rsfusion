@@ -50,6 +50,7 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
         .ok_or_else(|| "#[view(…)] needs path = \"…\"".to_string())?;
     let (file, contents) = read_view(&path)?;
     let document = xml::parse(&contents)?;
+    validate_structural_attrs(&document)?;
     if children_slot_count(&document) > 0 {
         return Err("<Children/> is only valid in a compound widget template".to_string());
     }
@@ -194,6 +195,7 @@ fn expand_widget(input: DeriveInput) -> Result<proc_macro2::TokenStream, String>
 
     let (file, contents) = read_view(&path)?;
     let document = xml::parse(&contents)?;
+    validate_structural_attrs(&document)?;
     let children_slots = children_slot_count(&document);
     if children_slots > 1 {
         return Err("a compound widget template may contain at most one <Children/>".to_string());
@@ -916,6 +918,32 @@ fn icon_table_reg(
     Ok(quote!(.icon_table(&[#(#entries),*])))
 }
 
+/// Attributes read from structural/non-visual declarations. Anything else on
+/// these tags would otherwise be silently discarded by the XML frontend.
+fn validate_structural_attrs(element: &xml::Element) -> Result<(), String> {
+    let allowed: Option<&[&str]> = match element.name.as_str() {
+        "mpsc" => Some(&["name", "onmessage"]),
+        "Shortcuts" => Some(&[]),
+        "Shortcut" => Some(&["key", "mods", "action"]),
+        "MenuBar" => Some(&[]),
+        "Menu" => Some(&["label", "title", "icon", "tooltip", "shortcut"]),
+        "MenuItem" => Some(&["label", "action", "icon", "tooltip", "shortcut", "checked"]),
+        "Separator" => Some(&[]),
+        "ToolBar" => Some(&["label", "title", "icon", "position", "hidden"]),
+        "TrayIcon" => Some(&["icon", "tooltip", "visible"]),
+        "Icons" => Some(&[]),
+        "Icon" => Some(&["path"]),
+        _ => None,
+    };
+    if let Some(allowed) = allowed {
+        element.reject_unsupported_attrs(allowed)?;
+    }
+    for child in &element.children {
+        validate_structural_attrs(child)?;
+    }
+    Ok(())
+}
+
 fn children_slot_count(element: &xml::Element) -> usize {
     let mut count = usize::from(element.name == "Children");
     for child in &element.children {
@@ -937,4 +965,141 @@ fn compile_error(message: String) -> TokenStream {
     syn::Error::new(Span::call_site(), message)
         .to_compile_error()
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn structural_error(source: &str) -> String {
+        let document = xml::parse(source).expect("parse xml");
+        validate_structural_attrs(&document).expect_err("expected rejected attribute")
+    }
+
+    fn element_error(source: &str) -> String {
+        let document = xml::parse(source).expect("parse xml");
+        let ctx = Ctx::new(Vec::new());
+        ctx.element(&document).expect_err("expected rejected attribute")
+    }
+
+    #[test]
+    fn structural_declarations_reject_unused_attributes() {
+        for (source, expected) in [
+            (
+                r##"<mpsc name="rx" onmessage="#handle" focus/>"##,
+                "unsupported attribute `focus` on <mpsc>",
+            ),
+            (
+                r##"<Shortcuts focus/>"##,
+                "unsupported attribute `focus` on <Shortcuts>",
+            ),
+            (
+                r##"<Shortcut key="A" action="#a" icon="x"/>"##,
+                "unsupported attribute `icon` on <Shortcut>",
+            ),
+            (
+                r##"<MenuBar focus/>"##,
+                "unsupported attribute `focus` on <MenuBar>",
+            ),
+            (
+                r##"<Menu label="File" checked="true"/>"##,
+                "unsupported attribute `checked` on <Menu>",
+            ),
+            (
+                r##"<MenuItem label="Open" focus/>"##,
+                "unsupported attribute `focus` on <MenuItem>",
+            ),
+            (
+                r##"<Separator focus/>"##,
+                "unsupported attribute `focus` on <Separator>",
+            ),
+            (
+                r##"<ToolBar label="Main" focus/>"##,
+                "unsupported attribute `focus` on <ToolBar>",
+            ),
+            (
+                r##"<TrayIcon icon="a.png" focus/>"##,
+                "unsupported attribute `focus` on <TrayIcon>",
+            ),
+            (
+                r##"<Icons focus/>"##,
+                "unsupported attribute `focus` on <Icons>",
+            ),
+            (
+                r##"<Icon path="a.png" focus/>"##,
+                "unsupported attribute `focus` on <Icon>",
+            ),
+        ] {
+            assert_eq!(structural_error(source), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn structural_declarations_accept_their_own_attributes() {
+        let document = xml::parse(
+            r##"
+            <MainWindow oninit="#ready">
+                <MenuBar>
+                    <Menu label="File" title="File" icon="icons/a.png" tooltip="File" shortcut="Ctrl+F">
+                        <MenuItem label="Open" action="#open" icon="icons/o.png" tooltip="Open" shortcut="Ctrl+O" checked="true"/>
+                        <Separator/>
+                    </Menu>
+                </MenuBar>
+                <ToolBar label="Main" title="Main" icon="icons/a.png" position="top" hidden="true"/>
+                <TrayIcon icon="icons/a.png" tooltip="Tray" visible="false"/>
+                <mpsc name="rx" onmessage="#handle"/>
+                <Shortcuts>
+                    <Shortcut key="Q" mods="Ctrl" action="#quit"/>
+                </Shortcuts>
+                <Icons>
+                    <Icon path="icons/a.png"/>
+                </Icons>
+            </MainWindow>
+            "##,
+        )
+        .expect("parse xml");
+        assert_eq!(validate_structural_attrs(&document), Ok(()));
+    }
+
+    #[test]
+    fn item_and_table_children_reject_unused_attributes() {
+        for (source, expected) in [
+            (
+                r##"<MainWindow><ComboBox><Option focus="true"/></ComboBox></MainWindow>"##,
+                "unsupported attribute `focus` on <Option>",
+            ),
+            (
+                r##"<MainWindow><TabBar><Tab label="One" focus="true"/></TabBar></MainWindow>"##,
+                "unsupported attribute `focus` on <Tab>",
+            ),
+            (
+                r##"<MainWindow><Tree><Column name="A" focus="true"/></Tree></MainWindow>"##,
+                "unsupported attribute `focus` on <Column>",
+            ),
+        ] {
+            assert_eq!(element_error(source), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn generic_elements_no_longer_silently_drop_structural_attrs() {
+        for (source, expected) in [
+            (
+                r##"<MainWindow><Button name="go">Go</Button></MainWindow>"##,
+                "unsupported attribute `name` on <Button>",
+            ),
+            (
+                r##"<MainWindow><Button weight="2">Go</Button></MainWindow>"##,
+                "unsupported attribute `weight` on <Button>",
+            ),
+            (
+                r##"<MainWindow><Button oninit="#x">Go</Button></MainWindow>"##,
+                "unsupported attribute `oninit` on <Button>",
+            ),
+        ] {
+            assert_eq!(element_error(source), expected, "{source}");
+        }
+        let root = xml::parse(r##"<MainWindow oninit="#ready"/>"##).expect("parse xml");
+        assert!(Ctx::new(Vec::new()).element(&root).is_ok());
+    }
 }

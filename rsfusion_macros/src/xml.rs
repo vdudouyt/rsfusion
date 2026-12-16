@@ -25,6 +25,20 @@ impl Element {
             .find(|(key, _)| key == name)
             .map(|(_, value)| value.as_str())
     }
+
+    /// Reject any attribute the consumer of this element does not read, rather
+    /// than silently ignoring it during macro expansion.
+    pub fn reject_unsupported_attrs(&self, allowed: &[&str]) -> Result<(), String> {
+        for (key, _) in &self.attrs {
+            if !allowed.contains(&key.as_str()) {
+                return Err(format!(
+                    "unsupported attribute `{key}` on <{}>",
+                    self.name
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 pub fn parse(source: &str) -> Result<Element, String> {

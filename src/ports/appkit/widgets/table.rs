@@ -45,7 +45,7 @@ use objc2_app_kit::{
     NSControlTextEditingDelegate, NSEvent, NSFont, NSFontAttributeName,
     NSForegroundColorAttributeName, NSImage, NSImageView, NSLineBreakMode, NSProgressIndicator,
     NSProgressIndicatorStyle, NSScrollView, NSScrollerStyle, NSTableCellView, NSTableColumn,
-    NSTableColumnResizingOptions, NSTableHeaderView, NSTableView,
+    NSTableColumnResizingOptions, NSTableHeaderView, NSTableRowView, NSTableView,
     NSTableViewColumnAutoresizingStyle, NSTableViewDataSource, NSTableViewDelegate,
     NSTableViewGridLineStyle, NSTextAlignment, NSTextField, NSTitlePosition, NSView,
     NSWindowOrderingMode,
@@ -232,6 +232,20 @@ define_class!(
                     .and_then(|row| state.row_height_overrides.get(&row).copied())
                     .map_or(state.row_height, |height| height as f64)
             })
+        }
+
+        #[unsafe(method(tableView:didAddRowView:forRow:))]
+        fn did_add_row_view(
+            &self,
+            table_view: &NSTableView,
+            _row_view: &NSTableRowView,
+            row: isize,
+        ) {
+            let Ok(row) = usize::try_from(row) else { return };
+            let id = self.ivars().id;
+            self.ivars().with(|backend, id| {
+                raise_row_cells(backend, id, table_view, row);
+            });
         }
 
         #[unsafe(method(tableView:didClickTableColumn:))]
@@ -853,6 +867,10 @@ fn make_cell_view(
     }
     label.setAlignment(markup.align.unwrap_or(column_align));
     view.addSubview(&label);
+    // NSTableCellView recolours its textField outlet for selection; without
+    // this link the label keeps the wrong colour (or vanishes) on a selected
+    // row. The outline view does the same for its cells.
+    unsafe { view.setTextField(Some(&label)) };
     Retained::into_super(view)
 }
 
@@ -1088,7 +1106,7 @@ fn layout_cells(backend: &AppKitBackend, id: EltId, scroll: &NSScrollView, resta
                 (cell.size.height - 4.0).max(1.0),
             ),
         );
-        if !is_direct_subview(child_view, table) {
+        if !is_direct_subview(child_view, table) || restack {
             child_view.removeFromSuperview();
         }
         if restack || !is_direct_subview(child_view, table) {
@@ -1096,6 +1114,30 @@ fn layout_cells(backend: &AppKitBackend, id: EltId, scroll: &NSScrollView, resta
         }
         child_view.setFrame(frame);
         child_view.setHidden(false);
+    }
+}
+
+/// Raise a row's native cell widgets above the row view AppKit just added.
+/// Cell widgets are direct subviews of the table so they scroll with it; the
+/// row view is transparent when unselected, but a selected row paints an opaque
+/// selection background that would otherwise hide the widgets underneath it.
+fn raise_row_cells(backend: &AppKitBackend, id: EltId, table: &NSTableView, row: usize) {
+    let children: Vec<EltId> = with_state(id, |state| {
+        state
+            .cells
+            .iter()
+            .filter(|(&(cell_row, _), _)| cell_row == row)
+            .map(|(_, &child)| child)
+            .collect()
+    });
+    for child in children {
+        let Some(view) = backend.widgets.get(&child) else {
+            continue;
+        };
+        if is_direct_subview(view, table) {
+            view.removeFromSuperview();
+            table.addSubview_positioned_relativeTo(view, NSWindowOrderingMode::Above, None);
+        }
     }
 }
 

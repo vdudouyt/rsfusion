@@ -340,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "rsfusion"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "block2",
  "indextree",
@@ -355,7 +355,7 @@ dependencies = [
 
 [[package]]
 name = "rsfusion_macros"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "proc-macro2",
  "quick-xml",

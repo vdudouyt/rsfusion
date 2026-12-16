@@ -1,13 +1,13 @@
 [package]
 name = "rsfusion"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2021"
 description = "Reactive native look & feel UI framework for Rust with a XUL-like declarative DSL"
 license = "MIT"
 
 [dependencies]
 indextree = "4.8.1"
-rsfusion_macros = { version = "0.1.0", path = "rsfusion_macros" }
+rsfusion_macros = { version = "0.1.1", path = "rsfusion_macros" }
 
 # AppKit is the macOS port's only native dependency. The feature list is the
 # union the whole port needs, kept here so the widget modules never have to

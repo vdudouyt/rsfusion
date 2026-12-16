@@ -2,8 +2,8 @@
 //!
 //! The native icon is `QSystemTrayIcon`; its menu entries reuse [`MenuItem`], so
 //! an action carries the same name it would in a menu bar or context menu. An
-//! entry can name its handler with `action="#method"`, or leave a plain action
-//! name for the controller's `handle_menu_action`.
+//! entry can name its handler with `onpressed="#method"`, or leave a plain
+//! action name for the controller's `handle_menu_action`.
 
 use crate::menu::MenuItem;
 

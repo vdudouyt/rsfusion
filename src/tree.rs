@@ -280,8 +280,8 @@ pub enum Event {
     TabChanged(usize),
     Tick,
     Shortcut(String),
-    /// A native menu-bar action was triggered. The string is the `action=` the
-    /// template gave it (the method name for `action="#method"`), and is
+    /// A native menu-bar action was triggered. The string is the `onpressed=`
+    /// the template gave it (the method name for `onpressed="#method"`), and is
     /// dispatched to the view's action handlers.
     MenuAction(String),
     /// The window's client area changed size; the layout has to be redone.

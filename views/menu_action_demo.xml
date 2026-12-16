@@ -1,8 +1,8 @@
 <MainWindow title="Menu action">
     <MenuBar>
         <Menu label="File">
-            <MenuItem label="Open" action="#open"/>
-            <MenuItem label="Save" action="#save"/>
+            <MenuItem label="Open" onpressed="#open"/>
+            <MenuItem label="Save" onpressed="#save"/>
         </Menu>
     </MenuBar>
     <Text>{{ status }}</Text>

@@ -451,11 +451,11 @@ pub struct Declarative<S: 'static> {
     tool_bar: Option<ToolBarConfig>,
     tray_icon: Option<TrayIconConfig>,
     /// Handlers for individual native menu actions, keyed by their action name.
-    /// The derive macro fills this from `<MenuItem action="#method">`.
+    /// The derive macro fills this from `<MenuItem onpressed="#method">`.
     action_handlers: Vec<(String, Box<dyn Fn(&mut S)>)>,
     /// Dispatches an unclaimed native menu action by name. The derive macro wires
     /// this to the controller's own `handle_menu_action` only when an item has
-    /// a plain `action="name"`.
+    /// a plain `onpressed="name"`.
     menu_action: Option<Box<dyn Fn(&mut S, &str)>>,
     pub(crate) externals: ExternalFields,
     pub(crate) config: Option<WindowConfig>,
@@ -572,8 +572,8 @@ impl<S: 'static> Declarative<S> {
 
     /// Route one native menu action to a controller method.
     ///
-    /// This is what `<MenuItem action="#method">` lowers to, matching
-    /// `<Shortcut action="#method">`. The method name becomes the action key. A
+    /// This is what `<MenuItem onpressed="#method">` lowers to, matching
+    /// `<Shortcut onpressed="#method">`. The method name becomes the action key. A
     /// handler registered here takes precedence over `on_menu_action`.
     pub fn on_action(
         mut self,
@@ -585,7 +585,7 @@ impl<S: 'static> Declarative<S> {
     }
 
     /// Route every native menu action not claimed by `on_action` to one
-    /// controller method. The method receives the plain `action="name"` value.
+    /// controller method. The method receives the plain `onpressed="name"` value.
     pub fn on_menu_action(mut self, handler: fn(&mut S, &str)) -> Self {
         self.menu_action = Some(Box::new(handler));
         self
@@ -635,7 +635,7 @@ impl<S: 'static> Declarative<S> {
         self
     }
 
-    /// `<Shortcut key="Q" mods="Ctrl" action="#quit"/>`.
+    /// `<Shortcut key="Q" mods="Ctrl" onpressed="#quit"/>`.
     ///
     /// `action` is what the backend sends back; the leading `#` is optional.
     /// The handler runs on the UI thread with the controller state.

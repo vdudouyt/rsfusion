@@ -25,7 +25,7 @@ pub trait View {
     fn clear_dirty(&mut self) {}
     fn apply_prop_change(&mut self, _field: usize, _prop: Prop) {}
     fn sync_collections(&mut self, _tree: &mut WidgetTree) {}
-    /// Fallback for native menu actions left as a plain `<MenuItem action="name">`.
+    /// Fallback for native menu actions left as a plain `<MenuItem onpressed="name">`.
     /// The argument is that action name.
     fn handle_menu_action(&mut self, _action: &str) {}
     fn handle_shortcut(&mut self, _action: &str) {}

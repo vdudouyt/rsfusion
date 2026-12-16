@@ -161,9 +161,9 @@ As soon as the messages arrive, ``onmessage`` will be called and any requested U
 Declared as non-visual root-level `<Shortcut>` entries:
 
 ```xml
-<Shortcut key="Q" mods="Ctrl" action="#quit"/>
-<Shortcut key="F"             action="#find"/>
-<Shortcut key="Escape"        action="#cancel"/>
+<Shortcut key="Q" mods="Ctrl" onpressed="#quit"/>
+<Shortcut key="F"             onpressed="#find"/>
+<Shortcut key="Escape"        onpressed="#cancel"/>
 ```
 
 `key` is a character or a named key (`Escape`, `Enter`, `F1`…`F12`, arrows, etc.);
@@ -176,8 +176,8 @@ A top menu bar uses `<MenuBar>` with nested `<Menu label="…">`:
 ```xml
 <MenuBar>
     <Menu label="File">
-        <MenuItem label="Open" action="#open"/>
-        <MenuItem label="Quit" action="#quit"/>
+        <MenuItem label="Open" onpressed="#open"/>
+        <MenuItem label="Quit" onpressed="#quit"/>
     </Menu>
 </MenuBar>
 ```
@@ -186,28 +186,28 @@ A toolbar and a tray icon reuse the same menu-entry vocabulary:
 
 ```xml
 <ToolBar label="Main" position="top">
-    <MenuItem label="Open" action="#open" tooltip="Open a file"/>
+    <MenuItem label="Open" onpressed="#open" tooltip="Open a file"/>
     <Separator/>
-    <MenuItem label="Toggle" action="#toggle" checked="true"/>
+    <MenuItem label="Toggle" onpressed="#toggle" checked="true"/>
 </ToolBar>
 
 <TrayIcon icon="icons/app.png" tooltip="My app">
-    <MenuItem label="Show" action="#show"/>
+    <MenuItem label="Show" onpressed="#show"/>
     <Separator/>
-    <MenuItem label="Quit" action="#quit"/>
+    <MenuItem label="Quit" onpressed="#quit"/>
 </TrayIcon>
 ```
 
-A leaf entry names its controller method with `action="#method"`, matching
+A leaf entry names its controller method with `onpressed="#method"`, matching
 `<Shortcut>`: the method is nullary, and its name (without the `#`) becomes the
-native routing key. A plain `action="name"` is instead passed to one view-wide
+native routing key. A plain `onpressed="name"` is instead passed to one view-wide
 fallback, `handle_menu_action(action)`, which is only needed when at least one
 such entry exists:
 
 ```xml
 <Menu label="File">
-    <MenuItem label="Open" action="#open"/>
-    <MenuItem label="Quit" action="quit"/>
+    <MenuItem label="Open" onpressed="#open"/>
+    <MenuItem label="Quit" onpressed="quit"/>
 </Menu>
 ```
 
@@ -217,7 +217,7 @@ impl App {
         // ...
     }
 
-    // Only entries with a plain action= reach this.
+    // Only entries with a plain onpressed= reach this.
     fn handle_menu_action(&mut self, action: &str) {
         match action {
             "quit" => rsfusion::runner::request_quit(),
@@ -227,7 +227,7 @@ impl App {
 }
 ```
 
-A view whose entries all use `action="#method"` needs no `handle_menu_action` at
+A view whose entries all use `onpressed="#method"` needs no `handle_menu_action` at
 all.
 
 ---
@@ -970,7 +970,7 @@ declarations).
         <!-- the one visual child -->
     </VStack>
 
-    <Shortcut key="Q" mods="Ctrl" action="#quit"/>
+    <Shortcut key="Q" mods="Ctrl" onpressed="#quit"/>
 </MainWindow>
 ```
 
@@ -1011,8 +1011,8 @@ Children are `<MenuItem>`, `<Separator>`, or a nested `<Menu>` for a submenu.
 <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> HMENU | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSMenu | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QMenuBar
 
 `<MenuBar>`, `<ToolBar>` and `<TrayIcon>` are root-level, non-visual
-declarations. A leaf entry can name its handler with `action="#method"`,
-matching `<Shortcut>`. A plain `action="name"` is passed to
+declarations. A leaf entry can name its handler with `onpressed="#method"`,
+matching `<Shortcut>`. A plain `onpressed="name"` is passed to
 `handle_menu_action(action)`, which a view only needs when at least one such
 entry exists.
 
@@ -1021,11 +1021,11 @@ A native menu bar. It has no attributes; its children are `<Menu>` entries.
 ```xml
 <MenuBar>
     <Menu label="File">
-        <MenuItem label="Open" action="#open" shortcut="Ctrl+O"/>
-        <MenuItem label="Quit" action="#quit" shortcut="Ctrl+Q"/>
+        <MenuItem label="Open" onpressed="#open" shortcut="Ctrl+O"/>
+        <MenuItem label="Quit" onpressed="#quit" shortcut="Ctrl+Q"/>
     </Menu>
     <Menu label="Help">
-        <MenuItem label="About" action="#about"/>
+        <MenuItem label="About" onpressed="#about"/>
     </Menu>
 </MenuBar>
 ```
@@ -1132,10 +1132,10 @@ A root-level keyboard shortcut declaration.
 | `action` | `#method` | The handler to call; the leading `#` is required in XML. |
 
 ```xml
-<Shortcut key="Q" mods="Ctrl" action="#quit"/>
-<Shortcut key="S" mods="Ctrl|Shift" action="#save_as"/>
-<Shortcut key="F" action="#find"/>
-<Shortcut key="Escape" action="#cancel"/>
+<Shortcut key="Q" mods="Ctrl" onpressed="#quit"/>
+<Shortcut key="S" mods="Ctrl|Shift" onpressed="#save_as"/>
+<Shortcut key="F" onpressed="#find"/>
+<Shortcut key="Escape" onpressed="#cancel"/>
 ```
 
 On macOS, `Ctrl` means the Command key (the same translation Qt applies).
@@ -1414,7 +1414,7 @@ A native toolbar at the root of a view.
 | `hidden` | `bool` | Start hidden. |
 
 Children are `<MenuItem>` and `<Separator>` entries. Actions use
-`action="#method"` on the leaf, or fall back to `handle_menu_action`.
+`onpressed="#method"` on the leaf, or fall back to `handle_menu_action`.
 
 ## TrayIcon
 
@@ -1429,7 +1429,7 @@ A system-tray/status-bar icon at the root of a view.
 | `visible` | `bool` | Start visible; default true. |
 
 Children are `<MenuItem>` and `<Separator>` entries. Actions use
-`action="#method"` on the leaf, or fall back to `handle_menu_action`.
+`onpressed="#method"` on the leaf, or fall back to `handle_menu_action`.
 
 ## Tree
 

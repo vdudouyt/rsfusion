@@ -544,7 +544,7 @@ fn attr_string(attr: &Attribute, wanted: &str) -> Result<Option<String>, String>
 
 /// Turn `<MenuBar>` into the builder calls that install a native bar. The menu
 /// entries are read at expansion time because they configure the backend, not a
-/// widget node. A leaf with `action="#method"` registers a direct handler;
+/// widget node. A leaf with `onpressed="#method"` registers a direct handler;
 /// everything else falls back to the controller's `handle_menu_action` when one
 /// is needed.
 fn menu_bar_regs(
@@ -624,10 +624,10 @@ fn menu_items_regs(
                     .attr("label")
                     .ok_or_else(|| "<MenuItem> needs a label".to_string())?;
                 let text = LitStr::new(text, Span::call_site());
-                // `action="#method"` mirrors `<Shortcut action="#method"/>`:
+                // `onpressed="#method"` mirrors `<Shortcut onpressed="#method"/>`:
                 // the `#` marks a controller method and the method name becomes
                 // the native action key. A plain string is a fallback action.
-                let action = item.attr("action").unwrap_or("");
+                let action = item.attr("onpressed").unwrap_or("");
                 let (action, method) = match action.strip_prefix('#') {
                     Some(_) => {
                         let method = method_ident(action)?;
@@ -799,8 +799,8 @@ fn shortcut_regs(document: &xml::Element) -> Result<Vec<proc_macro2::TokenStream
             .ok_or_else(|| "<Shortcut> needs a key".to_string())?;
         let mods = shortcut.attr("mods").unwrap_or("");
         let action = shortcut
-            .attr("action")
-            .ok_or_else(|| "<Shortcut> needs an action".to_string())?;
+            .attr("onpressed")
+            .ok_or_else(|| "<Shortcut> needs an onpressed".to_string())?;
         let method = method_ident(action)?;
         let key = LitStr::new(key, Span::call_site());
         let mods = LitStr::new(mods, Span::call_site());
@@ -917,10 +917,10 @@ fn icon_table_reg(
 fn validate_structural_attrs(element: &xml::Element) -> Result<(), String> {
     let allowed: Option<&[&str]> = match element.name.as_str() {
         "mpsc" => Some(&["name", "onmessage"]),
-        "Shortcut" => Some(&["key", "mods", "action"]),
+        "Shortcut" => Some(&["key", "mods", "onpressed"]),
         "MenuBar" => Some(&[]),
         "Menu" => Some(&["label", "title", "icon", "tooltip", "shortcut"]),
-        "MenuItem" => Some(&["label", "action", "icon", "tooltip", "shortcut", "checked"]),
+        "MenuItem" => Some(&["label", "onpressed", "icon", "tooltip", "shortcut", "checked"]),
         "Separator" => Some(&[]),
         "ToolBar" => Some(&["label", "title", "icon", "position", "hidden"]),
         "TrayIcon" => Some(&["icon", "tooltip", "visible"]),
@@ -983,7 +983,15 @@ mod tests {
                 "unsupported attribute `focus` on <mpsc>",
             ),
             (
-                r##"<Shortcut key="A" action="#a" icon="x"/>"##,
+                r##"<Shortcut key="A" action="#a"/>"##,
+                "unsupported attribute `action` on <Shortcut>",
+            ),
+            (
+                r##"<MenuItem label="Open" action="#open"/>"##,
+                "unsupported attribute `action` on <MenuItem>",
+            ),
+            (
+                r##"<Shortcut key="A" onpressed="#a" icon="x"/>"##,
                 "unsupported attribute `icon` on <Shortcut>",
             ),
             (
@@ -1026,13 +1034,13 @@ mod tests {
     #[test]
     fn shortcuts_are_declared_directly_under_the_root() {
         let direct = xml::parse(
-            r##"<MainWindow><Shortcut key="Enter" action="#add_person"/></MainWindow>"##,
+            r##"<MainWindow><Shortcut key="Enter" onpressed="#add_person"/></MainWindow>"##,
         )
         .expect("parse xml");
         assert_eq!(shortcut_regs(&direct).unwrap().len(), 1);
 
         let wrapped = xml::parse(
-            r##"<MainWindow><Shortcuts><Shortcut key="Enter" action="#add_person"/></Shortcuts></MainWindow>"##,
+            r##"<MainWindow><Shortcuts><Shortcut key="Enter" onpressed="#add_person"/></Shortcuts></MainWindow>"##,
         )
         .expect("parse xml");
         assert_eq!(shortcut_regs(&wrapped).unwrap().len(), 0);
@@ -1049,14 +1057,14 @@ mod tests {
             <MainWindow oninit="#ready">
                 <MenuBar>
                     <Menu label="File" title="File" icon="icons/a.png" tooltip="File" shortcut="Ctrl+F">
-                        <MenuItem label="Open" action="#open" icon="icons/o.png" tooltip="Open" shortcut="Ctrl+O" checked="true"/>
+                        <MenuItem label="Open" onpressed="#open" icon="icons/o.png" tooltip="Open" shortcut="Ctrl+O" checked="true"/>
                         <Separator/>
                     </Menu>
                 </MenuBar>
                 <ToolBar label="Main" title="Main" icon="icons/a.png" position="top" hidden="true"/>
                 <TrayIcon icon="icons/a.png" tooltip="Tray" visible="false"/>
                 <mpsc name="rx" onmessage="#handle"/>
-                <Shortcut key="Q" mods="Ctrl" action="#quit"/>
+                <Shortcut key="Q" mods="Ctrl" onpressed="#quit"/>
                 <Icons>
                     <Icon path="icons/a.png"/>
                 </Icons>

@@ -1,8 +1,8 @@
 <MainWindow title="Tray icon demo">
     <TrayIcon tooltip="Rsfusion tray demo">
-        <MenuItem label="Say hello" action="hello"/>
+        <MenuItem label="Say hello" onpressed="hello"/>
         <Separator/>
-        <MenuItem label="Quit" action="quit"/>
+        <MenuItem label="Quit" onpressed="quit"/>
     </TrayIcon>
     <VStack spacing="8">
         <Text>{{ status }}</Text>

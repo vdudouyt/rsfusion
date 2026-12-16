@@ -621,7 +621,7 @@ pub struct MenuItem {
     #[prop]
     pub label: Scalar<String>,
     #[prop]
-    pub action: Scalar<String>,
+    pub onpressed: Scalar<String>,
     /// Optional icon name or embedded `.png` path.
     #[prop]
     pub icon: Scalar<String>,
@@ -678,7 +678,7 @@ pub struct Shortcut {
     #[prop]
     pub mods: Scalar<String>,
     #[prop]
-    pub action: Scalar<String>,
+    pub onpressed: Scalar<String>,
 }
 
 #[derive(Default, Widget)]

@@ -1,9 +1,9 @@
 <MainWindow title="Tool bar demo">
     <ToolBar label="Main">
-        <MenuItem label="Say hello" action="hello" tooltip="Show a greeting"/>
+        <MenuItem label="Say hello" onpressed="hello" tooltip="Show a greeting"/>
         <Separator/>
-        <MenuItem label="Toggle" action="toggle" checked="true"/>
-        <MenuItem label="Quit" action="quit"/>
+        <MenuItem label="Toggle" onpressed="toggle" checked="true"/>
+        <MenuItem label="Quit" onpressed="quit"/>
     </ToolBar>
     <VStack spacing="8">
         <Text>{{ status }}</Text>

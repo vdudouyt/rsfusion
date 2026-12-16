@@ -1,20 +1,20 @@
 <MainWindow title="New widgets">
     <MenuBar>
         <Menu label="File">
-            <MenuItem label="Open" action="open" tooltip="Open a file"/>
+            <MenuItem label="Open" onpressed="open" tooltip="Open a file"/>
             <Separator/>
-            <MenuItem label="Quit" action="quit"/>
+            <MenuItem label="Quit" onpressed="quit"/>
         </Menu>
     </MenuBar>
     <ToolBar label="Main" position="top">
-        <MenuItem label="Open" action="open" tooltip="Open a file"/>
+        <MenuItem label="Open" onpressed="open" tooltip="Open a file"/>
         <Separator/>
-        <MenuItem label="Toggle" action="toggle" checked="true"/>
+        <MenuItem label="Toggle" onpressed="toggle" checked="true"/>
     </ToolBar>
     <TrayIcon tooltip="Rsfusion">
-        <MenuItem label="Show" action="show"/>
+        <MenuItem label="Show" onpressed="show"/>
         <Separator/>
-        <MenuItem label="Quit" action="quit"/>
+        <MenuItem label="Quit" onpressed="quit"/>
     </TrayIcon>
     <VStack spacing="6">
         <Splitter horizontal="true">

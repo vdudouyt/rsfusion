@@ -21,6 +21,11 @@ impl<T> Scalar<T> {
         &self.value
     }
 
+    pub fn get_mut(&mut self) -> &mut T {
+        self.dirty = true;
+        &mut self.value
+    }
+
     pub fn set(&mut self, value: T) {
         self.value = value;
         self.dirty = true;

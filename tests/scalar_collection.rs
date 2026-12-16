@@ -26,6 +26,15 @@ fn scalar_set_marks_dirty() {
 }
 
 #[test]
+fn scalar_get_mut_marks_dirty() {
+    let mut s = Scalar::new(0u32);
+    s.clear_dirty();
+    *s.get_mut() = 10;
+    assert!(s.is_dirty());
+    assert_eq!(s.get(), &10);
+}
+
+#[test]
 fn scalar_default_is_dirty() {
     let s = Scalar::<u32>::default();
     assert!(s.is_dirty());

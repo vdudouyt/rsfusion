@@ -73,6 +73,7 @@ pub(super) fn create(backend: &mut Win32Backend, id: EltId) {
         backend.widgets.insert(id, backend.host);
         backend.kinds.insert(id, WidgetKind::Window);
         backend.hwnd_ids.insert(backend.host.0 as usize, id);
+        support::set_current_scale(support::scale_of(backend.current_top()));
         return;
     }
 
@@ -108,6 +109,7 @@ pub(super) fn create(backend: &mut Win32Backend, id: EltId) {
         on_screen: false,
         min: (0, 0),
     });
+    support::set_current_scale(support::scale_of(dialog));
 }
 
 pub(super) fn apply(

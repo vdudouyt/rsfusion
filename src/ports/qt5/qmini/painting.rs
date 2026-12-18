@@ -1,3 +1,4 @@
+use super::image::QImage;
 use super::strings::*;
 use super::types::*;
 use std::ffi::c_void;
@@ -7,6 +8,12 @@ extern "C" {
 
     #[link_name = "_ZN5QFontD1Ev"]
     pub fn QFont_destroy(this: *mut QFont);
+
+    // QFont::setStyleHint(StyleHint, StyleStrategy) and setFixedPitch(bool).
+    #[link_name = "_ZN5QFont12setStyleHintENS_9StyleHintENS_13StyleStrategyE"]
+    pub fn QFont_setStyleHint(this: *mut QFont, hint: c_int, strategy: c_int);
+    #[link_name = "_ZN5QFont13setFixedPitchEb"]
+    pub fn QFont_setFixedPitch(this: *mut QFont, enable: bool);
 
     // QFontMetrics::QFontMetrics(const QFont &)
     #[link_name = "_ZN12QFontMetricsC1ERK5QFont"]
@@ -88,9 +95,41 @@ extern "C" {
     #[link_name = "_ZN8QPainter7setFontERK5QFont"]
     pub fn QPainter_setFont(this: *mut QPainter, font: *const QFont);
 
-    // QPen(const QColor&) + setWidth — stroke width for line/rect/ellipse.
+    // Clip and state operations.
+    #[link_name = "_ZN8QPainter4saveEv"]
+    pub fn QPainter_save(this: *mut QPainter);
+    #[link_name = "_ZN8QPainter7restoreEv"]
+    pub fn QPainter_restore(this: *mut QPainter);
+    #[link_name = "_ZN8QPainter11setClippingEb"]
+    pub fn QPainter_setClipping(this: *mut QPainter, enabled: bool);
+    #[link_name = "_ZN8QPainter11setClipRectERK5QRectN2Qt13ClipOperationE"]
+    pub fn QPainter_setClipRect(this: *mut QPainter, rect: *const QRect, op: c_int);
+    #[link_name = "_ZN8QPainter13setRenderHintENS_10RenderHintEb"]
+    pub fn QPainter_setRenderHint(this: *mut QPainter, hint: c_int, on: bool);
+    // Rounded rectangles take a QRectF (the QRect overload is header-inline).
+    #[link_name = "_ZN8QPainter15drawRoundedRectERK6QRectFddN2Qt8SizeModeE"]
+    pub fn QPainter_drawRoundedRect(
+        this: *mut QPainter,
+        rect: *const QRectF,
+        x_radius: f64,
+        y_radius: f64,
+        mode: c_int,
+    );
+    // drawImage(target QRectF, image, source QRectF, conversion flags).
+    #[link_name = "_ZN8QPainter9drawImageERK6QRectFRK6QImageS2_6QFlagsIN2Qt19ImageConversionFlagEE"]
+    pub fn QPainter_drawImage(
+        this: *mut QPainter,
+        target: *const QRectF,
+        image: *const QImage,
+        source: *const QRectF,
+        flags: c_int,
+    );
+
+    // QPen(const QColor&) / QPen(Qt::PenStyle) + setWidth.
     #[link_name = "_ZN4QPenC1ERK6QColor"]
     pub fn QPen_initColor(this: *mut QPen, color: *const QColor);
+    #[link_name = "_ZN4QPenC1EN2Qt8PenStyleE"]
+    pub fn QPen_initStyle(this: *mut QPen, style: c_int);
     #[link_name = "_ZN4QPen8setWidthEi"]
     pub fn QPen_setWidth(this: *mut QPen, width: c_int);
     #[link_name = "_ZN4QPenD1Ev"]

@@ -10,11 +10,15 @@
 
 #include <QApplication>
 #include <QEvent>
+#include <QFontDatabase>
+#include <QFontInfo>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QPalette>
 #include <QStyle>
 #include <QString>
+#include <QStringList>
 #include <QByteArray>
 #include <QWheelEvent>
 #include <QWidget>
@@ -94,6 +98,65 @@ int rsf_qt_input_preedit_cursor(const void *event) {
         }
     }
     return -1;
+}
+
+// Resolved colour for one QPalette role of `widget` (or the application
+// palette when null). Returns 1 when the colour is valid.
+int rsf_qt_theme_color(const void *widget, int role, int *r, int *g, int *b) {
+    QPalette pal = widget != nullptr
+        ? static_cast<const QWidget *>(widget)->palette()
+        : QApplication::palette();
+    const QColor color = pal.color(static_cast<QPalette::ColorRole>(role));
+    if (!color.isValid()) {
+        return 0;
+    }
+    if (r != nullptr) *r = color.red();
+    if (g != nullptr) *g = color.green();
+    if (b != nullptr) *b = color.blue();
+    return 1;
+}
+
+// Family (UTF-8) and pixel size of the application's UI font or Qt's system
+// fixed-pitch font. `copyQString` returns the full UTF-8 length, so callers
+// can detect truncation. For the fixed-pitch request, verify the resolved font
+// actually reports fixedPitch() and fall back through known monospace families
+// when Qt's default alias resolves to a proportional face.
+int rsf_qt_theme_font(int fixed, char *out, int cap, int *pixel_size) {
+    if (!fixed) {
+        const QFont font = QApplication::font();
+        const QFontInfo info(font);
+        if (pixel_size != nullptr) {
+            *pixel_size = info.pixelSize();
+        }
+        return copyQString(info.family(), out, cap);
+    }
+
+    QFont chosen = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    QFontInfo chosen_info(chosen);
+    QString family = chosen_info.family();
+    if (!chosen_info.fixedPitch()) {
+        const QStringList candidates = QStringList()
+            << QStringLiteral("monospace")
+            << QStringLiteral("DejaVu Sans Mono")
+            << QStringLiteral("Liberation Mono")
+            << QStringLiteral("Noto Sans Mono")
+            << QStringLiteral("Courier New")
+            << QStringLiteral("Courier");
+        for (const QString &name : candidates) {
+            QFont candidate(name);
+            QFontInfo candidate_info(candidate);
+            if (candidate_info.fixedPitch()) {
+                chosen = candidate;
+                chosen_info = candidate_info;
+                family = candidate_info.family();
+                break;
+            }
+        }
+    }
+    if (pixel_size != nullptr) {
+        *pixel_size = chosen_info.pixelSize();
+    }
+    return copyQString(family, out, cap);
 }
 
 // QStyledItemDelegate insets a cell's text by the style's focus margin + 1

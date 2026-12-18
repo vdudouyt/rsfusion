@@ -111,6 +111,86 @@ pub struct AppKitBackend {
     quitting: bool,
 }
 
+fn appkit_palette() -> Option<crate::theme::Palette> {
+    fn color_of(color: Retained<NSColor>) -> Option<Color> {
+        let srgb = color.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())?;
+        let (mut r, mut g, mut b, mut a) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        unsafe {
+            srgb.getRed_green_blue_alpha(&mut r, &mut g, &mut b, &mut a);
+        }
+        let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        Some(Color::Custom(byte(r), byte(g), byte(b)))
+    }
+    Some(crate::theme::Palette {
+        foreground: color_of(NSColor::labelColor())?,
+        background: color_of(NSColor::windowBackgroundColor())?,
+        surface: color_of(NSColor::textBackgroundColor())?,
+        border: color_of(NSColor::separatorColor())?,
+        muted_foreground: color_of(NSColor::secondaryLabelColor())?,
+        accent: color_of(NSColor::controlAccentColor())?,
+        selection: color_of(NSColor::selectedTextBackgroundColor())?,
+        link: color_of(NSColor::linkColor())?,
+        error: color_of(NSColor::systemRedColor())?,
+        success: color_of(NSColor::systemGreenColor())?,
+    })
+}
+
+fn appkit_measure_text(font: &crate::canvas::FontSpec, text: &str) -> (i32, i32) {
+    widgets::measure_text_canvas(font, text)
+}
+
+fn appkit_font_metrics(font: &crate::canvas::FontSpec) -> crate::canvas::FontMetrics {
+    widgets::font_metrics_canvas(font)
+}
+
+fn resolve_theme() -> crate::theme::Theme {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return crate::theme::Theme::light();
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let appearance = app.effectiveAppearance();
+    let name = appearance.name().to_string();
+    let dark = name.contains("Dark");
+    let mut theme = if dark {
+        crate::theme::Theme::dark()
+    } else {
+        crate::theme::Theme::light()
+    };
+
+    let result = Arc::new(Mutex::new(None));
+    let slot = Arc::clone(&result);
+    let block: block2::RcBlock<dyn Fn()> = block2::RcBlock::new(move || {
+        *slot.lock().expect("theme palette lock poisoned") = appkit_palette();
+    });
+    appearance.performAsCurrentDrawingAppearance(&block);
+    if let Some(palette) = result.lock().expect("theme palette lock poisoned").take() {
+        theme.palette = palette;
+    }
+
+    let system_font = NSFont::systemFontOfSize(NSFont::systemFontSize());
+    let family = system_font
+        .familyName()
+        .map(|name| name.to_string())
+        .unwrap_or_default();
+    let size = system_font.pointSize().round().max(1.0) as i32;
+    theme.ui_font = crate::canvas::FontSpec {
+        family,
+        size,
+        bold: false,
+        italic: false,
+        underline: false,
+    };
+    theme.monospace_font = crate::canvas::FontSpec {
+        family: "Menlo".to_string(),
+        size,
+        bold: false,
+        italic: false,
+        underline: false,
+    };
+    theme.dark = dark;
+    theme
+}
+
 impl AppKitBackend {
     pub fn new() -> Self {
         let mtm =
@@ -361,6 +441,7 @@ impl AppKitBackend {
             self.window_stack.retain(|&entry| entry != id);
         }
         if let Some(view) = self.widgets.remove(&id) {
+            widgets::forget_self_drawn_widget(&view);
             view.removeFromSuperview();
         }
         self.kinds.remove(&id);
@@ -575,6 +656,13 @@ extern "C" fn wake_trampoline(context: *mut c_void) {
 
 impl Drop for AppKitBackend {
     fn drop(&mut self) {
+        // Detach every native view from this backend before its storage goes
+        // away; AppKit can still deliver draw/input callbacks while the
+        // window's view hierarchy is being torn down.
+        for view in self.widgets.values() {
+            widgets::forget_self_drawn_widget(view);
+        }
+        widgets::clear_self_drawn();
         *self.wake_state.backend.lock().expect("wake mutex poisoned") = 0;
     }
 }
@@ -819,6 +907,14 @@ impl Services for AppKitBackend {
         WindowHandle(Retained::as_ptr(&self.main_window) as usize)
     }
 
+    fn theme(&self) -> crate::theme::Theme {
+        resolve_theme()
+    }
+
+    fn theme_refresher(&self) -> Option<fn() -> crate::theme::Theme> {
+        Some(resolve_theme)
+    }
+
     fn style_name(&self) -> String {
         let name = self.app.effectiveAppearance().name().to_string();
         if name.contains("Dark") {
@@ -847,19 +943,23 @@ impl Services for AppKitBackend {
         (size.width.round() as i32, size.height.round() as i32)
     }
 
+    fn text_metrics_resolver(&self) -> Option<crate::canvas::TextMetricsResolver> {
+        Some((appkit_measure_text, appkit_font_metrics))
+    }
+
     fn measure_text(
         &self,
         font: &crate::canvas::FontSpec,
         text: &str,
     ) -> (i32, i32) {
-        widgets::measure_text_canvas(font, text)
+        appkit_measure_text(font, text)
     }
 
     fn font_metrics(
         &self,
         font: &crate::canvas::FontSpec,
     ) -> crate::canvas::FontMetrics {
-        widgets::font_metrics_canvas(font)
+        appkit_font_metrics(font)
     }
 
     fn content_size(&self) -> Option<(i32, i32)> {

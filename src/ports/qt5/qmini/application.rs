@@ -121,6 +121,25 @@ extern "C" {
     #[link_name = "_ZNK10QClipboard4textENS_4ModeE"]
     pub fn QClipboard_text(ret: *mut QString, this: *const c_void, mode: c_int);
 
+    // --- Theme introspection helpers (qt_helpers.cpp) ---
+    // Resolved palette colour of `widget` (or the application palette when
+    // null) for a QPalette::ColorRole. Returns 1 when valid.
+    pub fn rsf_qt_theme_color(
+        widget: *const c_void,
+        role: c_int,
+        r: *mut c_int,
+        g: *mut c_int,
+        b: *mut c_int,
+    ) -> c_int;
+    // Family (UTF-8) and pixel size of the system UI (`fixed == 0`) or
+    // fixed-pitch (`fixed != 0`) font. Returns the full UTF-8 byte length.
+    pub fn rsf_qt_theme_font(
+        fixed: c_int,
+        out: *mut c_char,
+        cap: c_int,
+        pixel_size: *mut c_int,
+    ) -> c_int;
+
     /// QCursor::pos() -> QPoint (8-byte trivial, returned in rax)
     #[link_name = "_ZN7QCursor3posEv"]
     pub fn QCursor_pos() -> QPoint;

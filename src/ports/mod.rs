@@ -111,6 +111,27 @@ pub trait Services {
         (100, 24)
     }
 
+    /// The resolved OS palette and default fonts. Backends override this with
+    /// the platform's own theme where practical; the default is the light
+    /// fallback used by headless/dummy backends.
+    fn theme(&self) -> crate::theme::Theme {
+        crate::theme::Theme::light()
+    }
+
+    /// A resolver that can refresh the cached theme from the OS without
+    /// borrowing the backend. Native backends return a platform function;
+    /// headless/custom backends keep their initial snapshot.
+    fn theme_refresher(&self) -> Option<fn() -> crate::theme::Theme> {
+        None
+    }
+
+    /// Backend-free text measurement callbacks installed into `Canvas` for the
+    /// duration of a run. Native ports return static font-engine functions;
+    /// headless/custom backends leave it `None` for deterministic fallback.
+    fn text_metrics_resolver(&self) -> Option<crate::canvas::TextMetricsResolver> {
+        None
+    }
+
     /// Measure text in `font` for self-drawn canvas drawing. Backends implement
     /// this with their real font engine; the default keeps headless backends
     /// working with deterministic metrics.

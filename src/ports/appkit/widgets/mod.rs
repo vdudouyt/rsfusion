@@ -129,7 +129,6 @@ pub(super) fn query(
         Some(WidgetKind::ScrollBar) => scroll_bar::query(backend, id, view, what),
         Some(WidgetKind::TextArea) => text_area::query(backend, id, view, what),
         Some(WidgetKind::Table) => table::query(backend, id, view, what),
-        Some(WidgetKind::SelfDrawn) => self_drawn::query(backend, id, view, what),
         Some(WidgetKind::Tree) => Some(match what {
             QueryKind::SizeHint => (200, 150),
             QueryKind::MinSizeHint => (80, 60),
@@ -148,6 +147,14 @@ pub(super) fn set_table_cell(
     column: usize,
 ) {
     table::set_cell(backend, table, child, row, column);
+}
+
+pub(super) fn forget_self_drawn_widget(view: &NSView) {
+    self_drawn::detach(view);
+}
+
+pub(super) fn clear_self_drawn() {
+    self_drawn::clear();
 }
 
 pub(super) fn forget_table_widget(backend: &mut AppKitBackend, id: EltId) {

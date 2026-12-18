@@ -22,25 +22,34 @@ use crate::canvas::DrawCommand;
 use crate::input::{InputEvent, InputModifiers, KeyEvent, MouseButton};
 use crate::shortcut::Key;
 use crate::tree::{EltId, Event};
-use crate::types::{Color, PropKind, PropValue, QueryKind};
+use crate::types::{Color, PropKind, PropValue};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
-use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSBezierPath, NSColor, NSFont, NSFontAttributeName, NSFontWeightBold, NSFontWeightRegular,
-    NSForegroundColorAttributeName, NSEvent, NSEventModifierFlags, NSStringDrawing,
+    NSBezierPath, NSBitmapFormat, NSBitmapImageRep, NSColor, NSCompositingOperation,
+    NSDeviceRGBColorSpace, NSFont, NSFontAttributeName, NSFontWeightRegular,
+    NSFontManager, NSFontTraitMask, NSForegroundColorAttributeName, NSGraphicsContext, NSImage,
+    NSImageInterpolation, NSImageRep, NSEvent, NSEventModifierFlags, NSStringDrawing,
     NSTextInputClient, NSView,
 };
 use objc2_foundation::{
-    NSArray, NSAttributedString, NSAttributedStringKey, NSDictionary, NSNotFound, NSPoint,
-    NSRange, NSRect, NSSize, NSString, NSObjectProtocol,
+    NSArray, NSAttributedString, NSAttributedStringKey, NSDictionary, NSInteger, NSNotFound,
+    NSPoint, NSRange, NSRect, NSSize, NSString, NSObjectProtocol,
 };
+
+/// An image prepared once per Canvas prop update, reused across repaints.
+struct CachedImage {
+    size: NSSize,
+    image: Retained<NSImage>,
+}
 
 /// The canvas one element was last told to show.
 struct CanvasState {
     width: i32,
     height: i32,
     commands: Vec<DrawCommand>,
+    images: HashMap<usize, CachedImage>,
 }
 
 thread_local! {
@@ -102,10 +111,11 @@ define_class!(
         #[unsafe(method(drawRect:))]
         fn draw(&self, _dirty: NSRect) {
             let id = self.ivars().id;
+            let theme = crate::theme::cached_shared();
             CANVASES.with(|canvases| {
                 let canvases = canvases.borrow();
                 if let Some(canvas) = canvases.get(&id) {
-                    draw_canvas(canvas);
+                    draw_canvas(canvas, theme.as_ref());
                 }
             });
         }
@@ -451,28 +461,26 @@ fn named_key(code: u16) -> Option<Key> {
     })
 }
 
-/// The canvas is a fixed picture, so both hints are its declared size. Before
-/// the first `Canvas` arrives there is nothing to measure and the backend's
-/// fallback applies.
-pub(super) fn query(
-    _backend: &AppKitBackend,
-    id: EltId,
-    _view: &NSView,
-    what: QueryKind,
-) -> Option<(i32, i32)> {
+/// Stop a native self-drawn view from calling back into a backend that is
+/// being destroyed or has been destroyed.
+pub(super) fn detach(view: &NSView) {
+    if let Some(view) = view.downcast_ref::<SelfDrawnView>() {
+        view.ivars().backend.set(0);
+        let id = view.ivars().id;
+        // A destroyed/replaced row's CanvasState owns cached commands and
+        // NSImage representations; drop it with the view instead of leaving an
+        // inert entry until backend teardown.
+        CANVASES.with(|canvases| {
+            canvases.borrow_mut().remove(&id);
+        });
+    }
+}
+
+/// Drop cached canvas commands once the backend owning their views is gone.
+pub(super) fn clear() {
     CANVASES.with(|canvases| {
-        canvases
-            .borrow()
-            .get(&id)
-            .map(|canvas| {
-                if what == QueryKind::MinSizeHint {
-                    (canvas.width.min(80), canvas.height.min(48))
-                } else {
-                    (canvas.width, canvas.height)
-                }
-            })
-            .filter(|(width, height)| *width > 0 || *height > 0)
-    })
+        canvases.borrow_mut().clear();
+    });
 }
 
 pub(super) fn create(backend: &mut AppKitBackend, id: EltId, parent: &NSView) -> Retained<NSView> {
@@ -497,15 +505,43 @@ pub(super) fn apply(
 ) -> bool {
     match (prop, value) {
         (PropKind::Canvas, PropValue::Canvas(width, height, commands)) => {
+            let mut previous = CANVASES.with(|canvases| {
+                canvases
+                    .borrow_mut()
+                    .remove(&id)
+                    .map(|old| old.images)
+                    .unwrap_or_default()
+            });
+            let mut images = HashMap::new();
+            for command in commands {
+                if let DrawCommand::Image { image, .. } = command {
+                    let key = image.cache_key();
+                    if !images.contains_key(&key) {
+                        if let Some(cached) = previous.remove(&key) {
+                            images.insert(key, cached);
+                        } else if let Some(ns_image) = make_ns_image(image) {
+                            images.insert(
+                                key,
+                                CachedImage {
+                                    size: NSSize::new(
+                                        image.width() as f64,
+                                        image.height() as f64,
+                                    ),
+                                    image: ns_image,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+            let state = CanvasState {
+                width: *width,
+                height: *height,
+                commands: commands.clone(),
+                images,
+            };
             CANVASES.with(|canvases| {
-                canvases.borrow_mut().insert(
-                    id,
-                    CanvasState {
-                        width: *width,
-                        height: *height,
-                        commands: commands.clone(),
-                    },
-                );
+                canvases.borrow_mut().insert(id, state);
             });
             NSView::setNeedsDisplay(view, true);
             true
@@ -514,7 +550,7 @@ pub(super) fn apply(
     }
 }
 
-fn draw_canvas(canvas: &CanvasState) {
+fn draw_canvas(canvas: &CanvasState, theme: &crate::theme::Theme) {
     let width = canvas.width.max(0);
     let height = canvas.height.max(0);
     let bounds = NSRect::new(
@@ -522,12 +558,13 @@ fn draw_canvas(canvas: &CanvasState) {
         NSSize::new(width as f64, height as f64),
     );
 
-    // Qt fills the whole canvas white before running the commands.
-    NSColor::whiteColor().setFill();
+    let backdrop = ns_color(theme.palette.background);
+    let mut clip_rects: Vec<NSRect> = Vec::new();
+    backdrop.setFill();
     NSBezierPath::fillRect(bounds);
 
-    let mut stroke = NSColor::blackColor();
-    let mut fill = NSColor::whiteColor();
+    let mut stroke = ns_color(theme.palette.foreground);
+    let mut fill = ns_color(theme.palette.background);
     let mut stroke_width = 1.0f64;
     let mut current_font = NSFont::systemFontOfSize(12.0);
     let mut current_underline = false;
@@ -535,8 +572,8 @@ fn draw_canvas(canvas: &CanvasState) {
     for command in &canvas.commands {
         match command {
             DrawCommand::Clear(color) => {
-                ns_color(*color).setFill();
-                NSBezierPath::fillRect(bounds);
+                let color = ns_color(*color);
+                fill_rect_ignoring_canvas_clip(bounds, &color, &clip_rects);
             }
             DrawCommand::SetColor(color) => stroke = ns_color(*color),
             DrawCommand::SetFill(color) => fill = ns_color(*color),
@@ -584,6 +621,55 @@ fn draw_canvas(canvas: &CanvasState) {
                     path.stroke();
                 }
             }
+            DrawCommand::RoundRect {
+                x,
+                y,
+                w,
+                h,
+                radius,
+                fill: do_fill,
+            } => {
+                let radius = (*radius).max(0) as f64;
+                let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
+                    rect(*x, *y, *w, *h),
+                    radius,
+                    radius,
+                );
+                if *do_fill {
+                    fill.setFill();
+                    path.fill();
+                } else {
+                    path.setLineWidth(stroke_width);
+                    stroke.setStroke();
+                    path.stroke();
+                }
+            }
+            DrawCommand::PushClip { x, y, w, h } => {
+                let clip_rect = if *w <= 0 || *h <= 0 {
+                    NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0))
+                } else {
+                    rect(*x, *y, *w, *h)
+                };
+                NSGraphicsContext::saveGraphicsState_class();
+                NSBezierPath::clipRect(clip_rect);
+                clip_rects.push(clip_rect);
+            }
+            DrawCommand::PopClip => {
+                if clip_rects.pop().is_some() {
+                    NSGraphicsContext::restoreGraphicsState_class();
+                }
+            }
+            DrawCommand::Image {
+                image,
+                x,
+                y,
+                w,
+                h,
+            } => {
+                if let Some(cached) = canvas.images.get(&image.cache_key()) {
+                    draw_ns_image(&cached.image, cached.size, *x, *y, *w, *h);
+                }
+            }
             DrawCommand::SetFont(font) => {
                 current_underline = font.underline;
                 current_font = canvas_font(font);
@@ -619,39 +705,120 @@ fn draw_canvas(canvas: &CanvasState) {
             }
         }
     }
+    while clip_rects.pop().is_some() {
+        NSGraphicsContext::restoreGraphicsState_class();
+    }
+}
+
+/// Fill the whole canvas while ignoring only the canvas' own clip stack. The
+/// view/window/dirty-rect clip from AppKit is preserved by unwinding exactly
+/// the graphics states pushed by `PushClip`, filling, and replaying them.
+fn fill_rect_ignoring_canvas_clip(bounds: NSRect, color: &NSColor, clip_rects: &[NSRect]) {
+    for _ in 0..clip_rects.len() {
+        NSGraphicsContext::restoreGraphicsState_class();
+    }
+    color.setFill();
+    NSBezierPath::fillRect(bounds);
+    for clip_rect in clip_rects {
+        NSGraphicsContext::saveGraphicsState_class();
+        NSBezierPath::clipRect(*clip_rect);
+    }
+}
+
+fn make_ns_image(image: &crate::canvas::RgbaImage) -> Option<Retained<NSImage>> {
+    if image.is_empty() {
+        return None;
+    }
+    let iw = image.width() as NSInteger;
+    let ih = image.height() as NSInteger;
+    let rep = unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bitmapFormat_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(),
+            std::ptr::null_mut(),
+            iw,
+            ih,
+            8,
+            4,
+            true,
+            false,
+            NSDeviceRGBColorSpace,
+            NSBitmapFormat::AlphaNonpremultiplied,
+            iw * 4,
+            32,
+        )
+    }?;
+    let data = rep.bitmapData();
+    if data.is_null() {
+        return None;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(image.rgba().as_ptr(), data, image.rgba().len());
+    }
+    let rep: Retained<NSImageRep> = Retained::into_super(rep);
+    let ns_image = NSImage::initWithSize(
+        NSImage::alloc(),
+        NSSize::new(image.width() as f64, image.height() as f64),
+    );
+    ns_image.addRepresentation(&rep);
+    Some(ns_image)
+}
+
+fn draw_ns_image(image: &NSImage, size: NSSize, x: i32, y: i32, w: i32, h: i32) {
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let Some(context) = NSGraphicsContext::currentContext() else {
+        return;
+    };
+    context.saveGraphicsState();
+    context.setImageInterpolation(NSImageInterpolation::High);
+    unsafe {
+        image.drawInRect_fromRect_operation_fraction_respectFlipped_hints(
+            rect(x, y, w, h),
+            NSRect::new(NSPoint::new(0.0, 0.0), size),
+            NSCompositingOperation::SourceOver,
+            1.0,
+            true,
+            None,
+        );
+    }
+    context.restoreGraphicsState();
 }
 
 /// Build an AppKit font from a canvas font description.
 pub(super) fn canvas_font(font: &crate::canvas::FontSpec) -> Retained<NSFont> {
-    if font.family.is_empty() && font.size <= 0 && !font.bold && !font.italic {
-        return NSFont::systemFontOfSize(12.0);
-    }
     let size = if font.size > 0 { font.size } else { 12 } as f64;
-    let monospace = font.family.is_empty() || font.family.eq_ignore_ascii_case("monospace");
-    if monospace {
-        if font.italic {
-            let name = if font.bold {
-                "Menlo-BoldItalic"
-            } else {
-                "Menlo-Italic"
-            };
-            if let Some(font) = NSFont::fontWithName_size(&NSString::from_str(name), size) {
-                return font;
-            }
+    let manager = MainThreadMarker::new().map(NSFontManager::sharedFontManager);
+    let add_traits = |base: Retained<NSFont>| -> Retained<NSFont> {
+        let Some(manager) = &manager else {
+            return base;
+        };
+        let mut out = base;
+        if font.bold {
+            out = manager.convertFont_toHaveTrait(&out, NSFontTraitMask::BoldFontMask);
         }
-        return NSFont::monospacedSystemFontOfSize_weight(
-            size,
-            if font.bold {
-                unsafe { NSFontWeightBold }
-            } else {
-                unsafe { NSFontWeightRegular }
-            },
-        );
+        if font.italic {
+            out = manager.convertFont_toHaveTrait(&out, NSFontTraitMask::ItalicFontMask);
+        }
+        out
+    };
+
+    if font.family.eq_ignore_ascii_case("monospace") {
+        let base = NSFont::fontWithName_size(&NSString::from_str("Menlo"), size).unwrap_or_else(|| {
+            NSFont::monospacedSystemFontOfSize_weight(size, unsafe { NSFontWeightRegular })
+        });
+        return add_traits(base);
     }
-    if let Some(font) = NSFont::fontWithName_size(&NSString::from_str(&font.family), size) {
-        return font;
+    if font.family.is_empty()
+        || font.family.eq_ignore_ascii_case("sans-serif")
+        || font.family.eq_ignore_ascii_case("system-ui")
+    {
+        return add_traits(NSFont::systemFontOfSize(size));
     }
-    NSFont::systemFontOfSize(size)
+    if let Some(base) = NSFont::fontWithName_size(&NSString::from_str(&font.family), size) {
+        return add_traits(base);
+    }
+    add_traits(NSFont::systemFontOfSize(size))
 }
 
 pub(super) fn font_metrics_canvas(
@@ -704,7 +871,7 @@ fn ns_color(color: Color) -> Retained<NSColor> {
         Color::Red => NSColor::redColor(),
         Color::Green => NSColor::greenColor(),
         Color::Blue => NSColor::blueColor(),
-        Color::Custom(red, green, blue) => NSColor::colorWithCalibratedRed_green_blue_alpha(
+        Color::Custom(red, green, blue) => NSColor::colorWithSRGBRed_green_blue_alpha(
             red as f64 / 255.0,
             green as f64 / 255.0,
             blue as f64 / 255.0,

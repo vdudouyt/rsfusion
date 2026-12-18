@@ -2,6 +2,7 @@
 //! geometry, colours and the low/high word unpacking Win32 messages use.
 
 use crate::types::{Color, Rect};
+use std::cell::Cell;
 use windows::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{GetDC, ReleaseDC, HDC};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -27,6 +28,28 @@ pub fn loword(v: usize) -> u32 {
 
 pub fn hiword(v: usize) -> u32 {
     ((v as u32) >> 16) & 0xffff
+}
+
+thread_local! {
+    /// Scale of the Win32 window currently receiving events/drawing. Canvas
+    /// text measurement uses this from its backend-free resolver so it matches
+    /// the window's own DPI without borrowing the backend.
+    static CURRENT_SCALE: Cell<f32> = const { Cell::new(0.0) };
+}
+
+pub(super) fn set_current_scale(scale: f32) {
+    if scale.is_finite() && scale > 0.0 {
+        CURRENT_SCALE.with(|cell| cell.set(scale));
+    }
+}
+
+pub(super) fn current_scale() -> f32 {
+    let scale = CURRENT_SCALE.with(|cell| cell.get());
+    if scale > 0.0 {
+        scale
+    } else {
+        screen_scale()
+    }
 }
 
 /// Logical-to-physical scale for a window. 1.0 at 96 DPI.

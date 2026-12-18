@@ -362,6 +362,7 @@ impl Win32Backend {
             .window
             .lock()
             .expect("win32 wake mutex poisoned") = Some(wake_hwnd.0 as usize);
+        support::set_current_scale(support::scale_of(main));
         backend
     }
 
@@ -370,6 +371,7 @@ impl Win32Backend {
     }
 
     pub fn fire_event(&mut self, id: EltId, event: Event) {
+        support::set_current_scale(support::scale_of(self.current_top()));
         let Some(handler) = self.event_handler.as_mut() else {
             return;
         };
@@ -1272,6 +1274,7 @@ impl Win32Backend {
             );
         }
         self.fonts.clear();
+        support::set_current_scale(support::scale_of(hwnd));
         if let Some(root) = self.root_id {
             self.fire_event(root, Event::Resized);
         }
@@ -1438,6 +1441,133 @@ impl Drop for Win32Backend {
         }
         clear_backend_ptr();
     }
+}
+
+fn current_platform_theme() -> crate::theme::Theme {
+    let sys = |index: SYS_COLOR_INDEX| -> Color {
+        let value = COLORREF(unsafe { GetSysColor(index) });
+        support::color_from_ref(value)
+    };
+    let background = sys(COLOR_BTNFACE);
+    let dark = crate::theme::is_dark_color(background);
+    let mut theme = if dark {
+        crate::theme::Theme::dark()
+    } else {
+        crate::theme::Theme::light()
+    };
+    theme.palette.background = background;
+    theme.palette.surface = sys(COLOR_WINDOW);
+    theme.palette.foreground = sys(COLOR_WINDOWTEXT);
+    theme.palette.border = sys(COLOR_3DSHADOW);
+    let muted = sys(COLOR_GRAYTEXT);
+    theme.palette.muted_foreground = if muted != background {
+        muted
+    } else {
+        crate::theme::blend(theme.palette.foreground, background, 0.45)
+    };
+    let highlight = sys(COLOR_HIGHLIGHT);
+    theme.palette.selection = highlight;
+    theme.palette.accent = highlight;
+    let link = sys(COLOR_HOTLIGHT);
+    if link != background {
+        theme.palette.link = link;
+    }
+
+    let mut ncm = NONCLIENTMETRICSW {
+        cbSize: std::mem::size_of::<NONCLIENTMETRICSW>() as u32,
+        ..Default::default()
+    };
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETNONCLIENTMETRICS,
+            ncm.cbSize,
+            Some(&mut ncm as *mut _ as *mut core::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+    };
+    if ok {
+        let len = ncm
+            .lfMessageFont
+            .lfFaceName
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(ncm.lfMessageFont.lfFaceName.len());
+        let family = String::from_utf16_lossy(&ncm.lfMessageFont.lfFaceName[..len]);
+        if !family.is_empty() {
+            theme.ui_font.family = family;
+        }
+        let raw_height = ncm.lfMessageFont.lfHeight;
+        let physical_height = if raw_height < 0 { -raw_height } else { raw_height };
+        if physical_height > 0 {
+            let size = support::physical_to_logical(physical_height, support::screen_scale()).max(1);
+            theme.ui_font.size = size;
+            theme.monospace_font.size = size;
+        }
+    }
+    theme.monospace_font.family = "monospace".to_string();
+    theme.dark = dark;
+    theme
+}
+
+fn measure_text_with_scale(
+    font: &crate::canvas::FontSpec,
+    text: &str,
+    scale: f32,
+) -> (i32, i32) {
+    let dc = support::screen_dc();
+    let hfont = widgets::self_drawn::canvas_font(font, scale);
+    let mut size = SIZE::default();
+    let mut tm = TEXTMETRICW::default();
+    let wide = support::wide(text);
+    unsafe {
+        let old = SelectObject(dc, HGDIOBJ(hfont.0));
+        let _ = GetTextMetricsW(dc, &mut tm);
+        let _ = GetTextExtentPoint32W(dc, &wide[..wide.len() - 1], &mut size);
+        SelectObject(dc, old);
+        let _ = DeleteObject(HGDIOBJ(hfont.0));
+    }
+    support::release_screen_dc(dc);
+    (
+        support::physical_to_logical(size.cx, scale),
+        support::physical_to_logical(tm.tmHeight, scale),
+    )
+}
+
+fn font_metrics_with_scale(
+    font: &crate::canvas::FontSpec,
+    scale: f32,
+) -> crate::canvas::FontMetrics {
+    let dc = support::screen_dc();
+    let hfont = widgets::self_drawn::canvas_font(font, scale);
+    let mut tm = TEXTMETRICW::default();
+    unsafe {
+        let old = SelectObject(dc, HGDIOBJ(hfont.0));
+        let ok = GetTextMetricsW(dc, &mut tm).as_bool();
+        SelectObject(dc, old);
+        let _ = DeleteObject(HGDIOBJ(hfont.0));
+        if ok {
+            support::release_screen_dc(dc);
+            let ascent = support::physical_to_logical(tm.tmAscent, scale);
+            let descent = support::physical_to_logical(tm.tmDescent, scale);
+            let height = support::physical_to_logical(tm.tmHeight, scale);
+            return crate::canvas::FontMetrics {
+                height: height.max(ascent + descent),
+                ascent,
+                descent,
+            };
+        }
+    }
+    support::release_screen_dc(dc);
+    crate::canvas::FontMetrics::fallback(font)
+}
+
+fn win32_measure_text(font: &crate::canvas::FontSpec, text: &str) -> (i32, i32) {
+    measure_text_with_scale(font, text, support::current_scale())
+}
+
+fn win32_font_metrics(font: &crate::canvas::FontSpec) -> crate::canvas::FontMetrics {
+    font_metrics_with_scale(font, support::current_scale())
 }
 
 impl Services for Win32Backend {
@@ -1615,6 +1745,14 @@ impl Services for Win32Backend {
         WindowHandle(self.main.0 as usize)
     }
 
+    fn theme(&self) -> crate::theme::Theme {
+        current_platform_theme()
+    }
+
+    fn theme_refresher(&self) -> Option<fn() -> crate::theme::Theme> {
+        Some(current_platform_theme)
+    }
+
     fn style_name(&self) -> String {
         "windows".to_string()
     }
@@ -1653,29 +1791,17 @@ impl Services for Win32Backend {
         )
     }
 
+    fn text_metrics_resolver(&self) -> Option<crate::canvas::TextMetricsResolver> {
+        Some((win32_measure_text, win32_font_metrics))
+    }
+
     fn measure_text(
         &self,
         font: &crate::canvas::FontSpec,
         text: &str,
     ) -> (i32, i32) {
         let scale = support::scale_of(self.current_top());
-        let dc = support::screen_dc();
-        let hfont = widgets::self_drawn::canvas_font(font, scale);
-        let mut size = SIZE::default();
-        let mut tm = TEXTMETRICW::default();
-        let wide = support::wide(text);
-        unsafe {
-            let old = SelectObject(dc, HGDIOBJ(hfont.0));
-            let _ = GetTextMetricsW(dc, &mut tm);
-            let _ = GetTextExtentPoint32W(dc, &wide[..wide.len() - 1], &mut size);
-            SelectObject(dc, old);
-            let _ = DeleteObject(HGDIOBJ(hfont.0));
-        }
-        support::release_screen_dc(dc);
-        (
-            support::physical_to_logical(size.cx, scale),
-            support::physical_to_logical(tm.tmHeight, scale),
-        )
+        measure_text_with_scale(font, text, scale)
     }
 
     fn font_metrics(
@@ -1683,29 +1809,7 @@ impl Services for Win32Backend {
         font: &crate::canvas::FontSpec,
     ) -> crate::canvas::FontMetrics {
         let scale = support::scale_of(self.current_top());
-        let dc = support::screen_dc();
-        let hfont = widgets::self_drawn::canvas_font(font, scale);
-        let mut tm = TEXTMETRICW::default();
-        unsafe {
-            let old = SelectObject(dc, HGDIOBJ(hfont.0));
-            if GetTextMetricsW(dc, &mut tm).as_bool() {
-                SelectObject(dc, old);
-                let _ = DeleteObject(HGDIOBJ(hfont.0));
-                support::release_screen_dc(dc);
-                let ascent = support::physical_to_logical(tm.tmAscent, scale);
-                let descent = support::physical_to_logical(tm.tmDescent, scale);
-                let height = support::physical_to_logical(tm.tmHeight, scale);
-                return crate::canvas::FontMetrics {
-                    height: height.max(ascent + descent),
-                    ascent,
-                    descent,
-                };
-            }
-            SelectObject(dc, old);
-            let _ = DeleteObject(HGDIOBJ(hfont.0));
-        }
-        support::release_screen_dc(dc);
-        crate::canvas::FontMetrics::fallback(font)
+        font_metrics_with_scale(font, scale)
     }
 
     fn content_size(&self) -> Option<(i32, i32)> {
@@ -1775,6 +1879,7 @@ impl Services for Win32Backend {
         if let Some(entry) = self.window_stack.last_mut() {
             entry.on_screen = true;
         }
+        support::set_current_scale(support::scale_of(hwnd));
         let parent = if self.window_stack.len() >= 2 {
             self.window_stack[self.window_stack.len() - 2].top
         } else {
@@ -1818,6 +1923,7 @@ impl Services for Win32Backend {
             let _ = EnableWindow(parent, true);
             let _ = SetForegroundWindow(parent);
         }
+        support::set_current_scale(support::scale_of(parent));
         state.map(|m| m.accepted).unwrap_or(false)
     }
 
@@ -1871,7 +1977,9 @@ impl Backend for Win32Backend {
     }
 
     fn show_window(&mut self) {
+        support::set_current_scale(support::scale_of(self.main));
         window::show(self);
+        support::set_current_scale(support::scale_of(self.main));
     }
 
     fn run_event_loop(&mut self) {
@@ -1948,5 +2056,6 @@ impl Win32Backend {
         self.progress_text.remove(&id);
         self.geometry.remove(&id);
         widgets::forget(self, id);
+        support::set_current_scale(support::scale_of(self.current_top()));
     }
 }

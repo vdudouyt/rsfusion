@@ -14,7 +14,7 @@ pub(super) fn ns_string(text: &str) -> Retained<NSString> {
 /// A portable colour as an AppKit colour.
 pub(super) fn ns_color(color: Color) -> Retained<NSColor> {
     match color {
-        Color::Custom(red, green, blue) => NSColor::colorWithCalibratedRed_green_blue_alpha(
+        Color::Custom(red, green, blue) => NSColor::colorWithSRGBRed_green_blue_alpha(
             red as f64 / 255.0,
             green as f64 / 255.0,
             blue as f64 / 255.0,

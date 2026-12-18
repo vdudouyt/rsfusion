@@ -911,7 +911,7 @@ fn styled_text(
 
 fn ns_color(color: Color) -> Retained<NSColor> {
     match color {
-        Color::Custom(red, green, blue) => NSColor::colorWithCalibratedRed_green_blue_alpha(
+        Color::Custom(red, green, blue) => NSColor::colorWithSRGBRed_green_blue_alpha(
             red as f64 / 255.0,
             green as f64 / 255.0,
             blue as f64 / 255.0,

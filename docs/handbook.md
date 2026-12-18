@@ -606,10 +606,49 @@ The canvas API is deliberately small and portable:
 | `draw_line(x1, y1, x2, y2)` | A line. |
 | `draw_rect(x, y, w, h)` / `fill_rect(…)` | A rectangle outline / filled rectangle. |
 | `draw_ellipse(x, y, w, h)` / `fill_ellipse(…)` | An ellipse outline / filled ellipse. |
-| `set_font(family, size, bold, italic, underline)` | Select the font for subsequent text drawing and measurement. An empty family/zero size keeps the backend default; `"monospace"` selects the platform fixed-pitch font. |
+| `draw_round_rect(x, y, w, h, r)` / `fill_round_rect(…)` | A rounded rectangle outline / filled rectangle; `r` is clamped to half the shorter side. |
+| `push_clip(x, y, w, h)` / `pop_clip()` | Intersect the clip with a rectangle until the matching pop; an unmatched pop is ignored. |
+| `draw_image(&RgbaImage, x, y, w, h)` | Draw a decoded RGBA8 image scaled to the destination rectangle, alpha-blended and clipped. |
+| `set_font(family, size, bold, italic, underline)` / `set_font_spec(&FontSpec)` | Select the font for subsequent text drawing and measurement. An empty family/zero size keeps the backend default; `"monospace"` selects the platform fixed-pitch font. |
 | `draw_text(x, y, text)` | Text at the given baseline position in the current font. |
 | `measure_text(text)` | Text width/height in the current font, measured by the active backend. |
 | `font_metrics()` | Current font `height`, `ascent` and `descent`; use `ascent` to turn a line top into the baseline for `draw_text`. |
+
+`Color::Inherit` resolves to concrete theme colours when a command is
+recorded: clear/fill inherit the theme background, stroke/text inherit the theme
+foreground. Explicit named or custom colours always override the theme.
+`clear` fills the whole canvas and ignores the active clip. Rounded rectangles
+normalise their radius so all ports agree. `RgbaImage::from_rgba(width, height,
+rgba)` wraps non-premultiplied RGBA8 pixels (the buffer is shared cheaply via
+`Arc` between clones); decoding PNG/JPEG data is left to the application.
+
+### Theme and default fonts
+
+[`rsfusion::theme`](crate::theme) exposes the resolved OS palette and default
+fonts:
+
+```rust,ignore
+let theme = rsfusion::theme::current(); // handled by the active backend
+c.set_fill(theme.palette.background);
+c.set_color(theme.palette.foreground);
+c.set_fill(theme.palette.surface);
+// Palette fields: foreground, background, surface (alias base()),
+// border, muted_foreground, accent, selection, link, error, success.
+c.set_font_spec(&theme.ui_font);
+// or use theme.monospace_font for fixed-pitch text.
+```
+
+`Theme` also has `ui_font`/`monospace_font` (`FontSpec` values with `family`,
+`size`, `bold`, `italic`, `underline`) and a `dark` flag. There is a sensible
+light fallback for headless/dummy backends; Qt5 queries `QPalette` and the
+system fonts, Win32 uses `GetSysColor` and `NONCLIENTMETRICS` (classic,
+high-contrast or customized system colours; it does not opt the process into
+Windows 10/11 dark app mode), and AppKit uses the dynamic system
+`NSColor`/`NSFont` values. Repaints and `Canvas::new` use a cached resolved
+snapshot, while an explicit `theme::current()` refreshes that snapshot from the
+OS (when the active backend provides a resolver). RSFusion does not register OS
+theme-change notifications, so a running window is not automatically repainted
+when the OS appearance changes.
 
 Font metrics come from the real platform font engine (Qt `QFontMetrics`, GDI
 `TEXTMETRIC`/`GetTextExtentPoint32W`, AppKit `NSFont`/`NSStringDrawing`); when
@@ -718,9 +757,13 @@ Any visual element accepts these layout modifiers:
 | `id` | A stable name for the generated node. |
 | `focus` | Bare flag / `bool`: focus this widget when its window or dialog appears. |
 
-An element with `hstretch`/`vstretch` absorbs leftover space on that axis. There
-are no numeric stretch weights. `<Spacer/>` is an empty, horizontally-expanding
-element — perfect for pushing a toolbar's buttons to the right:
+An element with `hstretch`/`vstretch` absorbs leftover space on that axis, and
+when the window is smaller than the content's natural size those expanding
+tracks also absorb the deficit down to their `minwidth`/`minheight` floors.
+There are no numeric stretch weights. A self-drawn widget's preferred size
+comes from `SelfDrawn::size()`, not from its last allocated canvas. `<Spacer/>`
+is an empty, horizontally-expanding element — perfect for pushing a toolbar's
+buttons to the right:
 
 ```xml
 <HStack spacing="8">

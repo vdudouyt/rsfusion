@@ -26,7 +26,7 @@ use std::mem::MaybeUninit;
 use std::os::raw::{c_char, c_int};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 const OK_BUTTON: c_int = 0x00000400;
 const YES_BUTTON: c_int = 0x00004000;
@@ -1303,7 +1303,8 @@ impl Qt5Backend {
             std::alloc::dealloc(painter as *mut u8, painter_layout);
             return;
         }
-        draw_canvas(painter, *w, *h, commands);
+        let theme = crate::theme::cached_shared();
+        draw_canvas(painter, *w, *h, commands, theme.as_ref());
         QPainter_end(painter);
         QPainter_destroy(painter);
         std::alloc::dealloc(painter as *mut u8, painter_layout);
@@ -1312,11 +1313,30 @@ impl Qt5Backend {
 
 /// Build a QFont from the canvas font description. The caller owns the value
 /// and must destroy it with `QFont_destroy`.
+fn qt_fixed_family() -> Option<&'static str> {
+    static FAMILY: OnceLock<Option<String>> = OnceLock::new();
+    FAMILY
+        .get_or_init(|| unsafe { qt_theme_font(true) }.map(|font| font.family))
+        .as_deref()
+}
+
 unsafe fn canvas_qfont(font: &crate::canvas::FontSpec) -> QFont {
     let mut qfont = MaybeUninit::<QFont>::uninit();
     QFont_init(qfont.as_mut_ptr());
     let mut qfont = qfont.assume_init();
-    if !font.family.is_empty() {
+    if font.family.eq_ignore_ascii_case("monospace") {
+        // Resolve the generic family through Qt's own fixed-pitch lookup
+        // instead of asking fontconfig for a literal "monospace" family.
+        if let Some(family) = qt_fixed_family() {
+            let family = QString::from_str(family);
+            QFont_setFamily(&mut qfont, &family);
+        }
+        QFont_setStyleHint(&mut qfont, 7 /* QFont::Monospace */, 1 /* PreferDefault */);
+        QFont_setFixedPitch(&mut qfont, true);
+    } else if !font.family.is_empty()
+        && !font.family.eq_ignore_ascii_case("sans-serif")
+        && !font.family.eq_ignore_ascii_case("system-ui")
+    {
         let family = QString::from_str(&font.family);
         QFont_setFamily(&mut qfont, &family);
     }
@@ -1370,18 +1390,146 @@ unsafe fn canvas_measure_text(font: &crate::canvas::FontSpec, text: &str) -> (i3
     (width, height)
 }
 
+unsafe fn qt_theme_color(widget: *const c_void, role: c_int) -> Option<Color> {
+    let (mut r, mut g, mut b) = (0i32, 0i32, 0i32);
+    if rsf_qt_theme_color(widget, role, &mut r, &mut g, &mut b) == 1 {
+        Some(Color::Custom(
+            r.clamp(0, 255) as u8,
+            g.clamp(0, 255) as u8,
+            b.clamp(0, 255) as u8,
+        ))
+    } else {
+        None
+    }
+}
+
+unsafe fn qt_theme_font(fixed: bool) -> Option<crate::canvas::FontSpec> {
+    const CAP: usize = 512;
+    let mut buf = [0u8; CAP];
+    let mut pixel_size = 0i32;
+    let n = rsf_qt_theme_font(
+        fixed as c_int,
+        buf.as_mut_ptr() as *mut c_char,
+        CAP as c_int,
+        &mut pixel_size,
+    );
+    if n <= 0 || n as usize >= CAP {
+        return None;
+    }
+    let family = String::from_utf8_lossy(&buf[..n as usize]).into_owned();
+    if family.is_empty() {
+        return None;
+    }
+    Some(crate::canvas::FontSpec {
+        family,
+        size: if pixel_size > 0 { pixel_size } else { 13 },
+        bold: false,
+        italic: false,
+        underline: false,
+    })
+}
+
+fn qt_measure_text(font: &crate::canvas::FontSpec, text: &str) -> (i32, i32) {
+    unsafe { canvas_measure_text(font, text) }
+}
+
+fn qt_font_metrics(font: &crate::canvas::FontSpec) -> crate::canvas::FontMetrics {
+    unsafe { canvas_font_metrics(font) }
+}
+
+fn current_platform_theme() -> crate::theme::Theme {
+    unsafe {
+        let background = qt_theme_color(std::ptr::null(), 10 /* QPalette::Window */)
+            .unwrap_or(crate::theme::Palette::light().background);
+        let dark = crate::theme::is_dark_color(background);
+        let mut theme = if dark {
+            crate::theme::Theme::dark()
+        } else {
+            crate::theme::Theme::light()
+        };
+        if let Some(c) = qt_theme_color(std::ptr::null(), 10 /* Window */) {
+            theme.palette.background = c;
+        }
+        if let Some(c) = qt_theme_color(std::ptr::null(), 0 /* WindowText */) {
+            theme.palette.foreground = c;
+        }
+        if let Some(c) = qt_theme_color(std::ptr::null(), 9 /* Base */) {
+            theme.palette.surface = c;
+        }
+        if let Some(c) = qt_theme_color(std::ptr::null(), 5 /* Mid */) {
+            theme.palette.border = c;
+        } else {
+            theme.palette.border = crate::theme::blend(
+                theme.palette.foreground,
+                theme.palette.background,
+                0.2,
+            );
+        }
+        theme.palette.muted_foreground = crate::theme::blend(
+            theme.palette.foreground,
+            theme.palette.background,
+            0.45,
+        );
+        if let Some(c) = qt_theme_color(std::ptr::null(), 12 /* Highlight */) {
+            theme.palette.selection = c;
+            theme.palette.accent = c;
+        }
+        if let Some(c) = qt_theme_color(std::ptr::null(), 14 /* Link */) {
+            theme.palette.link = c;
+        }
+        if let Some(font) = qt_theme_font(false) {
+            theme.ui_font = font;
+        }
+        if let Some(font) = qt_theme_font(true) {
+            theme.monospace_font = font;
+        }
+        theme.dark = dark;
+        theme
+    }
+}
+
+unsafe fn set_qt_pen(painter: *mut QPainter, color: &QColor, width: i32) {
+    let mut pen = MaybeUninit::<QPen>::uninit();
+    QPen_initColor(pen.as_mut_ptr(), color);
+    let mut pen = pen.assume_init();
+    QPen_setWidth(&mut pen, width.max(1));
+    QPainter_setPen(painter, &pen);
+    QPen_destroy(&mut pen);
+}
+
+unsafe fn set_qt_no_pen(painter: *mut QPainter) {
+    let mut pen = MaybeUninit::<QPen>::uninit();
+    QPen_initStyle(pen.as_mut_ptr(), 0 /* Qt::NoPen */);
+    let mut pen = pen.assume_init();
+    QPainter_setPen(painter, &pen);
+    QPen_destroy(&mut pen);
+}
+
+unsafe fn set_qt_brush(painter: *mut QPainter, color: &QColor) {
+    let mut brush = MaybeUninit::<QBrush>::uninit();
+    QBrush_initColor(brush.as_mut_ptr(), color, 1 /* Qt::SolidPattern */);
+    let mut brush = brush.assume_init();
+    QPainter_setBrush(painter, &brush);
+    QBrush_destroy(&mut brush);
+}
+
+unsafe fn set_qt_no_brush(painter: *mut QPainter) {
+    let mut brush = MaybeUninit::<QBrush>::uninit();
+    QBrush_initDefault(brush.as_mut_ptr());
+    let mut brush = brush.assume_init();
+    QPainter_setBrush(painter, &brush);
+    QBrush_destroy(&mut brush);
+}
+
 unsafe fn draw_canvas(
     painter: *mut QPainter,
     w: i32,
     h: i32,
     commands: &[crate::canvas::DrawCommand],
+    theme: &crate::theme::Theme,
 ) {
     use crate::canvas::DrawCommand;
     use std::mem::MaybeUninit;
-
-    let mut white = MaybeUninit::<QColor>::uninit();
-    QColor_initRgba(white.as_mut_ptr(), 0xFFFFFFFF);
-    let white = white.assume_init();
 
     let full = QRect {
         x1: 0,
@@ -1389,36 +1537,35 @@ unsafe fn draw_canvas(
         x2: w - 1,
         y2: h - 1,
     };
-    QPainter_fillRect(painter, &full, &white);
+    let backdrop = color_to_qcolor(theme.palette.background);
+    QPainter_fillRect(painter, &full, &backdrop);
 
-    let mut fill_color = white;
+    let mut stroke = color_to_qcolor(theme.palette.foreground);
+    let mut fill = color_to_qcolor(theme.palette.background);
+    let mut stroke_width = 1i32;
+    let mut current_font: Option<crate::canvas::FontSpec> = None;
+    let mut clip_depth = 0usize;
 
     for cmd in commands {
         match cmd {
             DrawCommand::Clear(c) => {
                 let qc = color_to_qcolor(*c);
-                let r = QRect {
-                    x1: 0,
-                    y1: 0,
-                    x2: w - 1,
-                    y2: h - 1,
-                };
-                QPainter_fillRect(painter, &r, &qc);
+                QPainter_save(painter);
+                QPainter_setClipping(painter, false);
+                QPainter_fillRect(painter, &full, &qc);
+                QPainter_restore(painter);
             }
             DrawCommand::SetColor(c) => {
-                let stroke_color = color_to_qcolor(*c);
-                QPainter_setPenColor(painter, &stroke_color);
+                stroke = color_to_qcolor(*c);
             }
             DrawCommand::SetFill(c) => {
-                fill_color = color_to_qcolor(*c);
-                let mut brush = MaybeUninit::<QBrush>::uninit();
-                QBrush_initColor(brush.as_mut_ptr(), &fill_color, 1);
-                let mut brush = brush.assume_init();
-                QPainter_setBrush(painter, &brush);
-                QBrush_destroy(&mut brush as *mut QBrush);
+                fill = color_to_qcolor(*c);
             }
-            DrawCommand::SetStrokeWidth(_) => {}
+            DrawCommand::SetStrokeWidth(width) => {
+                stroke_width = (*width).max(1);
+            }
             DrawCommand::Line { x1, y1, x2, y2 } => {
+                set_qt_pen(painter, &stroke, stroke_width);
                 let line = QLine {
                     x1: *x1 as c_int,
                     y1: *y1 as c_int,
@@ -1432,17 +1579,19 @@ unsafe fn draw_canvas(
                 y,
                 w: rw,
                 h: rh,
-                fill,
+                fill: do_fill,
             } => {
                 let r = QRect {
                     x1: *x as c_int,
                     y1: *y as c_int,
-                    x2: (*x + *rw - 1) as c_int,
-                    y2: (*y + *rh - 1) as c_int,
+                    x2: x.saturating_add(*rw).saturating_sub(1) as c_int,
+                    y2: y.saturating_add(*rh).saturating_sub(1) as c_int,
                 };
-                if *fill {
-                    QPainter_fillRect(painter, &r, &fill_color);
+                if *do_fill {
+                    QPainter_fillRect(painter, &r, &fill);
                 } else {
+                    set_qt_pen(painter, &stroke, stroke_width);
+                    set_qt_no_brush(painter);
                     QPainter_drawRects(painter, &r, 1);
                 }
             }
@@ -1451,22 +1600,115 @@ unsafe fn draw_canvas(
                 y,
                 w: ew,
                 h: eh,
-                fill: _,
+                fill: do_fill,
             } => {
                 let r = QRect {
                     x1: *x as c_int,
                     y1: *y as c_int,
-                    x2: (*x + *ew - 1) as c_int,
-                    y2: (*y + *eh - 1) as c_int,
+                    x2: x.saturating_add(*ew).saturating_sub(1) as c_int,
+                    y2: y.saturating_add(*eh).saturating_sub(1) as c_int,
                 };
+                if *do_fill {
+                    set_qt_no_pen(painter);
+                    set_qt_brush(painter, &fill);
+                } else {
+                    set_qt_pen(painter, &stroke, stroke_width);
+                    set_qt_no_brush(painter);
+                }
                 QPainter_drawEllipse(painter, &r);
             }
+            DrawCommand::RoundRect {
+                x,
+                y,
+                w: rw,
+                h: rh,
+                radius,
+                fill: do_fill,
+            } => {
+                let r = QRectF {
+                    x: *x as f64,
+                    y: *y as f64,
+                    w: *rw as f64,
+                    h: *rh as f64,
+                };
+                if *do_fill {
+                    set_qt_no_pen(painter);
+                    set_qt_brush(painter, &fill);
+                } else {
+                    set_qt_pen(painter, &stroke, stroke_width);
+                    set_qt_no_brush(painter);
+                }
+                let radius = (*radius).max(0) as f64;
+                QPainter_drawRoundedRect(painter, &r, radius, radius, 0 /* AbsoluteSize */);
+            }
+            DrawCommand::PushClip { x, y, w: cw, h: ch } => {
+                QPainter_save(painter);
+                let clip = if *cw <= 0 || *ch <= 0 {
+                    QRect {
+                        x1: 0,
+                        y1: 0,
+                        x2: -1,
+                        y2: -1,
+                    }
+                } else {
+                    QRect {
+                        x1: *x as c_int,
+                        y1: *y as c_int,
+                        x2: x.saturating_add(*cw).saturating_sub(1) as c_int,
+                        y2: y.saturating_add(*ch).saturating_sub(1) as c_int,
+                    }
+                };
+                QPainter_setClipRect(painter, &clip, 2 /* Qt::IntersectClip */);
+                clip_depth += 1;
+            }
+            DrawCommand::PopClip => {
+                if clip_depth > 0 {
+                    QPainter_restore(painter);
+                    clip_depth -= 1;
+                }
+            }
+            DrawCommand::Image { image, x, y, w: iw, h: ih } => {
+                if image.is_empty() || *iw <= 0 || *ih <= 0 {
+                    continue;
+                }
+                let mut qimage = MaybeUninit::<QImage>::uninit();
+                QImage_init(
+                    qimage.as_mut_ptr(),
+                    image.rgba().as_ptr(),
+                    image.width() as c_int,
+                    image.height() as c_int,
+                    (image.width() * 4) as c_int,
+                    QT_IMAGE_FORMAT_RGBA8888,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                );
+                let mut qimage = qimage.assume_init();
+                QPainter_setRenderHint(painter, 0x04 /* Qt::SmoothPixmapTransform */, true);
+                let target = QRectF {
+                    x: *x as f64,
+                    y: *y as f64,
+                    w: *iw as f64,
+                    h: *ih as f64,
+                };
+                let source = QRectF {
+                    x: 0.0,
+                    y: 0.0,
+                    w: image.width() as f64,
+                    h: image.height() as f64,
+                };
+                QPainter_drawImage(painter, &target, &qimage, &source, 0);
+                QImage_destroy(&mut qimage);
+            }
             DrawCommand::SetFont(font) => {
-                let mut qfont = canvas_qfont(font);
-                QPainter_setFont(painter, &qfont);
-                QFont_destroy(&mut qfont);
+                current_font = Some(font.clone());
             }
             DrawCommand::Text { x, y, text } => {
+                if let Some(font) = &current_font {
+                    let mut qfont = canvas_qfont(font);
+                    QPainter_setFont(painter, &qfont);
+                    QFont_destroy(&mut qfont);
+                }
+                set_qt_pen(painter, &stroke, 1);
                 let qs = QString::from_str(text);
                 let pos = QPointF {
                     x: *x as f64,
@@ -1475,6 +1717,10 @@ unsafe fn draw_canvas(
                 QPainter_drawText(painter, &pos, &qs);
             }
         }
+    }
+    while clip_depth > 0 {
+        QPainter_restore(painter);
+        clip_depth -= 1;
     }
 }
 
@@ -2281,6 +2527,14 @@ impl Services for Qt5Backend {
         })
     }
 
+    fn theme(&self) -> crate::theme::Theme {
+        current_platform_theme()
+    }
+
+    fn theme_refresher(&self) -> Option<fn() -> crate::theme::Theme> {
+        Some(current_platform_theme)
+    }
+
     fn style_name(&self) -> String {
         unsafe {
             let style = QApplication_style();
@@ -2328,26 +2582,22 @@ impl Services for Qt5Backend {
         }
     }
 
+    fn text_metrics_resolver(&self) -> Option<crate::canvas::TextMetricsResolver> {
+        Some((qt_measure_text, qt_font_metrics))
+    }
+
     fn measure_text(&self, font: &crate::canvas::FontSpec, text: &str) -> (i32, i32) {
-        unsafe { canvas_measure_text(font, text) }
+        qt_measure_text(font, text)
     }
 
     fn font_metrics(&self, font: &crate::canvas::FontSpec) -> crate::canvas::FontMetrics {
-        unsafe { canvas_font_metrics(font) }
+        qt_font_metrics(font)
     }
 
     fn query(&self, id: EltId, what: crate::types::QueryKind) -> (i32, i32) {
         let kind = self.kinds.get(&id).copied();
-        // A self-drawn widget's natural size is its latest canvas, not Qt's
-        // default QWidget hint (which is invalid/empty).
-        if kind == Some(WidgetKind::SelfDrawn) {
-            if let Some((w, h, _)) = self.canvases.get(&id) {
-                return match what {
-                    crate::types::QueryKind::SizeHint => (*w, *h),
-                    crate::types::QueryKind::MinSizeHint => ((*w).min(80), (*h).min(48)),
-                };
-            }
-        }
+        // Self-drawn widgets are measured by the core layout from
+        // `SelfDrawn::size()`, not from their last allocated canvas.
         let text = self.get_text_for_widget(id);
 
         // Ask the widget itself first — Qt's hint accounts for the style's

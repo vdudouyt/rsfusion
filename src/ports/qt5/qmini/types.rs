@@ -75,6 +75,14 @@ pub struct QPointF {
     pub x: f64,
     pub y: f64,
 }
+/// QRectF — four doubles (left, top, width, height), by ABI.
+#[repr(C)]
+pub struct QRectF {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
 /// QLine — four ints (x1, y1, x2, y2), by ABI.
 #[repr(C)]
 pub struct QLine {

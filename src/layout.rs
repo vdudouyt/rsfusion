@@ -1,4 +1,5 @@
 use crate::ports::Services;
+use std::collections::HashMap;
 use crate::tree::{EltId, WidgetTree};
 use crate::types::{Policy, QueryKind, Rect};
 
@@ -13,8 +14,18 @@ pub fn compute_layout(
     backend: &dyn Services,
 ) -> Vec<(EltId, Rect)> {
     let mut rects = Vec::new();
+    let mut cache = LayoutCache::default();
     layout_node(
-        tree, root, 0, 0, avail_w, avail_h, margin, backend, &mut rects,
+        tree,
+        root,
+        0,
+        0,
+        avail_w,
+        avail_h,
+        margin,
+        backend,
+        &mut cache,
+        &mut rects,
     );
     rects
 }
@@ -29,44 +40,191 @@ pub fn natural_size(
     margin: i32,
     backend: &dyn Services,
 ) -> (i32, i32) {
+    let mut cache = LayoutCache::default();
+    natural_size_cached(tree, id, margin, &mut cache, backend)
+}
+
+/// The smallest size `id` can be squeezed to without violating fixed/minimum
+/// constraints. Expanding widgets may shrink below their preferred size down to
+/// this floor; non-expanding widgets keep their natural size. Used for native
+/// window minimum sizes (a declared `minwidth`/`minheight` is a floor, not a
+/// preferred size).
+pub fn minimum_size(
+    tree: &WidgetTree,
+    id: EltId,
+    margin: i32,
+    backend: &dyn Services,
+) -> (i32, i32) {
+    let mut cache = LayoutCache::default();
+    minimum_size_cached(tree, id, margin, &mut cache, backend)
+}
+
+/// Per-pass memoisation for natural/minimum sizes. Layout asks for the same
+/// child hints at several levels; without this, computing shrink floors for a
+/// nested overflow would re-walk the whole subtree repeatedly.
+#[derive(Default)]
+struct LayoutCache {
+    leaves: HashMap<EltId, (i32, i32)>,
+    natural: HashMap<(EltId, i32), (i32, i32)>,
+    minimum: HashMap<(EltId, i32), (i32, i32)>,
+}
+
+/// The floor declared on a node itself. Like `measure`, a fixed size wins over
+/// a minimum-size floor when both name the same axis.
+fn node_floor(node: &crate::tree::Node, horizontal: bool) -> i32 {
+    let fixed = if horizontal {
+        node.fixed_width
+    } else {
+        node.fixed_height
+    };
+    let minimum = if horizontal {
+        node.min_width
+    } else {
+        node.min_height
+    };
+    fixed.or(minimum).unwrap_or(0).max(0)
+}
+
+fn leaf_size_cached(
+    tree: &WidgetTree,
+    id: EltId,
+    cache: &mut LayoutCache,
+    backend: &dyn Services,
+) -> (i32, i32) {
+    if let Some(&size) = cache.leaves.get(&id) {
+        return size;
+    }
+    let node = tree.node(id);
+    // A self-drawn widget's preferred size belongs to the widget (`SelfDrawn::size`),
+    // not to its most recent allocated Canvas. Asking the port for it would measure
+    // the previous frame's geometry and turn an expanding canvas into a one-way
+    // ratchet that can grow but never shrink.
+    let (w, h) = match node.self_drawn.as_ref() {
+        Some(drawn) => {
+            let (w, h) = drawn.size();
+            (w.max(0), h.max(0))
+        }
+        None => backend.query(id, QueryKind::SizeHint),
+    };
+    let size = (
+        node.fixed_width
+            .unwrap_or_else(|| w.max(node.min_width.unwrap_or(0))),
+        node.fixed_height
+            .unwrap_or_else(|| h.max(node.min_height.unwrap_or(0))),
+    );
+    cache.leaves.insert(id, size);
+    size
+}
+
+fn natural_size_cached(
+    tree: &WidgetTree,
+    id: EltId,
+    margin: i32,
+    cache: &mut LayoutCache,
+    backend: &dyn Services,
+) -> (i32, i32) {
+    let key = (id, margin);
+    if let Some(&size) = cache.natural.get(&key) {
+        return size;
+    }
     let node = tree.node(id);
     let children = visible_children(tree, id);
+    let size = if children.is_empty() {
+        leaf_size_cached(tree, id, cache, backend)
+    } else {
+        let cells = cell_placements(tree, id, &children);
+        let (n_rows, n_cols) = grid_extent(&cells);
+        let sizes: Vec<(i32, i32)> = children
+            .iter()
+            .map(|&c| measure_cached(tree, c, cache, backend))
+            .collect();
+        let (_, col_expanding) = expanding_tracks(tree, &children, &cells, n_rows, n_cols);
+        let (col_natural, row_natural) =
+            natural_tracks(&cells, &sizes, &col_expanding, n_rows, n_cols);
+        let spacing = spacing_of(node);
+        (
+            col_natural.iter().sum::<i32>() + spacing * (n_cols as i32 - 1).max(0) + 2 * margin,
+            row_natural.iter().sum::<i32>() + spacing * (n_rows as i32 - 1).max(0) + 2 * margin,
+        )
+    };
+    cache.natural.insert(key, size);
+    size
+}
 
-    if children.is_empty() {
-        return leaf_size(tree, id, backend);
+fn minimum_size_cached(
+    tree: &WidgetTree,
+    id: EltId,
+    margin: i32,
+    cache: &mut LayoutCache,
+    backend: &dyn Services,
+) -> (i32, i32) {
+    let key = (id, margin);
+    if let Some(&size) = cache.minimum.get(&key) {
+        return size;
     }
+    let node = tree.node(id);
+    let floor_w = node_floor(node, true);
+    let floor_h = node_floor(node, false);
+    let children = visible_children(tree, id);
+    let size = if children.is_empty() {
+        (floor_w, floor_h)
+    } else {
+        let cells = cell_placements(tree, id, &children);
+        let (n_rows, n_cols) = grid_extent(&cells);
+        let (_, col_expanding) = expanding_tracks(tree, &children, &cells, n_rows, n_cols);
 
-    let cells = cell_placements(tree, id, &children);
-    let (n_rows, n_cols) = grid_extent(&cells);
-    let sizes: Vec<(i32, i32)> = children
-        .iter()
-        .map(|&c| measure(tree, c, backend))
-        .collect();
-
-    let (_, col_expanding) = expanding_tracks(tree, &children, &cells, n_rows, n_cols);
-    let (col_natural, row_natural) = natural_tracks(&cells, &sizes, &col_expanding, n_rows, n_cols);
-    let spacing = spacing_of(node);
-
-    let w = col_natural.iter().sum::<i32>() + spacing * (n_cols as i32 - 1).max(0) + 2 * margin;
-    let h = row_natural.iter().sum::<i32>() + spacing * (n_rows as i32 - 1).max(0) + 2 * margin;
-    (w, h)
+        let mut child_min: Vec<(i32, i32)> = Vec::with_capacity(children.len());
+        for &child in &children {
+            let (mw, mh) = minimum_size_cached(tree, child, 0, cache, backend);
+            let (nw, nh) = measure_cached(tree, child, cache, backend);
+            child_min.push((
+                if expands(tree, child, Axis::Hor) { mw } else { nw },
+                if expands(tree, child, Axis::Vert) { mh } else { nh },
+            ));
+        }
+        let (col_floors, row_floors) =
+            natural_tracks(&cells, &child_min, &col_expanding, n_rows, n_cols);
+        let spacing = spacing_of(node);
+        let content_w =
+            col_floors.iter().sum::<i32>() + spacing * (n_cols as i32 - 1).max(0) + 2 * margin;
+        let content_h =
+            row_floors.iter().sum::<i32>() + spacing * (n_rows as i32 - 1).max(0) + 2 * margin;
+        // Fixed size overrides the content floor, exactly like `measure_cached`
+        // (fixed wins over a minimum-size floor on the same axis).
+        let width = match node.fixed_width {
+            Some(fixed) => fixed.max(0),
+            None => content_w.max(floor_w),
+        };
+        let height = match node.fixed_height {
+            Some(fixed) => fixed.max(0),
+            None => content_h.max(floor_h),
+        };
+        (width, height)
+    };
+    cache.minimum.insert(key, size);
+    size
 }
 
 /// How much space a child wants. A widget that holds other widgets has no Qt
 /// layout of its own, so Qt reports no useful hint for it — its size comes from
 /// what is inside. Only leaves are measured natively.
-fn measure(tree: &WidgetTree, id: EltId, backend: &dyn Services) -> (i32, i32) {
+fn measure_cached(
+    tree: &WidgetTree,
+    id: EltId,
+    cache: &mut LayoutCache,
+    backend: &dyn Services,
+) -> (i32, i32) {
     if is_hidden(tree, id) {
         return (0, 0);
     }
     if visible_children(tree, id).is_empty() {
-        leaf_size(tree, id, backend)
+        leaf_size_cached(tree, id, cache, backend)
     } else {
         // Nested containers carry no margin of their own. A declared `width=`/
         // `height=` outranks what is inside, for a container as much as for a
         // leaf: a 150px detail pane is 150px whether it holds one label or six.
         let node = tree.node(id);
-        let (w, h) = natural_size(tree, id, 0, backend);
+        let (w, h) = natural_size_cached(tree, id, 0, cache, backend);
         (
             node.fixed_width
                 .unwrap_or_else(|| w.max(node.min_width.unwrap_or(0))),
@@ -74,17 +232,6 @@ fn measure(tree: &WidgetTree, id: EltId, backend: &dyn Services) -> (i32, i32) {
                 .unwrap_or_else(|| h.max(node.min_height.unwrap_or(0))),
         )
     }
-}
-
-fn leaf_size(tree: &WidgetTree, id: EltId, backend: &dyn Services) -> (i32, i32) {
-    let node = tree.node(id);
-    let (w, h) = backend.query(id, QueryKind::SizeHint);
-    (
-        node.fixed_width
-            .unwrap_or_else(|| w.max(node.min_width.unwrap_or(0))),
-        node.fixed_height
-            .unwrap_or_else(|| h.max(node.min_height.unwrap_or(0))),
-    )
 }
 
 /// A widget hidden by an `if=` condition takes no space at all, the way
@@ -204,6 +351,45 @@ fn distribute(tracks: &mut [i32], expanding: &[bool], surplus: i32) {
             if i == last {
                 *track += surplus - each * count;
             }
+        }
+    }
+}
+
+/// Take `deficit` away from expanding tracks (or all tracks when none
+/// expands), stopping each track at its floor. Mirrors [`distribute`] for a
+/// window that is smaller than the natural content.
+fn shrink_tracks(tracks: &mut [i32], expanding: &[bool], floors: &[i32], deficit: i32) {
+    if deficit <= 0 || tracks.is_empty() {
+        return;
+    }
+    let share_all = !expanding.iter().any(|&e| e);
+    let takes = |i: usize| share_all || expanding[i];
+    let mut remaining = deficit;
+    while remaining > 0 {
+        let takers: Vec<usize> = (0..tracks.len())
+            .filter(|&i| takes(i) && tracks[i] > floors[i].max(0))
+            .collect();
+        if takers.is_empty() {
+            break;
+        }
+        let count = takers.len() as i32;
+        let base = remaining / count;
+        let extra = remaining % count;
+        let before = remaining;
+        for (k, &i) in takers.iter().enumerate() {
+            let want = base + if (k as i32) < extra { 1 } else { 0 };
+            if want <= 0 {
+                continue;
+            }
+            let take = want.min(tracks[i] - floors[i].max(0)).max(0);
+            tracks[i] -= take;
+            remaining -= take;
+            if remaining == 0 {
+                break;
+            }
+        }
+        if remaining == before {
+            break;
         }
     }
 }
@@ -355,6 +541,7 @@ fn layout_node(
     h: i32,
     margin: i32,
     backend: &dyn Services,
+    cache: &mut LayoutCache,
     out: &mut Vec<(EltId, Rect)>,
 ) {
     let node = tree.node(id);
@@ -388,7 +575,7 @@ fn layout_node(
     // Measure children
     let size_hints: Vec<(i32, i32)> = children
         .iter()
-        .map(|&c| measure(tree, c, backend))
+        .map(|&c| measure_cached(tree, c, cache, backend))
         .collect();
 
     // Who wants the surplus is settled before anything is sized: the naturals of a
@@ -397,17 +584,52 @@ fn layout_node(
     let (col_natural, row_natural) =
         natural_tracks(&cells, &size_hints, &col_expanding, n_rows, n_cols);
 
-    // Every track keeps its natural size; the leftover goes to the expanding ones,
-    // or to all of them when none expands.
+    // Every track keeps its natural size; leftover goes to the expanding ones
+    // (or to all when none expands). When the window is smaller than the
+    // natural content, expanding tracks absorb the deficit down to their floor
+    // instead of letting the right/bottom content clip off-screen. Floors are
+    // computed only when an axis actually overflows.
     let col_spacing = spacing * (n_cols as i32 - 1).max(0);
-    let col_surplus = (inner_w - col_spacing - col_natural.iter().sum::<i32>()).max(0);
-    let mut col_widths = col_natural.clone();
-    distribute(&mut col_widths, &col_expanding, col_surplus);
+    let col_total: i32 = col_natural.iter().sum();
+    let col_avail = inner_w - col_spacing;
+    let col_overflow = col_total > col_avail;
 
     let row_spacing = spacing * (n_rows as i32 - 1).max(0);
-    let row_surplus = (inner_h - row_spacing - row_natural.iter().sum::<i32>()).max(0);
+    let row_total: i32 = row_natural.iter().sum();
+    let row_avail = inner_h - row_spacing;
+    let row_overflow = row_total > row_avail;
+
+    let (col_floors, row_floors) = if col_overflow || row_overflow {
+        let min_hints: Vec<(i32, i32)> = children
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| {
+                let (mw, mh) = minimum_size_cached(tree, c, 0, cache, backend);
+                let (nw, nh) = size_hints[i];
+                (
+                    if expands(tree, c, Axis::Hor) { mw } else { nw },
+                    if expands(tree, c, Axis::Vert) { mh } else { nh },
+                )
+            })
+            .collect();
+        natural_tracks(&cells, &min_hints, &col_expanding, n_rows, n_cols)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
+    let mut col_widths = col_natural.clone();
+    if col_overflow {
+        shrink_tracks(&mut col_widths, &col_expanding, &col_floors, col_total - col_avail);
+    } else {
+        distribute(&mut col_widths, &col_expanding, (col_avail - col_total).max(0));
+    }
+
     let mut row_heights = row_natural.clone();
-    distribute(&mut row_heights, &row_expanding, row_surplus);
+    if row_overflow {
+        shrink_tracks(&mut row_heights, &row_expanding, &row_floors, row_total - row_avail);
+    } else {
+        distribute(&mut row_heights, &row_expanding, (row_avail - row_total).max(0));
+    }
 
     // Compute column x-positions (with spacing between non-zero columns)
     let mut col_x = vec![0i32; n_cols];
@@ -478,6 +700,6 @@ fn layout_node(
                 }
             }
         }
-        layout_node(tree, child_id, cx, cy, cw, ch, 0, backend, out);
+        layout_node(tree, child_id, cx, cy, cw, ch, 0, backend, cache, out);
     }
 }

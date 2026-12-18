@@ -79,6 +79,23 @@ pub fn run<V: IntoView + 'static>(view: V) {
     run_with(view, crate::ports::dummy::DummyBackend::new());
 }
 
+/// Clears every thread-local pointer/cache installed for a `run_with` call,
+/// including on panic/unwind paths during prepare, initial draw, on_init or the
+/// event loop. It is declared before the active-services pointer is installed
+/// and drops before the backend parameter, so no stale resolver/backend pointer
+/// can outlive the run.
+struct RunGuard;
+
+impl Drop for RunGuard {
+    fn drop(&mut self) {
+        crate::ports::active::clear_active();
+        set_active_window(crate::types::WindowHandle::NULL);
+        set_active_services(None);
+        crate::theme::clear();
+        crate::canvas::clear_text_metrics_resolver();
+    }
+}
+
 /// Run `view` with an explicitly supplied backend.
 ///
 /// Most programs want [`run`], which picks the platform's native backend. Use
@@ -89,8 +106,19 @@ pub fn run<V: IntoView + 'static>(view: V) {
 // `B` through without the bound; it was never sound.
 pub fn run_with<V: IntoView + 'static, B: Backend + 'static>(view: V, mut backend: B) {
     let mut view = view.into_view();
+    let _run_guard = RunGuard;
     set_active_services(Some(&mut backend as *mut B as *mut dyn Services));
     set_active_window(backend.window_handle());
+
+    // Resolve the platform theme once and install the shared snapshot. Canvas
+    // creation and painting read the cached snapshot instead of re-entering
+    // the active-services pointer while the backend is mutably borrowed.
+    let initial_theme = crate::ports::Services::theme(&backend);
+    let theme_refresh = crate::ports::Services::theme_refresher(&backend);
+    crate::theme::install(initial_theme, theme_refresh);
+    crate::canvas::install_text_metrics_resolver(
+        crate::ports::Services::text_metrics_resolver(&backend),
+    );
 
     // Style-dependent controller values must be settled before the template is
     // mounted: a bound width/height is read while building the initial tree.
@@ -123,7 +151,8 @@ pub fn run_with<V: IntoView + 'static, B: Backend + 'static>(view: V, mut backen
     backend.push_updates(tree.pull_updates());
 
     // Redraw self-drawn widgets and push canvas commands
-    redraw_self_drawn(&mut tree);
+    let theme = crate::theme::cached_shared();
+    redraw_self_drawn(&mut tree, &theme);
     backend.push_updates(tree.pull_updates());
 
     // Compute initial layout and push geometry to backend
@@ -253,8 +282,8 @@ pub fn run_with<V: IntoView + 'static, B: Backend + 'static>(view: V, mut backen
     backend.run_event_loop();
 
     view.unregister_mpsc_wake();
-    crate::ports::active::clear_active();
-    set_active_services(None);
+    // `_run_guard` clears active view/tree, active window/services, theme cache
+    // and the text-metrics resolver on normal return and during unwinding.
 }
 
 fn handle_event(view: &mut dyn ViewTrait, tree: &mut WidgetTree, id: EltId, event: Event) {
@@ -562,9 +591,13 @@ pub(crate) fn layout_area(
 ) -> (i32, i32) {
     let margin = layout_margin(view);
     let (nat_w, nat_h) = crate::layout::natural_size(tree, root, margin, backend);
+    let (min_content_w, min_content_h) = crate::layout::minimum_size(tree, root, margin, backend);
     let (min_w, min_h) = match view.window_config() {
-        Some(cfg) => (cfg.min_width.max(nat_w), cfg.min_height.max(nat_h)),
-        None => (nat_w, nat_h),
+        Some(cfg) => (
+            cfg.min_width.max(min_content_w),
+            cfg.min_height.max(min_content_h),
+        ),
+        None => (min_content_w, min_content_h),
     };
     if let Some((w, h)) = backend.content_size() {
         // The size the window really has wins. In particular a QMainWindow's
@@ -574,8 +607,19 @@ pub(crate) fn layout_area(
         return (w, h);
     }
     match view.window_config() {
-        Some(cfg) => (cfg.width.max(min_w), cfg.height.max(min_h)),
-        None => (min_w, min_h),
+        Some(cfg) => (
+            if cfg.width > 0 {
+                cfg.width.max(min_w)
+            } else {
+                nat_w.max(min_w)
+            },
+            if cfg.height > 0 {
+                cfg.height.max(min_h)
+            } else {
+                nat_h.max(min_h)
+            },
+        ),
+        None => (nat_w, nat_h),
     }
 }
 
@@ -587,10 +631,13 @@ fn compute_and_push_layout(
     tree.sync_tab_box();
     let Some(root) = tree.root() else { return };
     let margin = layout_margin(view);
-    let (nat_w, nat_h) = crate::layout::natural_size(tree, root, margin, backend);
+    let (min_content_w, min_content_h) = crate::layout::minimum_size(tree, root, margin, backend);
     let (min_w, min_h) = match view.window_config() {
-        Some(cfg) => (cfg.min_width.max(nat_w), cfg.min_height.max(nat_h)),
-        None => (nat_w, nat_h),
+        Some(cfg) => (
+            cfg.min_width.max(min_content_w),
+            cfg.min_height.max(min_content_h),
+        ),
+        None => (min_content_w, min_content_h),
     };
     tree.set_prop(
         root,
@@ -610,14 +657,16 @@ fn compute_and_push_layout(
     }
     // Now that every element has its allocated rectangle, repaint self-drawn
     // widgets at the size they actually occupy.
-    redraw_self_drawn(tree);
+    let theme = crate::theme::cached_shared();
+    redraw_self_drawn(tree, &theme);
 }
 
 /// Send everything a callback changed to the backend: re-evaluate bindings,
 /// redraw self-drawn widgets, create the natives, then lay out against them.
 fn flush_view<B: Backend>(view: &mut dyn ViewTrait, tree: &mut WidgetTree, backend: &mut B) {
     run_update_pass(view, tree);
-    redraw_self_drawn(tree);
+    let theme = crate::theme::cached_shared();
+    redraw_self_drawn(tree, &theme);
     // Create/update natives first: layout measures them, and a widget that does
     // not exist yet can only be guessed at.
     backend.push_updates(tree.pull_updates());
@@ -633,13 +682,13 @@ fn compute_and_push_layout_dyn<B: Backend>(
     compute_and_push_layout(view, tree, backend as &dyn crate::ports::Services)
 }
 
-fn redraw_self_drawn(tree: &mut WidgetTree) {
+fn redraw_self_drawn(tree: &mut WidgetTree, theme: &std::sync::Arc<crate::theme::Theme>) {
     for id in tree.all_nodes() {
         let (fixed_w, fixed_h, geometry) = {
             let node = tree.node(id);
             let geometry = match node.get_prop(crate::types::PropKind::Geometry) {
-                Some(crate::types::PropValue::Rect(rect)) if rect.width > 0 && rect.height > 0 => {
-                    Some((rect.width, rect.height))
+                Some(crate::types::PropValue::Rect(rect)) => {
+                    Some((rect.width.max(0), rect.height.max(0)))
                 }
                 _ => None,
             };
@@ -654,13 +703,16 @@ fn redraw_self_drawn(tree: &mut WidgetTree) {
         // the fixed template size or the natural `size()` is used.
         let (w, h) = sd.size();
         let (cw, ch) = match geometry {
-            Some((w, h)) => (w.max(1), h.max(1)),
+            // A present layout rectangle is authoritative, including a zero
+            // one (e.g. a pane collapsed by the window minimum).
+            Some((w, h)) => (w, h),
             None => (
                 fixed_w.unwrap_or(w).max(1),
                 fixed_h.unwrap_or(h).max(1),
             ),
         };
-        let mut canvas = crate::canvas::Canvas::new(cw, ch);
+        let mut canvas =
+            crate::canvas::Canvas::with_shared_theme(cw, ch, std::sync::Arc::clone(theme));
         sd.draw(&mut canvas);
         let commands = std::mem::take(&mut canvas.commands);
         tree.set_prop(
@@ -709,5 +761,172 @@ mod tests {
         // 120 + 4 spacing + 55 across and 28 tall; the window adds the default
         // 10px margin on each side. Not 800x600.
         assert_eq!(layout_area(&mut view, &tree, root, &backend), (199, 48));
+    }
+
+    struct RecordingDrawn(std::rc::Rc<std::cell::RefCell<Vec<(i32, i32)>>>);
+
+    impl crate::canvas::SelfDrawn for RecordingDrawn {
+        fn size(&self) -> (i32, i32) {
+            (50, 40)
+        }
+        fn draw(&mut self, canvas: &mut crate::canvas::Canvas) {
+            self.0.borrow_mut().push((canvas.width(), canvas.height()));
+        }
+    }
+
+    #[test]
+    fn a_present_zero_layout_rect_stays_zero_for_self_drawn() {
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut tree = WidgetTree::new();
+        let id = tree.add_node(WidgetKind::SelfDrawn, None);
+        tree.node_mut(id).self_drawn =
+            Some(crate::canvas::mount_self_drawn(RecordingDrawn(seen.clone())));
+        tree.set_prop(
+            id,
+            PropKind::Geometry,
+            PropValue::Rect(crate::types::Rect {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 0,
+            }),
+        );
+        let theme = crate::theme::cached_shared();
+        redraw_self_drawn(&mut tree, &theme);
+        assert_eq!(*seen.borrow(), vec![(0, 0)]);
+        assert!(matches!(
+            tree.get_prop(id, PropKind::Canvas),
+            Some(PropValue::Canvas(0, 0, _))
+        ));
+
+        // Before any layout, the intrinsic size still applies.
+        let seen2 = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut tree2 = WidgetTree::new();
+        let id2 = tree2.add_node(WidgetKind::SelfDrawn, None);
+        tree2.node_mut(id2).self_drawn =
+            Some(crate::canvas::mount_self_drawn(RecordingDrawn(seen2.clone())));
+        redraw_self_drawn(&mut tree2, &theme);
+        assert_eq!(*seen2.borrow(), vec![(50, 40)]);
+    }
+
+    #[test]
+    fn a_declared_window_size_is_not_inflated_to_preferred_content() {
+        // The self-drawn child reports a 50x40 intrinsic size; make it large
+        // via fixed size to exceed the declared 920x600 while still having a
+        // zero minimum floor if it were shrinking. Here we use a large fixed
+        // preferred size but a declared window size above the layout floor.
+        struct LargeDrawn;
+        impl crate::canvas::SelfDrawn for LargeDrawn {
+            fn size(&self) -> (i32, i32) {
+                (1200, 900)
+            }
+            fn draw(&mut self, _canvas: &mut crate::canvas::Canvas) {}
+        }
+        impl View for LargeDrawn {
+            fn view(&mut self) -> WidgetTree {
+                let mut tree = WidgetTree::new();
+                let root = tree.add_node(WidgetKind::Window, None);
+                let drawn = tree.add_node(WidgetKind::SelfDrawn, Some(root));
+                tree.node_mut(drawn).self_drawn =
+                    Some(crate::canvas::mount_self_drawn(LargeDrawn));
+                tree.set_hor_policy(drawn, crate::types::Policy::Expanding);
+                tree.set_vert_policy(drawn, crate::types::Policy::Expanding);
+                tree
+            }
+            fn window_config(&self) -> Option<crate::types::WindowConfig> {
+                Some(crate::types::WindowConfig {
+                    title: "Declared".into(),
+                    width: 920,
+                    height: 600,
+                    min_width: 920,
+                    min_height: 600,
+                    margin: 0,
+                    ..Default::default()
+                })
+            }
+        }
+        let mut view = LargeDrawn;
+        let mut tree = view.view();
+        let mut backend = DummyBackend::new();
+        backend.push_updates(tree.pull_updates());
+        let root = tree.root().unwrap();
+        // Declared 920x600 (layout floor 0x0) must not be inflated to 1200x900.
+        assert_eq!(layout_area(&mut view, &tree, root, &backend), (920, 600));
+    }
+
+    struct PanicPrepare;
+
+    impl View for PanicPrepare {
+        fn prepare(&mut self) {
+            panic!("prepare panic");
+        }
+        fn view(&mut self) -> WidgetTree {
+            WidgetTree::new()
+        }
+    }
+
+    impl IntoView for PanicPrepare {
+        type View = PanicPrepare;
+        type State = ();
+        fn into_view(self) -> Self::View {
+            self
+        }
+        fn take_state(_view: Self::View) -> Option<Self::State> {
+            Some(())
+        }
+    }
+
+    #[test]
+    fn bare_window_minimum_size_uses_minimum_not_preferred_size() {
+        let mut view = BareWindow;
+        let mut tree = view.view();
+        let backend = DummyBackend::new();
+        let root = tree.root().unwrap();
+        let expected = crate::layout::minimum_size(&tree, root, 10, &backend);
+        let (natural_w, _) = crate::layout::natural_size(&tree, root, 10, &backend);
+        assert!(expected.0 < natural_w, "test tree must have shrinkable width");
+
+        compute_and_push_layout(&mut view, &mut tree, &backend);
+        match tree.get_prop(root, PropKind::MinimumSize) {
+            Some(PropValue::Rect(rect)) => {
+                assert_eq!((rect.width, rect.height), expected);
+            }
+            other => panic!("expected MinimumSize rect, got {other:?}"),
+        }
+        // Pre-show/declared sizing still hugs the natural content.
+        let mut view2 = BareWindow;
+        let tree2 = view2.view();
+        let root2 = tree2.root().unwrap();
+        let backend2 = DummyBackend::new();
+        assert_eq!(
+            layout_area(&mut view2, &tree2, root2, &backend2),
+            (natural_w, crate::layout::natural_size(&tree2, root2, 10, &backend2).1)
+        );
+    }
+
+    #[test]
+    fn run_guard_clears_resolvers_and_active_pointers_on_panic_and_exit() {
+        // Panic during prepare must still unwind through the RAII guard.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_with(PanicPrepare, DummyBackend::new());
+        }));
+        assert!(result.is_err());
+        assert_eq!(crate::ports::current_window_handle(), crate::types::WindowHandle::NULL);
+        assert!(crate::ports::try_with_services(|_| ()).is_none());
+        assert!(crate::ports::active::active_tree_opt().is_none());
+        assert!(crate::ports::active::active_view_opt().is_none());
+        assert_eq!(crate::theme::current(), crate::theme::Theme::light());
+
+        // Normal dummy run (its event loop returns immediately) must do the same.
+        run_with(
+            crate::decl::Declarative::new((), |ui| {
+                ui.window().with(|_| {});
+            }),
+            DummyBackend::new(),
+        );
+        assert_eq!(crate::ports::current_window_handle(), crate::types::WindowHandle::NULL);
+        assert!(crate::ports::try_with_services(|_| ()).is_none());
+        assert!(crate::ports::active::active_tree_opt().is_none());
+        assert!(crate::ports::active::active_view_opt().is_none());
     }
 }

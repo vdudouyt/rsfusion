@@ -33,6 +33,7 @@ pub mod runner;
 pub mod shortcut;
 #[doc(hidden)]
 pub mod table;
+pub mod theme;
 pub mod toolbar;
 pub mod tray;
 pub mod tree;
@@ -40,7 +41,8 @@ pub mod types;
 pub mod ui;
 pub mod widgets;
 
-pub use canvas::{Canvas, SelfDrawn};
+pub use canvas::{Canvas, RgbaImage, SelfDrawn};
+pub use theme::{Palette, Theme};
 pub use input::{InputEvent, InputModifiers, KeyEvent, MouseButton};
 pub use core::{Callback, Children, RowCallback, Scalar, Widget, WidgetInstance};
 pub use dialog::DialogOutcome;

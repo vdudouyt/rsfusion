@@ -105,7 +105,7 @@ pub(crate) fn query(
 ) -> Option<(i32, i32)> {
     let kind = backend.kinds.get(&id).copied()?;
     match kind {
-        WidgetKind::SelfDrawn => self_drawn::query(backend, id, what),
+        WidgetKind::SelfDrawn => None,
         WidgetKind::Image => image::query(backend, id, what),
         WidgetKind::ScrollBar => scroll_bar::query(backend, id, hwnd, what),
         WidgetKind::Table => table::query(backend, id, what),

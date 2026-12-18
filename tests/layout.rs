@@ -9,7 +9,8 @@
 
 use std::collections::HashMap;
 
-use rsfusion::layout::{column_widths, compute_layout, natural_size};
+use rsfusion::canvas::{mount_self_drawn, Canvas, SelfDrawn};
+use rsfusion::layout::{column_widths, compute_layout, minimum_size, natural_size};
 use rsfusion::ports::dummy::DummyBackend;
 use rsfusion::ports::Services;
 use rsfusion::tree::{EltId, WidgetKind, WidgetTree};
@@ -45,6 +46,19 @@ impl Fixture {
 
     fn at(&mut self, id: EltId, row: usize, column: usize, colspan: usize) -> EltId {
         self.tree.set_placement(id, Placement { row, column, colspan });
+        id
+    }
+
+    fn self_drawn(&mut self, parent: EltId, size: (i32, i32)) -> EltId {
+        struct Probe(i32, i32);
+        impl SelfDrawn for Probe {
+            fn size(&self) -> (i32, i32) {
+                (self.0, self.1)
+            }
+            fn draw(&mut self, _canvas: &mut Canvas) {}
+        }
+        let id = self.tree.add_node(WidgetKind::SelfDrawn, Some(parent));
+        self.tree.node_mut(id).self_drawn = Some(mount_self_drawn(Probe(size.0, size.1)));
         id
     }
 
@@ -459,4 +473,157 @@ fn the_widths_always_come_to_the_width_there_was() {
             assert!(w.iter().all(|&x| x >= 0), "no column may be given away: {w:?}");
         }
     }
+}
+
+
+// ── Resize / shrinking ────────────────────────────────────────────────────
+
+#[test]
+fn a_self_drawn_widget_measures_its_intrinsic_size_not_its_last_canvas() {
+    let mut f = Fixture::new();
+    let root = f.container(None, "HStack");
+    let drawn = f.self_drawn(root, (760, 520));
+    f.tree.set_fixed_size(drawn, None, None);
+
+    assert_eq!(natural_size(&f.tree, root, 0, &f.backend), (760, 520));
+
+    // A fixed geometry from a previous frame (the old canvas props) must not
+    // feed back into the next layout pass's natural size.
+    let r1 = f.layout(root, 1240, 820);
+    assert_eq!((r1[&drawn].width, r1[&drawn].height), (1240, 820));
+    let r2 = f.layout(root, 920, 600);
+    assert_eq!((r2[&drawn].width, r2[&drawn].height), (920, 600));
+    assert_eq!(natural_size(&f.tree, root, 0, &f.backend), (760, 520));
+}
+
+#[test]
+fn minimum_size_fixed_container_wins_over_content_floor() {
+    let mut f = Fixture::new();
+    let outer = f.container(None, "HStack");
+    let root = f.container(Some(outer), "VStack");
+    let child = f.leaf(root, WidgetKind::Table, "");
+    f.tree.set_min_size(child, Some(200), Some(120));
+    f.tree.set_fixed_size(root, Some(80), Some(60));
+
+    let (w, h) = minimum_size(&f.tree, root, 0, &f.backend);
+    assert_eq!((w, h), (80, 60), "fixed container size must override child floors");
+    assert_eq!(natural_size(&f.tree, outer, 0, &f.backend), (80, 60));
+}
+
+#[test]
+fn minimum_size_keeps_non_expanding_children_at_their_natural_size() {
+    let mut f = Fixture::new();
+    let root = f.container(None, "HStack");
+    let button = f.leaf(root, WidgetKind::Button, "Save");
+    let table = f.leaf(root, WidgetKind::Table, "");
+    f.tree.set_hor_policy(table, Policy::Expanding);
+
+    let (bw, _) = natural_size(&f.tree, button, 0, &f.backend);
+    let (min_w, _) = minimum_size(&f.tree, root, 0, &f.backend);
+    assert!(
+        min_w >= bw + SPACING,
+        "non-expanding button must keep its natural width in the floor: {min_w} vs {bw}"
+    );
+}
+
+#[test]
+fn minimum_size_honors_fixed_leaf_floors_and_allows_zero_floors() {
+    let mut f = Fixture::new();
+    let root = f.container(None, "HStack");
+    let fixed_leaf = f.leaf(root, WidgetKind::Table, "");
+    f.tree.set_hor_policy(fixed_leaf, Policy::Expanding);
+    f.tree.set_vert_policy(fixed_leaf, Policy::Expanding);
+    f.tree.set_min_size(fixed_leaf, Some(80), Some(60));
+    f.tree.set_fixed_size(fixed_leaf, Some(160), Some(48));
+    // Fixed wins over minimum exactly like measure().
+    assert_eq!(minimum_size(&f.tree, fixed_leaf, 0, &f.backend), (160, 48));
+    assert_eq!(minimum_size(&f.tree, root, 0, &f.backend), (160, 48));
+
+    let mut f2 = Fixture::new();
+    let root2 = f2.container(None, "HStack");
+    let elastic = f2.self_drawn(root2, (300, 200));
+    f2.tree.set_hor_policy(elastic, Policy::Expanding);
+    f2.tree.set_vert_policy(elastic, Policy::Expanding);
+    assert_eq!(minimum_size(&f2.tree, elastic, 0, &f2.backend), (0, 0));
+    assert_eq!(minimum_size(&f2.tree, root2, 0, &f2.backend), (0, 0));
+
+    let native = f2.leaf(root2, WidgetKind::TextField, "");
+    assert_eq!(minimum_size(&f2.tree, native, 0, &f2.backend), (0, 0));
+
+    let mut f3 = Fixture::new();
+    let root3 = f3.container(None, "HStack");
+    let fixed_drawn = f3.self_drawn(root3, (300, 200));
+    f3.tree.set_hor_policy(fixed_drawn, Policy::Expanding);
+    f3.tree.set_vert_policy(fixed_drawn, Policy::Expanding);
+    f3.tree.set_fixed_size(fixed_drawn, Some(220), Some(110));
+    assert_eq!(minimum_size(&f3.tree, fixed_drawn, 0, &f3.backend), (220, 110));
+}
+
+#[test]
+fn resizing_shrinks_expanding_tracks_through_nested_splitter_and_stack() {
+    let mut f = Fixture::new();
+    let root = f.container(None, "VStack");
+    f.tree.set_prop(root, PropKind::Spacing, PropValue::Int(0));
+    let splitter = f.tree.add_node(WidgetKind::Splitter, Some(root));
+    f.tree.set_tag(splitter, "Splitter".to_string());
+    f.tree.set_prop(splitter, PropKind::Orientation, PropValue::Bool(true));
+    f.tree.set_prop(splitter, PropKind::Spacing, PropValue::Int(4));
+    f.tree.set_hor_policy(splitter, Policy::Expanding);
+    f.tree.set_vert_policy(splitter, Policy::Expanding);
+
+    let sidebar = f.container(Some(splitter), "VStack");
+    f.tree.set_fixed_size(sidebar, Some(252), None);
+    f.tree.set_min_size(sidebar, Some(210), None);
+    f.tree.set_vert_policy(sidebar, Policy::Expanding);
+    let table = f.leaf(sidebar, WidgetKind::Table, "");
+    f.tree.set_fixed_size(table, None, Some(112));
+
+    let right = f.container(Some(splitter), "VStack");
+    f.tree.set_hor_policy(right, Policy::Expanding);
+    f.tree.set_vert_policy(right, Policy::Expanding);
+    f.tree.set_prop(right, PropKind::Spacing, PropValue::Int(0));
+    let header = f.container(Some(right), "HStack");
+    f.leaf(header, WidgetKind::Text, "Title");
+    f.leaf(header, WidgetKind::Button, "Theme");
+    f.leaf(right, WidgetKind::HLine, "");
+    let drawn = f.self_drawn(right, (760, 520));
+    f.tree.set_hor_policy(drawn, Policy::Expanding);
+    f.tree.set_vert_policy(drawn, Policy::Expanding);
+    f.leaf(right, WidgetKind::HLine, "");
+    let composer = f.container(Some(right), "HStack");
+    let input = f.leaf(composer, WidgetKind::TextArea, "");
+    f.tree.set_fixed_size(input, None, Some(84));
+    let footer = f.container(Some(right), "HStack");
+    f.leaf(footer, WidgetKind::Text, "status");
+
+    let (min_w, min_h) = minimum_size(&f.tree, root, 0, &f.backend);
+    assert!(min_w <= 920, "minimum width must allow the declared floor: {min_w}");
+    assert!(min_h <= 600, "minimum height must allow the declared floor: {min_h}");
+
+    let big = f.layout(root, 1240, 820);
+    assert_eq!(big[&splitter].width, 1240);
+    assert_eq!(big[&splitter].height, 820);
+    // The right pane absorbs all surplus beside the fixed sidebar.
+    assert_eq!(big[&right].x, 252 + 4);
+    assert_eq!(big[&right].width, 1240 - 252 - 4);
+    assert_eq!(big[&drawn].width, big[&right].width);
+    assert_eq!(big[&drawn].x + big[&drawn].width, big[&right].x + big[&right].width);
+    assert!(big[&drawn].y + big[&drawn].height < big[&right].y + big[&right].height);
+
+    let small = f.layout(root, 920, 600);
+    assert_eq!(small[&splitter].width, 920);
+    assert_eq!(small[&splitter].height, 600);
+    assert_eq!(small[&sidebar].width, 252);
+    assert_eq!(small[&right].x, 252 + 4);
+    assert_eq!(small[&right].width, 920 - 252 - 4);
+    assert_eq!(small[&drawn].width, small[&right].width);
+    assert_eq!(small[&right].x + small[&right].width, 920);
+    // The expanding self-drawn pane shrank vertically, and the footer stays in
+    // the window instead of being pushed below the bottom edge.
+    assert!(small[&drawn].height < big[&drawn].height);
+    assert!(small[&footer].y + small[&footer].height <= 600);
+    assert_eq!(small[&footer].y + small[&footer].height, 600);
+    assert!(small[&drawn].height > 0);
+    // And the same widget still measures its intrinsic preferred size.
+    assert_eq!(natural_size(&f.tree, drawn, 0, &f.backend), (760, 520));
 }

@@ -836,7 +836,10 @@ impl ContextActionHandlerRegs {
     }
 }
 
-fn menu_when_regs(value: Option<&str>, tag: &str) -> Result<Option<proc_macro2::TokenStream>, String> {
+fn menu_context_filter_regs(
+    value: Option<&str>,
+    tag: &str,
+) -> Result<Option<proc_macro2::TokenStream>, String> {
     let Some(value) = value else {
         return Ok(None);
     };
@@ -845,7 +848,7 @@ fn menu_when_regs(value: Option<&str>, tag: &str) -> Result<Option<proc_macro2::
         "empty" => Ok(Some(quote!(rsfusion::menu::MenuWhen::Empty))),
         "always" => Ok(Some(quote!(rsfusion::menu::MenuWhen::Always))),
         other => Err(format!(
-            "invalid `when` value `{other}` on <{tag}>; expected `row` or `empty`"
+            "invalid `context` value `{other}` on <{tag}>; expected `row` or `empty`"
         )),
     }
 }
@@ -854,7 +857,7 @@ fn menu_when_regs(value: Option<&str>, tag: &str) -> Result<Option<proc_macro2::
 enum MenuMode {
     /// MenuBar / ToolBar / TrayIcon: full metadata and nested menus.
     Standard,
-    /// ContextMenu: flat label/onpressed/when entries only, because native
+    /// ContextMenu: flat label/onpressed/context entries only, because native
     /// context popups do not render nested menus or item metadata consistently.
     Context,
 }
@@ -879,9 +882,9 @@ fn menu_items_regs(
                             ));
                         }
                     }
-                } else if item.attr("when").is_some() {
+                } else if item.attr("context").is_some() {
                     return Err(
-                        "attribute `when` is only valid on <MenuItem> inside <ContextMenu>"
+                        "attribute `context` is only valid on <MenuItem> inside <ContextMenu>"
                             .to_string(),
                     );
                 }
@@ -924,8 +927,10 @@ fn menu_items_regs(
                         let checked = bool_from_xml(checked);
                         expr = quote!(#expr.checked(#checked));
                     }
-                } else if let Some(when) = menu_when_regs(item.attr("when"), "MenuItem")? {
-                    expr = quote!(#expr.when(#when));
+                } else if let Some(filter) =
+                    menu_context_filter_regs(item.attr("context"), "MenuItem")?
+                {
+                    expr = quote!(#expr.when(#filter));
                 }
                 items.push(expr);
             }
@@ -936,9 +941,9 @@ fn menu_items_regs(
                             .to_string(),
                     );
                 }
-                if item.attr("when").is_some() {
+                if item.attr("context").is_some() {
                     return Err(
-                        "attribute `when` is only valid on <MenuItem> inside <ContextMenu>"
+                        "attribute `context` is only valid on <MenuItem> inside <ContextMenu>"
                             .to_string(),
                     );
                 }
@@ -1491,7 +1496,7 @@ fn validate_structural_attrs(element: &xml::Element) -> Result<(), String> {
         "Shortcut" => Some(&["key", "mods", "onpressed"]),
         "MenuBar" => Some(&[]),
         "ContextMenu" => Some(&["id"]),
-        "Menu" => Some(&["label", "title", "icon", "tooltip", "shortcut", "when"]),
+        "Menu" => Some(&["label", "title", "icon", "tooltip", "shortcut", "context"]),
         "MenuItem" => Some(&[
             "label",
             "onpressed",
@@ -1499,7 +1504,7 @@ fn validate_structural_attrs(element: &xml::Element) -> Result<(), String> {
             "tooltip",
             "shortcut",
             "checked",
-            "when",
+            "context",
         ]),
         "Separator" => Some(&[]),
         "ToolBar" => Some(&["label", "title", "icon", "position", "hidden"]),
@@ -1609,7 +1614,7 @@ mod tests {
                 <ContextMenu id="session_menu">
                     <MenuItem label="Create" onpressed="#create_session"/>
                     <Separator/>
-                    <MenuItem label="Delete" onpressed="#delete_session" when="row"/>
+                    <MenuItem label="Delete" onpressed="#delete_session" context="row"/>
                     <MenuItem label="Fallback" onpressed="plain_action"/>
                 </ContextMenu>
             </MainWindow>"##,
@@ -1654,15 +1659,15 @@ mod tests {
             .unwrap_err()
             .contains("duplicate <ContextMenu id=\"m\">"));
 
-        let bad_when = xml::parse(
-            r##"<MainWindow><ContextMenu id="m"><MenuItem label="A" onpressed="#a" when="some"/></ContextMenu></MainWindow>"##,
+        let bad_context = xml::parse(
+            r##"<MainWindow><ContextMenu id="m"><MenuItem label="A" onpressed="#a" context="some"/></ContextMenu></MainWindow>"##,
         )
         .unwrap();
         let mut handlers = ContextActionHandlerRegs::default();
         let mut fallback = false;
-        assert!(context_menu_regs(&bad_when, &mut handlers, &mut fallback)
+        assert!(context_menu_regs(&bad_context, &mut handlers, &mut fallback)
             .unwrap_err()
-            .contains("invalid `when` value `some`"));
+            .contains("invalid `context` value `some`"));
 
         let missing_ref = xml::parse(
             r##"<MainWindow><Table contextmenu="missing"/></MainWindow>"##,
@@ -1702,16 +1707,16 @@ mod tests {
     }
 
     #[test]
-    fn when_is_rejected_outside_context_menus() {
+    fn context_is_rejected_outside_context_menus() {
         let document = xml::parse(
-            r##"<MainWindow><MenuBar><Menu label="File"><MenuItem label="Open" onpressed="#open" when="row"/></Menu></MenuBar></MainWindow>"##,
+            r##"<MainWindow><MenuBar><Menu label="File"><MenuItem label="Open" onpressed="#open" context="row"/></Menu></MenuBar></MainWindow>"##,
         )
         .unwrap();
         let mut handlers = ActionHandlerRegs::default();
         let mut fallback = false;
         let err = menu_bar_regs(&document, &mut handlers, &mut fallback).unwrap_err();
         assert!(
-            err.contains("attribute `when` is only valid on <MenuItem> inside <ContextMenu>"),
+            err.contains("attribute `context` is only valid on <MenuItem> inside <ContextMenu>"),
             "{err}"
         );
     }

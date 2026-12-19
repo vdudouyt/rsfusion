@@ -11,9 +11,9 @@
     <ContextMenu id="session_menu">
         <MenuItem label="Create session" onpressed="#create_session"/>
         <Separator/>
-        <MenuItem label="Delete session" onpressed="#delete_session" when="row"/>
+        <MenuItem label="Delete session" onpressed="#delete_session" context="row"/>
         <Separator/>
-        <MenuItem label="Create project" onpressed="#create_project" when="empty"/>
+        <MenuItem label="Create project" onpressed="#create_project" context="empty"/>
         <Separator/>
         <MenuItem label="Always" onpressed="always_action"/>
     </ContextMenu>

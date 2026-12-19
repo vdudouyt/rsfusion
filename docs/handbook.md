@@ -1133,7 +1133,7 @@ One leaf action in a menu, toolbar or tray menu.
 | `tooltip` | `string` | Hover help for toolbar/tray entries. |
 | `shortcut` | `string` | Display/activation shortcut text, for example `Ctrl+O`. |
 | `checked` | `bool` | Make the entry checkable with this initial state. |
-| `when` | `row` \| `empty` | Context-menu filter (only valid inside `<ContextMenu>`): show only on a row hit or on empty area. |
+| `context` | `row` \| `empty` | Context-menu filter (only valid inside `<ContextMenu>`): show only on a row hit or on empty area. |
 
 ## ContextMenu
 
@@ -1141,7 +1141,7 @@ A root-level `<ContextMenu id="…">` defines a reusable popup menu. It must be 
 direct child of the view root (not nested in a layout container or compound
 widget), and its children are a flat list of `<MenuItem>` and `<Separator>`
 entries; `<MenuItem>` inside `<ContextMenu>` accepts only `label`, `onpressed`,
-and `when`. Nested `<Menu>` elements and the
+and `context`. Nested `<Menu>` elements and the
 `icon`/`shortcut`/`tooltip`/`checked` metadata attributes are rejected inside
 `<ContextMenu>` because native context popups do not render them consistently.
 Attach a definition to any visual element with the generic `contextmenu="id"`
@@ -1154,8 +1154,8 @@ attribute (tables and trees are the built-in triggers today):
 
 <ContextMenu id="session_menu">
     <MenuItem label="Create session" onpressed="#create_session"/>
-    <MenuItem label="Delete session" onpressed="#delete_session" when="row"/>
-    <MenuItem label="New project" onpressed="#new_project" when="empty"/>
+    <MenuItem label="Delete session" onpressed="#delete_session" context="row"/>
+    <MenuItem label="New project" onpressed="#new_project" context="empty"/>
 </ContextMenu>
 ```
 
@@ -1173,8 +1173,8 @@ Those coordinates are backend-specific and not normalized across ports: Qt
 reports widget-relative coordinates from `customContextMenuRequested`, Win32
 reports logical client-area coordinates, AppKit reports view-local points rounded
 to integers, and other backends may omit them. Use `row` for portable context
-selection and treat `x`/`y` only as hints. Items with `when="row"` appear only
-when `row` is `Some`; items with `when="empty"` appear only when `row` is `None`.
+selection and treat `x`/`y` only as hints. Items with `context="row"` appear only
+when `row` is `Some`; items with `context="empty"` appear only when `row` is `None`.
 Hidden items are removed before the popup is shown, and separators are collapsed
 so no leading, trailing or doubled separator remains. Plain `onpressed="name"`
 context actions fall back to `handle_menu_action(name)`.

@@ -59,7 +59,7 @@ pub struct MenuItem {
     pub children: Vec<MenuItem>,
     /// Index of a view condition guarding the entry; carried, not yet applied.
     pub condition: Option<usize>,
-    /// Context-menu visibility filter (`when="row"` / `when="empty"`).
+    /// Context-menu visibility filter (`context="row"` / `context="empty"`).
     pub when: MenuWhen,
 }
 

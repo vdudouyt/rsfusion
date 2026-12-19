@@ -122,26 +122,51 @@ pub struct AppKitBackend {
 }
 
 fn appkit_palette() -> Option<crate::theme::Palette> {
-    fn color_of(color: Retained<NSColor>) -> Option<Color> {
+    fn rgba_of(color: Retained<NSColor>) -> Option<(f64, f64, f64, f64)> {
         let srgb = color.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())?;
         let (mut r, mut g, mut b, mut a) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
         unsafe {
             srgb.getRed_green_blue_alpha(&mut r, &mut g, &mut b, &mut a);
         }
-        let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-        Some(Color::Custom(byte(r), byte(g), byte(b)))
+        Some((r, g, b, a))
     }
+    fn byte(v: f64) -> u8 {
+        (v.clamp(0.0, 1.0) * 255.0).round() as u8
+    }
+    fn color_of(color: Retained<NSColor>, backdrop: (f64, f64, f64)) -> Option<Color> {
+        let (r, g, b, a) = rgba_of(color)?;
+        let a = a.clamp(0.0, 1.0);
+        let blend = |fg: f64, bg: f64| byte(fg * a + bg * (1.0 - a));
+        Some(Color::Custom(
+            blend(r, backdrop.0),
+            blend(g, backdrop.1),
+            blend(b, backdrop.2),
+        ))
+    }
+    // Resolve the opaque window backdrop first so translucent dynamic AppKit
+    // colors (separatorColor, secondaryLabelColor, labelColor) are composited
+    // over it instead of having their alpha discarded. Discarding alpha turns
+    // the ~10%-black light-mode separator into opaque black, which makes the
+    // app misclassify normal Aqua as a high-contrast theme.
+    let (bg_r, bg_g, bg_b, bg_a) = rgba_of(NSColor::windowBackgroundColor())?;
+    let bg_a = bg_a.clamp(0.0, 1.0);
+    let backdrop = (
+        bg_r * bg_a + (1.0 - bg_a),
+        bg_g * bg_a + (1.0 - bg_a),
+        bg_b * bg_a + (1.0 - bg_a),
+    );
+    let background = Color::Custom(byte(backdrop.0), byte(backdrop.1), byte(backdrop.2));
     Some(crate::theme::Palette {
-        foreground: color_of(NSColor::labelColor())?,
-        background: color_of(NSColor::windowBackgroundColor())?,
-        surface: color_of(NSColor::textBackgroundColor())?,
-        border: color_of(NSColor::separatorColor())?,
-        muted_foreground: color_of(NSColor::secondaryLabelColor())?,
-        accent: color_of(NSColor::controlAccentColor())?,
-        selection: color_of(NSColor::selectedTextBackgroundColor())?,
-        link: color_of(NSColor::linkColor())?,
-        error: color_of(NSColor::systemRedColor())?,
-        success: color_of(NSColor::systemGreenColor())?,
+        foreground: color_of(NSColor::labelColor(), backdrop)?,
+        background,
+        surface: color_of(NSColor::textBackgroundColor(), backdrop)?,
+        border: color_of(NSColor::separatorColor(), backdrop)?,
+        muted_foreground: color_of(NSColor::secondaryLabelColor(), backdrop)?,
+        accent: color_of(NSColor::controlAccentColor(), backdrop)?,
+        selection: color_of(NSColor::selectedTextBackgroundColor(), backdrop)?,
+        link: color_of(NSColor::linkColor(), backdrop)?,
+        error: color_of(NSColor::systemRedColor(), backdrop)?,
+        success: color_of(NSColor::systemGreenColor(), backdrop)?,
     })
 }
 

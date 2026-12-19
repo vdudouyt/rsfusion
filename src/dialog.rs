@@ -95,6 +95,14 @@ pub fn dialog<V: View + 'static>(mut view: V) -> Option<V> {
     // Push dialog outcome
     DIALOG_OUTCOME_STACK.with(|s| s.borrow_mut().push(DialogOutcome::Pending));
 
+    // Background workers owned by the dialog deliver their results over mpsc,
+    // just like the main window's worker. Register the dialog view as the
+    // destination and wake the loop once so messages sent before `exec_modal`
+    // are drained on the first nested-loop Tick.
+    let waker = with_services(|s| s.waker());
+    view.register_mpsc_wake(waker);
+    with_services(|s| s.wake());
+
     // Show the dialog and run it modally. The backend owns the nested event
     // loop; `dialog_accept`/`dialog_cancel` end it from inside a widget
     // callback, and Esc / the window manager's close button end it as a reject.
@@ -102,6 +110,7 @@ pub fn dialog<V: View + 'static>(mut view: V) -> Option<V> {
         Some(root) => with_services(|s| s.exec_modal(root)),
         None => false,
     };
+    view.unregister_mpsc_wake();
 
     let outcome = DIALOG_OUTCOME_STACK.with(|s| s.borrow_mut().pop()).unwrap_or(DialogOutcome::Cancel);
     // A dialog dismissed without a callback (Esc, close button) leaves the

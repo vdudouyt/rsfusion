@@ -57,6 +57,31 @@ pub(crate) fn create(backend: &mut Win32Backend, id: EltId, parent: HWND) -> HWN
     hwnd
 }
 
+/// Container panes keep their native children directly on the host (flat
+/// hierarchy), so after geometry is committed each splitter's own HWND must be
+/// lowered behind its host siblings or it paints over the entire window.
+pub(crate) fn lower_all(backend: &Win32Backend) {
+    let splitters: Vec<HWND> = backend
+        .kinds
+        .iter()
+        .filter(|(_, kind)| **kind == crate::tree::WidgetKind::Splitter)
+        .filter_map(|(id, _)| backend.widgets.get(id).copied())
+        .collect();
+    for hwnd in splitters {
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_BOTTOM),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
 pub(crate) fn add_child(backend: &mut Win32Backend, splitter: EltId, child: EltId, hwnd: HWND) {
     PANES.with(|p| p.borrow_mut().insert(child, splitter));
     SPLITTERS.with(|s| {
@@ -66,9 +91,11 @@ pub(crate) fn add_child(backend: &mut Win32Backend, splitter: EltId, child: EltI
             }
         }
     });
-    if let (Some(&table_hwnd), _) = (backend.widgets.get(&splitter), ()) {
-        unsafe {
-            let _ = SetParent(hwnd, Some(table_hwnd));
+    if !hwnd.0.is_null() {
+        if let Some(&table_hwnd) = backend.widgets.get(&splitter) {
+            unsafe {
+                let _ = SetParent(hwnd, Some(table_hwnd));
+            }
         }
     }
 }
@@ -82,6 +109,13 @@ pub(crate) fn layout_child(backend: &mut Win32Backend, id: EltId, rect: Rect) {
         return;
     };
     let Some(&hwnd) = backend.widgets.get(&id) else {
+        // Container pane: record its rect so the handle sits in the gap, while
+        // its flat-hierarchy descendants keep their host-relative layout.
+        SPLITTERS.with(|s| {
+            if let Some(state) = s.borrow_mut().get_mut(&splitter) {
+                state.rects.insert(id, rect);
+            }
+        });
         return;
     };
     let scale = backend.scale();

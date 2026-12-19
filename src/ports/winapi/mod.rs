@@ -535,6 +535,7 @@ impl Win32Backend {
                 }
                 let _ = EndDeferWindowPos(hdwp);
             }
+            widgets::splitter::lower_all(self);
             self.invalidate_content();
         }
     }
@@ -657,6 +658,11 @@ impl Win32Backend {
         }
         if matches!(kind, WidgetKind::Container | WidgetKind::Spacer) {
             self.kinds.insert(id, kind);
+            if let Some(parent) = parent {
+                if self.kinds.get(&parent) == Some(&WidgetKind::Splitter) {
+                    widgets::splitter::add_child(self, parent, id, HWND::default());
+                }
+            }
             return;
         }
         let native_parent = self.native_parent();

@@ -1,106 +1,124 @@
-//! `<Hyperlink>` — an `NSTextField` label whose text is a link.
+//! `<Hyperlink>` — a clickable `NSTextField` label.
 //!
-//! The `Text` string is both what the user sees and — because no `PropKind`
-//! carries the declaration's `href` yet — the URL to open. The link look (blue,
-//! underlined) is applied through `NSLinkAttributeName` plus the colour and
-//! underline attributes, which is what QA1487 says an `NSTextField` needs.
-//!
-//! Clicking is handled by the field's delegate's
-//! `textView:clickedOnLink:atIndex:`, which hands the URL to `NSWorkspace`.
+//! The label draws link-colored underlined text and handles clicks itself
+//! instead of opening AppKit's field editor. Selecting a native link would
+//! create a field editor on click, which changes the label's font/selection
+//! appearance. The custom field also installs a pointing-hand cursor rect over
+//! its bounds.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
-use super::super::targets::TargetIvars;
 use super::super::{support, AppKitBackend};
 use crate::tree::{EltId, Event};
 use crate::types::{Color, PropKind, PropValue};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, Bool, ProtocolObject};
+use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSColor, NSControlTextEditingDelegate, NSForegroundColorAttributeName, NSLinkAttributeName,
-    NSTextDelegate, NSTextField, NSTextFieldDelegate, NSTextView, NSTextViewDelegate,
-    NSUnderlineStyleAttributeName, NSView,
+    NSColor, NSCursor, NSEvent, NSFont, NSFontAttributeName, NSForegroundColorAttributeName,
+    NSLineBreakMode, NSTextAlignment, NSTextField, NSUnderlineStyleAttributeName, NSView,
 };
 use objc2_foundation::{
-    NSAttributedString, NSMutableAttributedString, NSNumber, NSObject, NSObjectProtocol, NSRange,
-    NSString, NSUInteger, NSURL,
+    NSAttributedString, NSMutableAttributedString, NSNumber, NSObjectProtocol, NSPoint, NSRange,
+    NSRect, NSSize,
 };
 
 thread_local! {
-    /// The URL each `<Hyperlink>` was last given. It may arrive before or after
-    /// the text, so both messages rebuild the label from this plus `texts`.
-    static HREFS: RefCell<HashMap<EltId, String>> = RefCell::new(HashMap::new());
     /// Optional explicit link color from `fgcolor=`.
     static FG_COLORS: RefCell<HashMap<EltId, Color>> = RefCell::new(HashMap::new());
 }
 
-define_class!(
-    /// Reports a clicked link to the runner, which invokes `onclick` or opens
-    /// the href as the fallback.
-    // SAFETY: NSObject has no subclassing requirements and this class has no
-    // `Drop`; every protocol in the chain requires main-thread-only use, which
-    // the class declares.
-    #[unsafe(super(NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[ivars = TargetIvars]
-    pub(super) struct HyperlinkDelegate;
+/// Back-pointer to the backend and the element id for click reporting.
+struct HyperlinkIvars {
+    backend: Cell<usize>,
+    id: EltId,
+}
 
-    impl HyperlinkDelegate {
-        #[unsafe(method(textView:clickedOnLink:atIndex:))]
-        fn clicked_on_link(
-            &self,
-            _text_view: &NSTextView,
-            _link: &AnyObject,
-            _char_index: NSUInteger,
-        ) -> Bool {
-            let target = self as *const Self as usize;
-            self.ivars().with(|backend| {
-                backend.fire_target_event(target, Event::Clicked);
-            });
-            Bool::YES
+impl HyperlinkIvars {
+    fn new(backend: *mut AppKitBackend, id: EltId) -> Self {
+        Self {
+            backend: Cell::new(backend as usize),
+            id,
         }
     }
 
-    unsafe impl NSObjectProtocol for HyperlinkDelegate {}
-    unsafe impl NSControlTextEditingDelegate for HyperlinkDelegate {}
-    unsafe impl NSTextFieldDelegate for HyperlinkDelegate {}
-    unsafe impl NSTextDelegate for HyperlinkDelegate {}
-    unsafe impl NSTextViewDelegate for HyperlinkDelegate {}
+    fn with(&self, f: impl FnOnce(&mut AppKitBackend, EltId)) {
+        let backend = self.backend.get();
+        if backend == 0 {
+            return;
+        }
+        f(unsafe { &mut *(backend as *mut AppKitBackend) }, self.id);
+    }
+}
+
+define_class!(
+    /// A label that reports clicks and shows a pointing-hand cursor.
+    // SAFETY: `NSTextField` requires main-thread use, which the class declares,
+    // and the class has no `Drop`; every callback is main-thread-driven.
+    #[unsafe(super(NSTextField))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = HyperlinkIvars]
+    struct HyperlinkField;
+
+    impl HyperlinkField {
+        #[unsafe(method(resetCursorRects))]
+        fn reset_cursor_rects(&self) {
+            let _: () = unsafe { msg_send![super(self), resetCursorRects] };
+            self.addCursorRect_cursor(self.bounds(), &NSCursor::pointingHandCursor());
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, _event: &NSEvent) {
+            self.ivars().with(|backend, id| {
+                backend.fire_event(id, Event::Clicked);
+            });
+        }
+
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _event: &NSEvent) -> bool {
+            true
+        }
+    }
+
+    unsafe impl NSObjectProtocol for HyperlinkField {}
 );
 
-impl HyperlinkDelegate {
-    fn new(mtm: MainThreadMarker, backend: *mut AppKitBackend) -> Retained<Self> {
+impl HyperlinkField {
+    fn new(mtm: MainThreadMarker, backend: *mut AppKitBackend, id: EltId) -> Retained<Self> {
         let this = mtm
             .alloc::<Self>()
-            .set_ivars(TargetIvars::new(backend));
-        unsafe { msg_send![super(this), init] }
+            .set_ivars(HyperlinkIvars::new(backend, id));
+        let field: Retained<Self> = unsafe {
+            msg_send![
+                super(this),
+                initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0))
+            ]
+        };
+        field.setBezeled(false);
+        field.setBordered(false);
+        field.setDrawsBackground(false);
+        field.setEditable(false);
+        field.setSelectable(false);
+        field.setLineBreakMode(NSLineBreakMode::ByClipping);
+        field.setAlignment(NSTextAlignment::Natural);
+        field
     }
 }
 
 pub(super) fn create(backend: &mut AppKitBackend, id: EltId, parent: &NSView) -> Retained<NSView> {
     let mtm = backend.mtm();
-    HREFS.with(|hrefs| {
-        hrefs.borrow_mut().remove(&id);
-    });
     FG_COLORS.with(|colors| {
         colors.borrow_mut().remove(&id);
     });
-    let field = NSTextField::labelWithString(&NSString::from_str(""), mtm);
-    // QA1487: both are needed, or a hyperlink will not accept a mouse-down.
-    field.setSelectable(true);
-    field.setEditable(false);
-    field.setAllowsEditingTextAttributes(true);
-    field.setBezeled(false);
-    field.setDrawsBackground(false);
-
-    let delegate = HyperlinkDelegate::new(mtm, backend as *mut AppKitBackend);
-    unsafe { field.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
-    backend.retain_target(id, delegate);
-
+    let field = HyperlinkField::new(mtm, backend as *mut AppKitBackend, id);
     parent.addSubview(&field);
-    Retained::into_super(Retained::into_super(field))
+    Retained::into_super(Retained::into_super(Retained::into_super(field)))
 }
 
 pub(super) fn apply(
@@ -121,6 +139,9 @@ pub(super) fn apply(
                 *rect,
                 backend.content_height(),
             ));
+            if let Some(window) = view.window() {
+                window.invalidateCursorRectsForView(view);
+            }
             true
         }
         (PropKind::Text, PropValue::Text(text)) => {
@@ -131,20 +152,15 @@ pub(super) fn apply(
             if unchanged {
                 return true;
             }
-            let href = HREFS.with(|hrefs| hrefs.borrow().get(&id).cloned());
             let color = FG_COLORS.with(|colors| colors.borrow().get(&id).copied());
-            let attributed = link_text(text, href.as_deref(), color);
+            let font = field.font();
+            let attributed = link_text(text, color, font.as_deref());
             field.setAttributedStringValue(&attributed);
             true
         }
-        (PropKind::Href, PropValue::Text(url)) => {
-            HREFS.with(|hrefs| {
-                hrefs.borrow_mut().insert(id, url.clone());
-            });
-            let text = backend.texts.get(&id).cloned().unwrap_or_default();
-            let color = FG_COLORS.with(|colors| colors.borrow().get(&id).copied());
-            let attributed = link_text(&text, Some(url), color);
-            field.setAttributedStringValue(&attributed);
+        (PropKind::Href, PropValue::Text(_)) => {
+            // The runner reads `href` from the widget tree when a click fires;
+            // the native label only needs the link appearance.
             true
         }
         (PropKind::FgColor, PropValue::Color(color)) => {
@@ -157,8 +173,8 @@ pub(super) fn apply(
                 }
             });
             let text = backend.texts.get(&id).cloned().unwrap_or_default();
-            let href = HREFS.with(|hrefs| hrefs.borrow().get(&id).cloned());
-            let attributed = link_text(&text, href.as_deref(), color);
+            let font = field.font();
+            let attributed = link_text(&text, color, font.as_deref());
             field.setAttributedStringValue(&attributed);
             true
         }
@@ -166,27 +182,24 @@ pub(super) fn apply(
     }
 }
 
-/// The label's attributed string. A callback-only Hyperlink (no `href`) still
-/// gets an inert `#` anchor so AppKit reports the click.
+/// The label's attributed string: link-colored, underlined, and carrying an
+/// explicit font so AppKit never falls back to another font.
 fn link_text(
     text: &str,
-    href: Option<&str>,
     fg: Option<Color>,
+    font: Option<&NSFont>,
 ) -> Retained<NSAttributedString> {
     let string = support::ns_string(text);
     let attributed =
         NSMutableAttributedString::initWithString(NSMutableAttributedString::alloc(), &string);
     let length = attributed.length();
-    let target = href.filter(|href| !href.is_empty()).unwrap_or("#");
-    let url = NSURL::URLWithString(&support::ns_string(target));
-    if let (Some(url), true) = (url, length > 0) {
+    if length > 0 {
         let range = NSRange::from(0..length);
         let color = fg
             .map(support::ns_color)
             .unwrap_or_else(NSColor::linkColor);
         let underline = NSNumber::numberWithInt(1);
         unsafe {
-            attributed.addAttribute_value_range(NSLinkAttributeName, as_object(&url), range);
             attributed.addAttribute_value_range(
                 NSForegroundColorAttributeName,
                 as_object(&color),
@@ -197,6 +210,10 @@ fn link_text(
                 as_object(&underline),
                 range,
             );
+            if let Some(font) = font {
+                let object = &*(font as *const NSFont as *const AnyObject);
+                attributed.addAttribute_value_range(NSFontAttributeName, object, range);
+            }
         }
     }
     Retained::into_super(attributed)

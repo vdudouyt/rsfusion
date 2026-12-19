@@ -2,6 +2,7 @@ pub mod attr;
 pub mod callback;
 pub mod collection;
 pub mod custom;
+pub(crate) mod event;
 pub mod scalar;
 pub mod view;
 pub mod widget;
@@ -12,7 +13,8 @@ pub use attr::{
 };
 pub use collection::{Collection, Delta};
 pub use custom::Children;
-pub use callback::{Callback, RowCallback};
+pub use callback::{Callback, EventCallback, RowCallback};
+pub use event::EventQueue;
 pub use scalar::{
     apply_to_scalar, sync_selection, ApplyPropChange, FromPropValue, Scalar, SyncModel,
 };

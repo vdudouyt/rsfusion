@@ -596,6 +596,52 @@ struct EditorWidget {
 attributes (`width`, `height`, `hstretch`, `if`, …) are consumed by the layout
 system, not by the widget's `#[prop]` fields.
 
+### Typed custom-widget events
+
+A `#[event]` field is a typed callback owned by the widget. It is excluded from
+`#[prop]`/`#[prop(state)]` parsing and keeps its `Default` value, like the
+built-in callback fields:
+
+```rust,ignore
+#[derive(Default, Widget)]
+#[widget(draw)]
+struct MyWidget {
+    #[event]
+    onaction: rsfusion::core::EventCallback<MyAction>,
+}
+
+self.onaction.emit(MyAction::Something { ... });
+```
+
+Event fields must start with `on`, must have type `EventCallback<T>`, and cannot
+be combined with `#[prop]`, `#[model]`, `#[callback]`, or `#[children]`. In a
+view template the field is named by an `on...` attribute whose value is a
+`#method` handler on the controller:
+
+```xml
+<crate::MyWidget onaction="#on_my_action"/>
+```
+
+```rust,ignore
+fn on_my_action(&mut self, action: MyAction) {
+    // mutate controller fields; the runner flushes bindings/layout afterwards
+}
+```
+
+Emissions are **deferred**: `emit` enqueues a closure on the widget tree's
+`EventQueue` instead of calling the controller while the widget or tree is
+borrowed. The runner drains the queue FIFO after the event/paint pass, then
+flushes bindings, layout and self-drawn canvases again. The drain/flush loop is
+bounded so a widget that re-emits from every draw cannot hang the UI.
+Programmatic widgets can construct `EventCallback::new(|action| …)`, or bind a
+controller state handle with `EventCallback::bind(state, handler)`.
+
+Attributes whose names start with `on` and whose values are `#method` handlers
+are reserved for `#[event]` fields. Ordinary literal props remain literal — in
+particular hex-colour values such as `on_color="#ff0000"` are not mistaken for
+events. A `#method` value on an undeclared `on...` attribute, or a non-`#method`
+value on a declared `#[event]` field, is reported at compile time.
+
 The canvas API is deliberately small and portable:
 
 | Method | Draws |

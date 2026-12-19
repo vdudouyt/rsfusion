@@ -1,0 +1,6 @@
+<Dialog title="Self-drawn dialog event">
+    <VStack spacing="4">
+        <Text>{{ bound }}</Text>
+        <crate::EventWidget behavior="draw-once" log="{{ log }}" onaction="#on_action"/>
+    </VStack>
+</Dialog>

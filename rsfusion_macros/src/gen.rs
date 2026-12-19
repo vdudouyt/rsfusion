@@ -415,16 +415,49 @@ impl Ctx {
         // - literal strings parsed by FromAttr (`color="red"`),
         // - loop interpolations evaluated per item in a repeat,
         // - state bindings (`editor="{{ editor }}"`), cloned out of the view
-        //   controller into a field marked #[prop(state)].
+        //   controller into a field marked #[prop(state)],
+        // - typed event bindings (`onaction="#method"`), wired through the
+        //   generated `__rsf_bind_event_<field>` method so the controller
+        //   method receives the widget's `EventCallback<T>` payload type.
         // Layout attributes (`hstretch`, `width`, ...) are consumed by the
         // surrounding element builder and not passed to the widget.
         let mut literals: Vec<(&str, &str)> = Vec::new();
         let mut dynamics: Vec<(&str, TokenStream)> = Vec::new();
         let mut states: Vec<(&str, Ident)> = Vec::new();
+        let mut events: Vec<(String, Ident, Ident)> = Vec::new();
+        let mut non_callback_keys: Vec<String> = Vec::new();
         for (key, value) in &element.attrs {
             if is_custom_element_attr(key) {
                 continue;
             }
+            let trimmed = value.trim();
+            // `on...="#method"` is the event-callback vocabulary. Restrict the
+            // prefix before treating `#…` as a callback so ordinary literal
+            // props such as `color="#ff0000"` or `on_color="#ff0000"` keep
+            // their string value.
+            if key.starts_with("on") && !looks_like_hex_color(trimmed) {
+                if let Some(callback) = trimmed.strip_prefix('#') {
+                    let key_ident: Ident = syn::parse_str(key).map_err(|_| {
+                        format!(
+                            "event attribute `{key}` on custom widget `{}` is not a valid field name",
+                            element.name
+                        )
+                    })?;
+                    let method: Ident = syn::parse_str(callback).map_err(|_| {
+                        format!(
+                            "`{value}` is not a valid `#method` handler for event attribute `{key}`"
+                        )
+                    })?;
+                    events.push((key.to_string(), key_ident, method));
+                    continue;
+                }
+            }
+
+            // Any non-callback attribute is checked against the widget's
+            // EVENT_NAMES below; doing it in a const assertion gives a clear
+            // error when an event field was given a literal or binding instead
+            // of a `#method` handler.
+            non_callback_keys.push(key.to_string());
             if let Some(dynamic) = crate::repeat::interpolate_loop(self, value)? {
                 dynamics.push((key.as_str(), dynamic));
                 continue;
@@ -447,18 +480,80 @@ impl Ctx {
             literals.push((key.as_str(), value.as_str()));
         }
 
-        if dynamics.is_empty() && states.is_empty() {
+        let event_asserts = events.iter().map(|(key, _, _)| {
+            let key = LitStr::new(key, Span::call_site());
+            quote!(
+                if !rsfusion::core::has_prop(
+                    <#ty as rsfusion::decl::FromAttrs>::EVENT_NAMES,
+                    #key,
+                ) {
+                    panic!(concat!(
+                        "custom widget `",
+                        stringify!(#ty),
+                        "` has no #[event] field `",
+                        #key,
+                        "`; attributes starting with `on` whose value is a `#method` are reserved for events",
+                    ));
+                }
+            )
+        });
+        let non_callback_asserts = non_callback_keys.iter().map(|key| {
+            let key = LitStr::new(key, Span::call_site());
+            quote!(
+                if rsfusion::core::has_prop(
+                    <#ty as rsfusion::decl::FromAttrs>::EVENT_NAMES,
+                    #key,
+                ) {
+                    panic!(concat!(
+                        "event attribute `",
+                        #key,
+                        "` on custom widget `",
+                        stringify!(#ty),
+                        "` requires a `#method` handler; literal props cannot share an #[event] name",
+                    ));
+                }
+            )
+        });
+        let assertions = if events.is_empty() && non_callback_keys.is_empty() {
+            quote!()
+        } else {
+            quote! {
+                const _: () = {
+                    #(#event_asserts)*
+                    #(#non_callback_asserts)*
+                };
+            }
+        };
+
+        let event_binds = events.iter().map(|(_, key_ident, method)| {
+            let name = key_ident.to_string();
+            let name = name.strip_prefix("r#").unwrap_or(&name);
+            let setter = format_ident!("__rsf_bind_event_{name}");
+            quote!(
+                <#ty>::#setter(
+                    &mut __rsf_widget,
+                    rsfusion::decl::Ui::event_queue(ui),
+                    rsfusion::decl::Ui::state_handle(ui),
+                    Self::#method,
+                );
+            )
+        });
+
+        if dynamics.is_empty() && states.is_empty() && events.is_empty() {
+            // Keep the simple expression form when there is nothing beyond
+            // literal attrs, but still run the compile-time event-name checks.
             let attrs = literals.into_iter().map(|(key, value)| {
                 let key = LitStr::new(key, Span::call_site());
                 let value = LitStr::new(value, Span::call_site());
                 quote!((#key, #value))
             });
-            return Ok(quote!(
+            return Ok(quote!({
+                #assertions
                 rsfusion::decl::DeclWidget::mount(
                     <#ty as rsfusion::decl::FromAttrs>::from_attrs(&[#(#attrs),*]),
                     ui,
                 )
-            ));
+            }));
         }
 
         let literal_pushes = literals.into_iter().map(|(key, value)| {
@@ -500,6 +595,7 @@ impl Ctx {
             )
         });
         Ok(quote!({
+            #assertions
             let mut __rsf_attrs: ::std::vec::Vec<(&str, ::std::string::String)> =
                 ::std::vec::Vec::new();
             #(#literal_pushes)*
@@ -510,6 +606,7 @@ impl Ctx {
                 .collect();
             let mut __rsf_widget = <#ty as rsfusion::decl::FromAttrs>::from_attrs(&__rsf_attrs_ref);
             #(#state_sets)*
+            #(#event_binds)*
             rsfusion::decl::DeclWidget::mount(__rsf_widget, ui)
         }))
     }
@@ -1026,6 +1123,16 @@ fn allows_text(tag: &str) -> bool {
         tag,
         "Text" | "Button" | "CheckBox" | "RadioButton" | "Hyperlink"
     )
+}
+
+/// Whether a literal value is a CSS-style hex colour such as `#ff0000` or
+/// `#fff`. Custom widgets commonly have colour props like `on_color="#..."`,
+/// which must not be mistaken for `on...="#method"` event bindings.
+fn looks_like_hex_color(value: &str) -> bool {
+    let Some(hex) = value.strip_prefix('#') else {
+        return false;
+    };
+    matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn is_custom_element_attr(key: &str) -> bool {

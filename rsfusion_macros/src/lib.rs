@@ -27,7 +27,7 @@ pub fn derive_view(input: TokenStream) -> TokenStream {
 
 #[proc_macro_derive(
     Widget,
-    attributes(widget, prop, model, callback, children, items, rowmenu, model_value)
+    attributes(widget, prop, model, callback, event, children, items, rowmenu, model_value)
 )]
 pub fn derive_widget(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -172,8 +172,30 @@ fn expand_widget(input: DeriveInput) -> Result<proc_macro2::TokenStream, String>
         .map_err(|err| err.to_string())?;
 
     let fields = widget_fields(&input)?;
+    let event_fields = widget_event_fields(&input)?;
+    let event_names: Vec<String> = event_fields
+        .iter()
+        .map(|field| {
+            let name = field.ident.to_string();
+            name.strip_prefix("r#").unwrap_or(&name).to_string()
+        })
+        .collect();
     let children_fields = children_field_idents(&input);
-    let from_attrs = widget_from_attrs(&name, &impl_generics, &ty_generics, where_clause, &fields);
+    let from_attrs = widget_from_attrs(
+        &name,
+        &impl_generics,
+        &ty_generics,
+        where_clause,
+        &fields,
+        &event_names,
+    );
+    let event_setters = widget_event_setters(
+        &name,
+        &impl_generics,
+        &ty_generics,
+        where_clause,
+        &event_fields,
+    );
 
     if draw {
         let decl = quote! {
@@ -186,11 +208,11 @@ fn expand_widget(input: DeriveInput) -> Result<proc_macro2::TokenStream, String>
                 }
             }
         };
-        return Ok(quote!(#from_attrs #decl));
+        return Ok(quote!(#from_attrs #event_setters #decl));
     }
 
     let Some(path) = path else {
-        return Ok(from_attrs);
+        return Ok(quote!(#from_attrs #event_setters));
     };
 
     let (file, contents) = read_view(&path)?;
@@ -273,6 +295,8 @@ fn expand_widget(input: DeriveInput) -> Result<proc_macro2::TokenStream, String>
 
         #from_attrs
 
+        #event_setters
+
         impl #impl_generics rsfusion::decl::Component for #name #ty_generics #where_clause {
             fn build(&self, ui: &mut rsfusion::decl::Ui<'_, Self>) {
                 #(#children_refs)*
@@ -338,6 +362,7 @@ fn widget_fields(input: &DeriveInput) -> Result<Vec<WidgetField>, String> {
         let mut is_text_prop = false;
         let mut is_state_prop = false;
         let mut is_callback = false;
+        let mut is_event = false;
         let mut is_children = false;
         for attr in &field.attrs {
             if attr.path().is_ident("prop") {
@@ -355,11 +380,18 @@ fn widget_fields(input: &DeriveInput) -> Result<Vec<WidgetField>, String> {
                 is_model = true;
             } else if attr.path().is_ident("callback") {
                 is_callback = true;
+            } else if attr.path().is_ident("event") {
+                if !matches!(&attr.meta, Meta::Path(_)) {
+                    return Err("#[event] takes no arguments".to_string());
+                }
+                is_event = true;
             } else if attr.path().is_ident("children") {
                 is_children = true;
             }
         }
-        if is_callback || is_children {
+        // Callback, typed-event and children fields are not literal/state props.
+        // They keep their Default value from `<Self as Default>::default()`.
+        if is_callback || is_event || is_children {
             continue;
         }
         fields.push(WidgetField {
@@ -375,6 +407,138 @@ fn widget_fields(input: &DeriveInput) -> Result<Vec<WidgetField>, String> {
         });
     }
     Ok(fields)
+}
+
+struct EventField {
+    ident: Ident,
+    payload: proc_macro2::TokenStream,
+}
+
+fn widget_event_fields(input: &DeriveInput) -> Result<Vec<EventField>, String> {
+    let Data::Struct(data) = &input.data else {
+        return Err("Widget can only be derived on a struct".to_string());
+    };
+    let Fields::Named(named) = &data.fields else {
+        return Err("Widget requires named fields".to_string());
+    };
+    let mut events = Vec::new();
+    for field in &named.named {
+        let mut is_event = false;
+        let mut conflicts: Vec<String> = Vec::new();
+        for attr in &field.attrs {
+            let role = attr.path().get_ident().map(ToString::to_string);
+            if role.as_deref() == Some("event") {
+                if !matches!(&attr.meta, Meta::Path(_)) {
+                    return Err("#[event] takes no arguments".to_string());
+                }
+                if is_event {
+                    return Err("duplicate #[event] attribute".to_string());
+                }
+                is_event = true;
+            } else if matches!(
+                role.as_deref(),
+                Some("prop" | "model" | "callback" | "children" | "items" | "rowmenu" | "model_value")
+            ) {
+                if let Some(role) = role {
+                    conflicts.push(role);
+                }
+            }
+        }
+        if !is_event {
+            continue;
+        }
+        let ident = field.ident.clone().unwrap();
+        if !conflicts.is_empty() {
+            let roles = conflicts
+                .iter()
+                .map(|role| format!("#[{role}]"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "#[event] field `{ident}` cannot be combined with {roles}"
+            ));
+        }
+        let name = ident.to_string();
+        if !name.trim_start_matches("r#").starts_with("on") {
+            return Err(format!(
+                "#[event] field `{ident}` must start with `on` so XML can wire it as an `on...=#method` attribute"
+            ));
+        }
+        let payload = event_payload_type(&field.ty)
+            .map_err(|err| format!("#[event] field `{ident}` {err}"))?;
+        events.push(EventField { ident, payload });
+    }
+    Ok(events)
+}
+
+/// The `T` in a field type `EventCallback<T>`.
+fn event_payload_type(ty: &Type) -> Result<proc_macro2::TokenStream, String> {
+    let Type::Path(path) = ty else {
+        return Err("must have type `EventCallback<T>`".to_string());
+    };
+    let Some(segment) = path.path.segments.last() else {
+        return Err("must have type `EventCallback<T>`".to_string());
+    };
+    if segment.ident != "EventCallback" {
+        return Err(format!(
+            "must have type `EventCallback<T>`, found `{}`",
+            quote!(#ty)
+        ));
+    }
+    let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
+        return Err("must name its payload type, as in `EventCallback<MyAction>`".to_string());
+    };
+    if args.args.len() != 1 {
+        return Err("must have exactly one payload type, as in `EventCallback<MyAction>`".to_string());
+    }
+    let Some(syn::GenericArgument::Type(payload)) = args.args.first() else {
+        return Err("must have a payload type, as in `EventCallback<MyAction>`".to_string());
+    };
+    Ok(quote!(#payload))
+}
+
+fn event_method_ident(field: &Ident) -> Ident {
+    let name = field.to_string();
+    let name = name.strip_prefix("r#").unwrap_or(&name);
+    format_ident!("__rsf_bind_event_{name}")
+}
+
+fn widget_event_setters(
+    name: &Ident,
+    impl_generics: &syn::ImplGenerics<'_>,
+    ty_generics: &syn::TypeGenerics<'_>,
+    where_clause: Option<&syn::WhereClause>,
+    events: &[EventField],
+) -> proc_macro2::TokenStream {
+    if events.is_empty() {
+        return quote!();
+    }
+    let methods = events.iter().map(|event| {
+        let field = &event.ident;
+        let payload = &event.payload;
+        let method = event_method_ident(field);
+        quote! {
+            #[doc(hidden)]
+            pub fn #method<__RsfState: 'static>(
+                &mut self,
+                queue: rsfusion::core::EventQueue,
+                state: ::std::rc::Rc<::std::cell::RefCell<__RsfState>>,
+                handler: fn(&mut __RsfState, #payload),
+            ) {
+                rsfusion::core::EventCallback::bind_with_queue(
+                    &mut self.#field,
+                    queue,
+                    state,
+                    handler,
+                );
+            }
+        }
+    });
+    quote! {
+        impl #impl_generics #name #ty_generics #where_clause {
+            #(#methods)*
+        }
+    }
 }
 
 fn children_field_idents(input: &DeriveInput) -> Vec<Ident> {
@@ -398,6 +562,7 @@ fn widget_from_attrs(
     ty_generics: &syn::TypeGenerics<'_>,
     where_clause: Option<&syn::WhereClause>,
     fields: &[WidgetField],
+    event_names: &[String],
 ) -> proc_macro2::TokenStream {
     let arms = fields
         .iter()
@@ -427,9 +592,14 @@ fn widget_from_attrs(
             }
         }
     });
+    let event_names = event_names.iter().map(|name| {
+        let key = LitStr::new(name, Span::call_site());
+        quote!(#key)
+    });
     quote! {
         impl #impl_generics rsfusion::decl::FromAttrs for #name #ty_generics #where_clause {
             const STATE_PROP_NAMES: &'static [&'static str] = &[#(#state_names),*];
+            const EVENT_NAMES: &'static [&'static str] = &[#(#event_names),*];
 
             fn from_attrs(attrs: &[(&str, &str)]) -> Self {
                 let mut value = <Self as Default>::default();
@@ -973,6 +1143,53 @@ mod tests {
         let document = xml::parse(source).expect("parse xml");
         let ctx = Ctx::new(Vec::new());
         ctx.element(&document).expect_err("expected rejected attribute")
+    }
+
+    fn widget_error(source: &str) -> String {
+        let input: DeriveInput = syn::parse_str(source).expect("parse derive input");
+        expand_widget(input).expect_err("expected rejected widget")
+    }
+
+    #[test]
+    fn event_fields_reject_conflicting_widget_roles() {
+        for (source, expected) in [
+            (
+                "#[widget(draw)] struct W { #[event] #[prop] onaction: EventCallback<A> }",
+                "#[event] field `onaction` cannot be combined with #[prop]",
+            ),
+            (
+                "#[widget(draw)] struct W { #[event] #[callback] onaction: EventCallback<A> }",
+                "#[event] field `onaction` cannot be combined with #[callback]",
+            ),
+            (
+                "#[widget(draw)] struct W { #[event] #[children] onaction: EventCallback<A> }",
+                "#[event] field `onaction` cannot be combined with #[children]",
+            ),
+            (
+                "#[widget(draw)] struct W { #[event] action: EventCallback<A> }",
+                "#[event] field `action` must start with `on`",
+            ),
+            (
+                "#[widget(draw)] struct W { #[event] onaction: u32 }",
+                "#[event] field `onaction` must have type `EventCallback<T>`",
+            ),
+        ] {
+            let err = widget_error(source);
+            assert!(err.contains(expected), "unexpected error: {err}");
+        }
+    }
+
+    #[test]
+    fn event_setters_are_emitted_without_draw_or_path() {
+        let input: DeriveInput = syn::parse_str(
+            "#[widget(kind = Container)] struct W { #[event] onaction: EventCallback<A> }",
+        )
+        .expect("parse derive input");
+        let tokens = expand_widget(input).expect("expand").to_string();
+        assert!(
+            tokens.contains("__rsf_bind_event_onaction"),
+            "no-draw/no-path derive branch must still emit event setters: {tokens}"
+        );
     }
 
     #[test]

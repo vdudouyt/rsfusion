@@ -1,0 +1,6 @@
+<MainWindow title="Self-drawn event loop" width="320" height="200">
+    <VStack spacing="4">
+        <Text>{{ bound }}</Text>
+        <crate::EventWidget behavior="draw-always" log="{{ log }}" onaction="#on_action"/>
+    </VStack>
+</MainWindow>

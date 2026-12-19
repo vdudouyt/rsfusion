@@ -226,6 +226,11 @@ pub trait FromAttrs: Sized {
     /// Names of fields declared with `#[prop(state)]`.
     const STATE_PROP_NAMES: &'static [&'static str] = &[];
 
+    /// Names of fields declared with `#[event]`. The view macro checks
+    /// `on...="#method"` attributes against this list before wiring their
+    /// generated typed setters.
+    const EVENT_NAMES: &'static [&'static str] = &[];
+
     /// Populate one `#[prop(state)]` field from a value cloned out of the view
     /// controller. Returns `false` when the name is unknown or the value type
     /// does not match the field's declared type.
@@ -747,6 +752,7 @@ impl<S: 'static> View for Declarative<S> {
             .unwrap_or(0);
 
         {
+            let _queue_guard = crate::core::event::enter_event_queue(tree.event_queue());
             let mut ui = Ui {
                 tree: &mut tree,
                 bindings: &mut self.bindings,
@@ -995,6 +1001,18 @@ impl<'a, S: 'static> Ui<'a, S> {
 
     pub fn state(&self) -> Ref<'_, S> {
         self.state.borrow()
+    }
+
+    /// This tree's deferred-event queue. Generated custom-widget binders pass
+    /// it to `EventCallback::bind_with_queue`.
+    pub fn event_queue(&self) -> crate::core::EventQueue {
+        self.tree.event_queue()
+    }
+
+    /// Clone of the controller state handle used by generated event setters.
+    #[doc(hidden)]
+    pub fn state_handle(&self) -> Rc<RefCell<S>> {
+        Rc::clone(&self.state)
     }
 
     /// Register a field of a nested component and return its global field index.

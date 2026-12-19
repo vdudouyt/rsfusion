@@ -298,6 +298,10 @@ pub struct WidgetTree {
     last_created: Option<EltId>,
     /// Distinguishes this tree's element ids from every other tree's.
     seq: u32,
+    /// Deferred custom-widget callbacks emitted for this tree. Owned by the
+    /// tree so there is no process-global queue and rebuilding a tree starts
+    /// with a fresh one.
+    event_queue: crate::core::EventQueue,
 }
 
 static NEXT_TREE_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -310,7 +314,30 @@ impl WidgetTree {
             root: None,
             last_created: None,
             seq: NEXT_TREE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            event_queue: crate::core::EventQueue::new(),
         }
+    }
+
+    /// A handle to this tree's deferred-event queue, shared with callbacks
+    /// bound while the tree is built.
+    pub fn event_queue(&self) -> crate::core::EventQueue {
+        self.event_queue.clone()
+    }
+
+    pub fn has_pending_events(&self) -> bool {
+        !self.event_queue.is_empty()
+    }
+
+    pub fn pending_event_count(&self) -> usize {
+        self.event_queue.len()
+    }
+
+    pub(crate) fn take_pending_events(&self, limit: usize) -> Vec<Box<dyn FnOnce()>> {
+        self.event_queue.take(limit)
+    }
+
+    pub(crate) fn clear_pending_events(&self) -> usize {
+        self.event_queue.clear()
     }
 
     pub fn add_node(&mut self, kind: WidgetKind, parent: Option<EltId>) -> EltId {

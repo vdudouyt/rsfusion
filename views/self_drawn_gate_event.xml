@@ -1,0 +1,6 @@
+<MainWindow title="Self-drawn gated event" width="320" height="200">
+    <VStack spacing="4">
+        <Text>{{ bound }}</Text>
+        <crate::EventWidget behavior="draw-gated" gate="{{ gate }}" log="{{ log }}" onaction="#on_action"/>
+    </VStack>
+</MainWindow>

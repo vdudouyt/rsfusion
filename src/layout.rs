@@ -13,6 +13,7 @@ pub fn compute_layout(
     margin: i32,
     backend: &dyn Services,
 ) -> Vec<(EltId, Rect)> {
+    let _queue_guard = crate::core::event::enter_event_queue(tree.event_queue());
     let mut rects = Vec::new();
     let mut cache = LayoutCache::default();
     layout_node(
@@ -40,6 +41,7 @@ pub fn natural_size(
     margin: i32,
     backend: &dyn Services,
 ) -> (i32, i32) {
+    let _queue_guard = crate::core::event::enter_event_queue(tree.event_queue());
     let mut cache = LayoutCache::default();
     natural_size_cached(tree, id, margin, &mut cache, backend)
 }
@@ -55,6 +57,7 @@ pub fn minimum_size(
     margin: i32,
     backend: &dyn Services,
 ) -> (i32, i32) {
+    let _queue_guard = crate::core::event::enter_event_queue(tree.event_queue());
     let mut cache = LayoutCache::default();
     minimum_size_cached(tree, id, margin, &mut cache, backend)
 }

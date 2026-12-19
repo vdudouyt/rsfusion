@@ -1,0 +1,7 @@
+<MainWindow title="Self-drawn events" width="320" height="200">
+    <VStack spacing="4">
+        <Text>{{ bound }}</Text>
+        <Text if="show">conditional</Text>
+        <crate::EventWidget behavior="input" on_color="#ff0000" log="{{ log }}" onaction="#on_action"/>
+    </VStack>
+</MainWindow>

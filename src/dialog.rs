@@ -49,6 +49,10 @@ pub fn dialog<V: View + 'static>(mut view: V) -> Option<V> {
     // lifetime as `runner::run_with`'s prepare call.
     view.prepare();
     let mut tree = view.view();
+    // The whole dialog setup/update/layout/redraw phase belongs to the dialog
+    // tree: draw/layout-time emissions must enqueue on this queue, and must be
+    // drained before the modal loop starts.
+    let queue_guard = crate::core::event::enter_event_queue(tree.event_queue());
 
     // Save current active tree/view
     let saved_tree = crate::ports::active::active_tree_opt();
@@ -63,28 +67,17 @@ pub fn dialog<V: View + 'static>(mut view: V) -> Option<V> {
     if let (Some(root), Some(cfg)) = (root, view.window_config()) {
         tree.set_prop(root, PropKind::Title, PropValue::Text(cfg.title.clone()));
     }
-    // Evaluate bindings and conditions once before anything is shown, so a
-    // bound title (`title="{{ … }}"`) and any `if=` come up resolved rather
-    // than as their raw template text.
-    crate::runner::run_update_pass_public(&mut view, &mut tree);
 
-    // Push dialog updates (create native widgets — still unshown)
-    with_services(|s| s.push_updates(tree.pull_updates()));
-
-    // Size the dialog, lay its children out inside it, and push both. All of
-    // this has to land before the window is shown, so it comes up complete.
-    if let Some(root) = root {
-        let margin = crate::runner::layout_margin(&mut view);
-        let (w, h) = with_services(|s| crate::runner::layout_area(&mut view, &tree, root, s));
-        tree.set_prop(root, PropKind::Geometry, PropValue::Rect(crate::types::Rect {
-            x: 0, y: 0, width: w, height: h,
-        }));
-        let rects = with_services(|s| crate::layout::compute_layout(&tree, root, w, h, margin, s));
-        for (id, rect) in rects {
-            tree.set_prop(id, PropKind::Geometry, PropValue::Rect(rect));
-        }
-        with_services(|s| s.push_updates(tree.pull_updates()));
-    }
+    // Evaluate bindings/conditions, create native widgets, redraw self-drawn
+    // widgets, lay out the dialog, drain deferred events (including events
+    // emitted during draw/layout), and re-flush before the window is shown.
+    with_services(|services| {
+        crate::runner::flush_view_services(
+            &mut view as &mut dyn View,
+            &mut tree,
+            services,
+        );
+    });
 
     // Shortcuts belong to the dialog while it is the active window; Qt parents
     // them to the QDialog and deletes them with it.
@@ -94,6 +87,10 @@ pub fn dialog<V: View + 'static>(mut view: V) -> Option<V> {
             with_services(|s| s.install_shortcuts(root, &shortcuts));
         }
     }
+
+    // Setup is complete; the modal event loop installs its own queue guards
+    // through the active view/tree dispatch path.
+    drop(queue_guard);
 
     // Push dialog outcome
     DIALOG_OUTCOME_STACK.with(|s| s.borrow_mut().push(DialogOutcome::Pending));

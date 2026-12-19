@@ -44,7 +44,7 @@ pub mod widgets;
 pub use canvas::{Canvas, RgbaImage, SelfDrawn};
 pub use theme::{Palette, Theme};
 pub use input::{InputEvent, InputModifiers, KeyEvent, MouseButton};
-pub use core::{Callback, Children, RowCallback, Scalar, Widget, WidgetInstance};
+pub use core::{Callback, Children, EventCallback, EventQueue, RowCallback, Scalar, Widget, WidgetInstance};
 pub use dialog::DialogOutcome;
 pub use dialog::{current_window_handle, dialog, dialog_accept, dialog_cancel, run_dialog};
 pub use menu::{show_context_menu, Menu, MenuBarEntry, MenuItem};

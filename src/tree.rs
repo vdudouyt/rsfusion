@@ -1,3 +1,4 @@
+use crate::shortcut::Shortcut;
 use crate::types::*;
 use indextree::{Arena, NodeId};
 use std::fmt;
@@ -172,6 +173,13 @@ pub struct Node {
     pub contextmenu: Option<String>,
     /// Legacy alias of [`contextmenu`](Self::contextmenu), kept in sync.
     pub rowmenu: Option<String>,
+    /// Widget-scoped keyboard shortcuts declared as direct `<Shortcut>` children
+    /// of this node (or via [`Element::widget_shortcut`](crate::decl::Element::widget_shortcut)).
+    pub widget_shortcuts: Vec<Shortcut>,
+    /// Per-node shortcut handlers keyed by action name. Kept on the node so two
+    /// widgets/components sharing an action name dispatch independently and
+    /// handlers are dropped automatically when the node is removed.
+    pub widget_shortcut_handlers: Vec<(String, Box<dyn Fn()>)>,
     pub condition: Option<ConditionInfo>,
     pub custom_instance: Option<Box<dyn crate::core::widget::WidgetInstance>>,
     pub self_drawn: Option<Box<dyn crate::canvas::SelfDrawnInstance>>,
@@ -216,6 +224,8 @@ impl Node {
             header_click_callback: None,
             contextmenu: None,
             rowmenu: None,
+            widget_shortcuts: Vec::new(),
+            widget_shortcut_handlers: Vec::new(),
             condition: None,
             custom_instance: None,
             self_drawn: None,
@@ -247,6 +257,12 @@ pub enum InboundUpdate {
         child: EltId,
         row: usize,
         column: usize,
+    },
+    /// Replace the widget-scoped shortcut bindings attached to `id`. Ports
+    /// install/remove their native hooks for this target node accordingly.
+    SetShortcuts {
+        id: EltId,
+        shortcuts: Vec<Shortcut>,
     },
 }
 
@@ -283,6 +299,9 @@ pub enum Event {
     ValueChangedFloat(f64),
     TabChanged(usize),
     Tick,
+    /// A window- or widget-scoped shortcut action. Ports fire this at the root
+    /// node for window shortcuts and at the target node for widget-scoped ones;
+    /// the runner dispatches the action through the view's shortcut handler.
     Shortcut(String),
     /// A native menu-bar action was triggered. The string is the `onpressed=`
     /// the template gave it (the method name for `onpressed="#method"`), and is
@@ -331,6 +350,11 @@ impl WidgetTree {
             seq: NEXT_TREE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             event_queue: crate::core::EventQueue::new(),
         }
+    }
+
+    /// The tag distinguishing this tree's element ids from other open trees.
+    pub fn tree_id(&self) -> u32 {
+        self.seq
     }
 
     /// A handle to this tree's deferred-event queue, shared with callbacks
@@ -705,6 +729,70 @@ impl WidgetTree {
         self.set_contextmenu(id, menu_id);
     }
 
+    /// Attach one widget-scoped shortcut binding to `id` and notify the backend.
+    pub fn add_widget_shortcut(&mut self, id: EltId, shortcut: Shortcut) {
+        if let Some(node) = self.arena.get_mut(id.0) {
+            let node = node.get_mut();
+            node.widget_shortcuts.push(shortcut);
+            let shortcuts = node.widget_shortcuts.clone();
+            self.updates.push(InboundUpdate::SetShortcuts { id, shortcuts });
+        }
+    }
+
+    /// The widget-scoped shortcut bindings attached to `id`.
+    pub fn widget_shortcuts(&self, id: EltId) -> &[Shortcut] {
+        if self.contains(id) {
+            self.node(id).widget_shortcuts.as_slice()
+        } else {
+            &[]
+        }
+    }
+
+    /// Attach the target-node handler for one widget-shortcut action.
+    pub fn set_widget_shortcut_handler(
+        &mut self,
+        id: EltId,
+        action: String,
+        handler: Box<dyn Fn()>,
+    ) {
+        if let Some(node) = self.arena.get_mut(id.0) {
+            let handlers = &mut node.get_mut().widget_shortcut_handlers;
+            if let Some(existing) = handlers.iter_mut().find(|(name, _)| *name == action) {
+                existing.1 = handler;
+            } else {
+                handlers.push((action, handler));
+            }
+        }
+    }
+
+    /// Whether `id` carries a widget-scoped handler for `action`.
+    pub fn has_widget_shortcut_handler(&self, id: EltId, action: &str) -> bool {
+        self.contains(id)
+            && self
+                .node(id)
+                .widget_shortcut_handlers
+                .iter()
+                .any(|(name, _)| name == action)
+    }
+
+    /// Invoke the widget-scoped handler attached to `id` for `action`, if any.
+    pub fn invoke_widget_shortcut(&self, id: EltId, action: &str) -> bool {
+        if !self.contains(id) {
+            return false;
+        }
+        let node = self.node(id);
+        if let Some((_, handler)) = node
+            .widget_shortcut_handlers
+            .iter()
+            .find(|(name, _)| name == action)
+        {
+            handler();
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn set_condition(&mut self, id: EltId, cond: ConditionInfo) {
         if let Some(node) = self.arena.get_mut(id.0) {
             node.get_mut().condition = Some(cond);
@@ -778,9 +866,8 @@ impl WidgetTree {
     /// `Arena::get` ignores removed tombstones and stamps, so check both; a
     /// freed slot can stay in the arena or be reused by a later node.
     pub fn contains(&self, id: EltId) -> bool {
-        self.arena
-            .get(id.0)
-            .is_some_and(|node| !node.is_removed())
+        id.1 == self.seq
+            && self.arena.get(id.0).is_some_and(|node| !node.is_removed())
             && self.arena.get(id.0).is_some_and(|_| !id.0.is_removed(&self.arena))
     }
 

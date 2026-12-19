@@ -51,6 +51,7 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
     let (file, contents) = read_view(&path)?;
     let document = xml::parse(&contents)?;
     validate_structural_attrs(&document)?;
+    validate_shortcut_placement(&document, true)?;
     validate_context_menu_placement(&document, true)?;
     if children_slot_count(&document) > 0 {
         return Err("<Children/> is only valid in a compound widget template".to_string());
@@ -61,7 +62,7 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
 
     let fields = view_fields(&input)?;
     let ctx = Ctx::new(fields);
-    let root = ctx.element(&document)?;
+    let root = ctx.root_element(&document)?;
     let shortcuts = shortcut_regs(&document)?;
     let mut action_handlers = ActionHandlerRegs::default();
     let mut context_action_handlers = ContextActionHandlerRegs::default();
@@ -226,6 +227,7 @@ fn expand_widget(input: DeriveInput) -> Result<proc_macro2::TokenStream, String>
     let (file, contents) = read_view(&path)?;
     let document = xml::parse(&contents)?;
     validate_structural_attrs(&document)?;
+    validate_shortcut_placement(&document, false)?;
     validate_context_menu_placement(&document, false)?;
     validate_context_menu_attrs(&document, None)?;
     let children_slots = children_slot_count(&document);
@@ -1213,6 +1215,85 @@ fn bool_from_xml(value: &str) -> bool {
     value.trim().is_empty() || matches!(value.trim(), "true" | "1")
 }
 
+fn shortcut_key_valid(key: &str) -> bool {
+    matches!(
+        key,
+        "Delete"
+            | "Escape"
+            | "Esc"
+            | "Enter"
+            | "Return"
+            | "Tab"
+            | "Backspace"
+            | "Insert"
+            | "Home"
+            | "End"
+            | "PageUp"
+            | "PgUp"
+            | "PageDown"
+            | "PgDown"
+            | "Left"
+            | "Right"
+            | "Up"
+            | "Down"
+            | "F1"
+            | "F2"
+            | "F3"
+            | "F4"
+            | "F5"
+            | "F6"
+            | "F7"
+            | "F8"
+            | "F9"
+            | "F10"
+            | "F11"
+            | "F12"
+    ) || key.len() == 1
+}
+
+pub(crate) fn parse_shortcut_element(
+    shortcut: &xml::Element,
+) -> Result<(String, String, String, Ident), String> {
+    if !shortcut.children.is_empty() || !shortcut.text.is_empty() {
+        return Err("<Shortcut> takes no content".to_string());
+    }
+    let key = shortcut
+        .attr("key")
+        .ok_or_else(|| "<Shortcut> needs a key".to_string())?;
+    if !shortcut_key_valid(key) {
+        return Err(format!("unknown shortcut key `{key}` on <Shortcut>"));
+    }
+    let mods = shortcut.attr("mods").unwrap_or("");
+    let trimmed = mods.trim();
+    if !trimmed.is_empty() {
+        for part in trimmed.split('|') {
+            match part.trim() {
+                "Ctrl" | "Shift" | "Alt" => {}
+                "" => {
+                    return Err(format!(
+                        "empty shortcut modifier token in mods `{mods}` on <Shortcut>"
+                    ))
+                }
+                other => {
+                    return Err(format!(
+                        "unknown shortcut modifier `{other}` in mods `{mods}` on <Shortcut>; expected Ctrl, Shift or Alt"
+                    ))
+                }
+            }
+        }
+    }
+    let action = shortcut
+        .attr("onpressed")
+        .ok_or_else(|| "<Shortcut> needs an onpressed".to_string())?;
+    let method = method_ident(action)?;
+    Ok((
+        key.to_string(),
+        mods.to_string(),
+        action.to_string(),
+        method,
+    ))
+}
+
 fn shortcut_regs(document: &xml::Element) -> Result<Vec<proc_macro2::TokenStream>, String> {
     let mut regs = Vec::new();
     for shortcut in document
@@ -1220,22 +1301,86 @@ fn shortcut_regs(document: &xml::Element) -> Result<Vec<proc_macro2::TokenStream
         .iter()
         .filter(|element| element.name == "Shortcut")
     {
-        let key = shortcut
-            .attr("key")
-            .ok_or_else(|| "<Shortcut> needs a key".to_string())?;
-        let mods = shortcut.attr("mods").unwrap_or("");
-        let action = shortcut
-            .attr("onpressed")
-            .ok_or_else(|| "<Shortcut> needs an onpressed".to_string())?;
-        let method = method_ident(action)?;
-        let key = LitStr::new(key, Span::call_site());
-        let mods = LitStr::new(mods, Span::call_site());
-        let action = LitStr::new(action, Span::call_site());
+        let (key, mods, action, method) = parse_shortcut_element(shortcut)?;
+        let key = LitStr::new(&key, Span::call_site());
+        let mods = LitStr::new(&mods, Span::call_site());
+        let action = LitStr::new(&action, Span::call_site());
         regs.push(quote!(
             .shortcut(#key, #mods, #action, Self::#method)
         ));
     }
     Ok(regs)
+}
+
+fn shortcut_host_allowed(tag: &str) -> bool {
+    // Native widgets that can own keyboard focus. Custom widget paths may be
+    // self-drawn focusable controls, so leave them to their own implementation.
+    const FOCUSABLE: &[&str] = &[
+        "Button",
+        "CheckBox",
+        "RadioButton",
+        "TextField",
+        "TextArea",
+        "RichTextArea",
+        "Editor",
+        "ComboBox",
+        "ListBox",
+        "Table",
+        "Tree",
+        "Slider",
+        "SpinBox",
+        "DoubleSpinBox",
+        "DatePicker",
+        "TimePicker",
+        "ScrollBar",
+        "TabBar",
+    ];
+    FOCUSABLE.contains(&tag) || tag.contains("::")
+}
+
+/// `<Shortcut>` is valid as a direct child of a view root (window-scoped) or as
+/// a direct child of a focusable visual/custom widget (widget-scoped).
+/// Containers, layout-only hosts, structural declarations, menu items and
+/// table/tab item rows cannot own one.
+fn validate_shortcut_placement(
+    document: &xml::Element,
+    root_is_window: bool,
+) -> Result<(), String> {
+    fn walk(
+        element: &xml::Element,
+        parent: Option<&str>,
+        direct_root_child: bool,
+        root_is_window: bool,
+    ) -> Result<(), String> {
+        if element.name == "Shortcut" {
+            let Some(parent) = parent else {
+                return Err(
+                    "<Shortcut> cannot be the root element; place it under the view root or a focusable widget"
+                        .to_string(),
+                );
+            };
+            if !(direct_root_child && root_is_window) && !shortcut_host_allowed(parent) {
+                return Err(format!(
+                    "<Shortcut> is not supported inside <{parent}>: {parent} is not a focusable widget"
+                ));
+            }
+        }
+        for child in &element.children {
+            walk(child, Some(&element.name), false, root_is_window)?;
+        }
+        Ok(())
+    }
+
+    if document.name == "Shortcut" {
+        return Err(
+            "<Shortcut> cannot be the root element; place it under the view root or a focusable widget"
+                .to_string(),
+        );
+    }
+    for child in &document.children {
+        walk(child, Some(&document.name), true, root_is_window)?;
+    }
+    Ok(())
 }
 
 fn method_ident(action: &str) -> Result<Ident, String> {
@@ -1700,6 +1845,155 @@ mod tests {
         ] {
             assert_eq!(structural_error(source), expected, "{source}");
         }
+    }
+
+    #[test]
+    fn widget_shortcuts_are_parsed_on_visual_elements_and_reject_bad_keys() {
+        let document = xml::parse(
+            r##"<MainWindow>
+                <Shortcut key="Q" mods="Ctrl" onpressed="#quit"/>
+                <VStack>
+                    <TextArea><Shortcut key="Enter" onpressed="#send"/></TextArea>
+                </VStack>
+            </MainWindow>"##,
+        )
+        .unwrap();
+        assert_eq!(validate_shortcut_placement(&document, true), Ok(()));
+        assert_eq!(shortcut_regs(&document).unwrap().len(), 1);
+        let tokens = Ctx::new(Vec::new())
+            .root_element(&document)
+            .unwrap()
+            .to_string();
+        assert!(tokens.contains("widget_shortcut"), "{tokens}");
+        assert!(tokens.contains("\"Enter\""), "{tokens}");
+        assert!(tokens.contains("\"#send\""), "{tokens}");
+
+        for source in [
+            r##"<MainWindow><Shortcut key="Bogus" onpressed="#a"/></MainWindow>"##,
+            r##"<MainWindow><TextArea><Shortcut key="Bogus" onpressed="#a"/></TextArea></MainWindow>"##,
+        ] {
+            let bad = xml::parse(source).unwrap();
+            let result = if bad.name == "MainWindow" && !source.contains("TextArea") {
+                shortcut_regs(&bad)
+            } else {
+                Ctx::new(Vec::new())
+                    .root_element(&bad)
+                    .map(|_| Vec::new())
+            };
+            let err = result.unwrap_err();
+            assert!(err.contains("unknown shortcut key `Bogus`"), "{err}");
+        }
+
+        let disallowed = xml::parse(
+            r##"<MainWindow><MenuBar><Shortcut key="Enter" onpressed="#send"/></MenuBar></MainWindow>"##,
+        )
+        .unwrap();
+        let err = validate_shortcut_placement(&disallowed, true).unwrap_err();
+        assert!(err.contains("<Shortcut> is not supported inside <MenuBar>"), "{err}");
+        assert!(err.contains("not a focusable widget"), "{err}");
+    }
+
+    #[test]
+    fn widget_shortcuts_reject_layout_hosts_and_keep_root_special_cases() {
+        for tag in [
+            "VStack",
+            "HStack",
+            "Grid",
+            "Splitter",
+            "GroupBox",
+            "TabBox",
+            "TabPanel",
+            "Spacer",
+            "HLine",
+            "VLine",
+            "Text",
+            "Image",
+            "ProgressBar",
+            "Hyperlink",
+        ] {
+            let source = format!(
+                r##"<MainWindow><{tag}><Shortcut key="Enter" onpressed="#send"/></{tag}></MainWindow>"##
+            );
+            let document = xml::parse(&source).unwrap();
+            let err = validate_shortcut_placement(&document, true).unwrap_err();
+            assert!(
+                err.contains("not a focusable widget") && err.contains(tag),
+                "unexpected error for {tag}: {err}"
+            );
+        }
+        // Focusable native/custom widgets accept widget shortcuts.
+        for tag in ["TextArea", "TextField", "Button", "crate::MyWidget"] {
+            let source = format!(
+                r##"<MainWindow><{tag}><Shortcut key="Enter" onpressed="#send"/></{tag}></MainWindow>"##
+            );
+            let document = xml::parse(&source).unwrap();
+            assert_eq!(validate_shortcut_placement(&document, true), Ok(()), "{tag}");
+        }
+        // Compound widget templates have no window-scoped root shortcuts.
+        let compound = xml::parse(
+            r##"<VStack><Shortcut key="Enter" onpressed="#send"/></VStack>"##,
+        )
+        .unwrap();
+        assert!(validate_shortcut_placement(&compound, false).is_err());
+
+        // Root-level Shortcut definitions under a root TabBox/Table stay
+        // window-scoped and are not lowered into widget shortcuts.
+        let root_tab_box = xml::parse(
+            r##"<TabBox><Tab label="One"><Text>x</Text></Tab><Shortcut key="Enter" onpressed="#send"/></TabBox>"##,
+        )
+        .unwrap();
+        assert_eq!(validate_shortcut_placement(&root_tab_box, true), Ok(()));
+        assert_eq!(shortcut_regs(&root_tab_box).unwrap().len(), 1);
+        let tokens = Ctx::new(Vec::new())
+            .root_element(&root_tab_box)
+            .unwrap()
+            .to_string();
+        assert!(!tokens.contains("widget_shortcut"), "{tokens}");
+
+        let root_table = xml::parse(
+            r##"<Table><Header><Column name="A"/></Header><Shortcut key="Enter" onpressed="#send"/></Table>"##,
+        )
+        .unwrap();
+        assert_eq!(validate_shortcut_placement(&root_table, true), Ok(()));
+        assert_eq!(shortcut_regs(&root_table).unwrap().len(), 1);
+        let tokens = Ctx::new(Vec::new())
+            .root_element(&root_table)
+            .unwrap()
+            .to_string();
+        assert!(!tokens.contains("widget_shortcut"), "{tokens}");
+    }
+
+    #[test]
+    fn shortcut_modifiers_are_validated_strictly() {
+        for bad in ["Ctlr", "Ctrl|Bogus", "Ctrl|", "|Shift", "Ctrl||Alt"] {
+            let source = format!(
+                r##"<MainWindow><Shortcut key="Enter" mods="{bad}" onpressed="#send"/></MainWindow>"##
+            );
+            let document = xml::parse(&source).unwrap();
+            let err = shortcut_regs(&document).unwrap_err();
+            assert!(
+                err.contains("shortcut modifier") || err.contains("empty shortcut modifier"),
+                "unexpected error for {bad:?}: {err}"
+            );
+
+            let nested = format!(
+                r##"<MainWindow><TextArea><Shortcut key="Enter" mods="{bad}" onpressed="#send"/></TextArea></MainWindow>"##
+            );
+            let document = xml::parse(&nested).unwrap();
+            let err = Ctx::new(Vec::new())
+                .root_element(&document)
+                .unwrap_err();
+            assert!(
+                err.contains("shortcut modifier") || err.contains("empty shortcut modifier"),
+                "unexpected nested error for {bad:?}: {err}"
+            );
+        }
+
+        let duplicate = xml::parse(
+            r##"<MainWindow><Shortcut key="Enter" mods="Ctrl|Ctrl" onpressed="#send"/></MainWindow>"##,
+        )
+        .unwrap();
+        assert_eq!(shortcut_regs(&duplicate).unwrap().len(), 1);
     }
 
     #[test]

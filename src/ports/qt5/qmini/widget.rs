@@ -61,6 +61,12 @@ extern "C" {
     #[link_name = "_ZNK7QWidget8hasFocusEv"]
     pub fn QWidget_hasFocus(this: *const QWidget) -> bool;
 
+    /// QWidget::isAncestorOf(const QWidget*) const — true when `this` owns
+    /// `child` in the native widget hierarchy (including focus proxies and
+    /// internal editors).
+    #[link_name = "_ZNK7QWidget12isAncestorOfEPKS_"]
+    pub fn QWidget_isAncestorOf(this: *const QWidget, child: *const QWidget) -> bool;
+
     #[link_name = "_ZN7QWidget6resizeERK5QSize"]
     pub fn QWidget_resize(this: *mut QWidget, size: *const QSize);
 

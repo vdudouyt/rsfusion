@@ -79,18 +79,80 @@ pub struct Modifiers {
 }
 
 impl Modifiers {
-    pub fn parse(s: &str) -> Self {
+    /// Parse the strict portable modifier vocabulary: empty, or a
+    /// pipe-separated list of `Ctrl`, `Shift`, and `Alt`. Duplicate tokens are
+    /// idempotent; empty or unknown tokens are rejected.
+    pub fn try_parse(s: &str) -> Result<Self, String> {
         let mut m = Modifiers::default();
-        for part in s.split('|') {
-            match part.trim() {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return Ok(m);
+        }
+        for part in trimmed.split('|') {
+            let token = part.trim();
+            match token {
                 "Ctrl" => m.ctrl = true,
                 "Shift" => m.shift = true,
                 "Alt" => m.alt = true,
-                _ => {}
+                "" => {
+                    return Err(format!(
+                        "empty shortcut modifier token in `{s}`; expected Ctrl, Shift or Alt"
+                    ))
+                }
+                other => {
+                    return Err(format!(
+                        "unknown shortcut modifier `{other}` in `{s}`; expected Ctrl, Shift or Alt"
+                    ))
+                }
             }
         }
-        m
+        Ok(m)
     }
+
+    /// Strict parser used by the builder APIs; invalid tokens panic with a
+    /// clear message instead of silently becoming an unmodified key.
+    pub fn parse(s: &str) -> Self {
+        Self::try_parse(s).unwrap_or_else(|err| panic!("invalid shortcut modifiers: {err}"))
+    }
+
+    /// Exact modifier match. `meta` stands for platform modifiers outside the
+    /// portable Ctrl/Alt/Shift vocabulary (Qt Meta/Command, Windows keys,
+    /// macOS physical Control); any such modifier prevents a match because
+    /// `mods="…"` only names the portable bits. Keypad and lock states are not
+    /// part of this check.
+    pub fn matches(self, ctrl: bool, shift: bool, alt: bool, meta: bool) -> bool {
+        self.ctrl == ctrl && self.shift == shift && self.alt == alt && !meta
+    }
+}
+
+/// Compare shortcut keys. Letters compare case-insensitively because declared
+/// `"Z"` and physical `z` represent the same shortcut; non-character keys must
+/// match exactly.
+pub fn keys_match(declared: Key, pressed: Key) -> bool {
+    match (declared, pressed) {
+        (Key::Char(a), Key::Char(b)) => a == b || a.eq_ignore_ascii_case(&b),
+        (a, b) => a == b,
+    }
+}
+
+/// Deterministic precedence for two candidate widget-shortcut targets on the
+/// same focus ancestry chain: an exact target wins, otherwise the deeper
+/// (descendant) target wins. Used by the Win32 port when several shortcut
+/// targets are ancestors of the focused control.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn target_precedes(
+    candidate_exact: bool,
+    best_exact: bool,
+    candidate_below_best: bool,
+    best_below_candidate: bool,
+) -> bool {
+    if candidate_exact != best_exact {
+        return candidate_exact;
+    }
+    if candidate_below_best != best_below_candidate {
+        return candidate_below_best;
+    }
+    false
 }
 
 #[derive(Clone, Debug)]
@@ -105,6 +167,20 @@ impl Shortcut {
         Self { key, mods, action: Some(action.into()) }
     }
 
+    /// Whether this shortcut matches a pressed key and exact modifier state.
+    /// `meta` must be true for modifiers outside Ctrl/Alt/Shift (see
+    /// [`Modifiers::matches`]).
+    pub fn matches_pressed(
+        &self,
+        key: Key,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+        meta: bool,
+    ) -> bool {
+        self.mods.matches(ctrl, shift, alt, meta) && keys_match(self.key, key)
+    }
+
     pub fn key_sequence_string(&self) -> String {
         let mut s = String::new();
         if self.mods.ctrl { s.push_str("Ctrl+"); }
@@ -112,5 +188,84 @@ impl Shortcut {
         if self.mods.shift { s.push_str("Shift+"); }
         s.push_str(&self.key.to_qt_string());
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modifiers_match_exactly_and_ignore_no_extra_modifier() {
+        let enter = Shortcut::new(Key::Enter, Modifiers::default(), "send");
+        assert!(enter.matches_pressed(Key::Enter, false, false, false, false));
+        assert!(!enter.matches_pressed(Key::Enter, false, true, false, false));
+        assert!(!enter.matches_pressed(Key::Enter, true, false, false, false));
+        assert!(!enter.matches_pressed(Key::Enter, false, false, true, false));
+        assert!(!enter.matches_pressed(Key::Enter, false, false, false, true));
+
+        let ctrl_shift = Shortcut::new(
+            Key::Char('z'),
+            Modifiers::parse("Ctrl|Shift"),
+            "redo",
+        );
+        assert!(ctrl_shift.matches_pressed(Key::Char('Z'), true, true, false, false));
+        assert!(!ctrl_shift.matches_pressed(Key::Char('Z'), true, false, false, false));
+        assert!(!ctrl_shift.matches_pressed(Key::Char('Z'), true, true, false, true));
+    }
+
+    #[test]
+    fn modifiers_parse_rejects_unknown_and_empty_tokens() {
+        assert_eq!(Modifiers::try_parse("").unwrap(), Modifiers::default());
+        assert_eq!(Modifiers::try_parse("  ").unwrap(), Modifiers::default());
+        assert_eq!(
+            Modifiers::try_parse(" Ctrl | Shift ").unwrap(),
+            Modifiers {
+                ctrl: true,
+                shift: true,
+                alt: false
+            }
+        );
+        // Duplicate tokens are idempotent rather than becoming a plain key.
+        assert_eq!(
+            Modifiers::try_parse("Ctrl|Ctrl").unwrap(),
+            Modifiers {
+                ctrl: true,
+                shift: false,
+                alt: false
+            }
+        );
+        for bad in ["Ctlr", "Ctrl|Bogus", "Ctrl|", "|Shift", "Ctrl||Alt"] {
+            let err = Modifiers::try_parse(bad).unwrap_err();
+            assert!(
+                err.contains("modifier") || err.contains("empty"),
+                "unexpected error for {bad:?}: {err}"
+            );
+        }
+        let panic = std::panic::catch_unwind(|| Modifiers::parse("Ctlr")).unwrap_err();
+        let message = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert!(message.contains("unknown shortcut modifier `Ctlr`"), "{message}");
+    }
+
+    #[test]
+    fn nested_target_precedence_prefers_exact_then_deepest() {
+        // Exact beats an ancestor.
+        assert!(target_precedes(true, false, false, false));
+        assert!(!target_precedes(false, true, false, false));
+        // A deeper descendant beats its ancestor.
+        assert!(target_precedes(false, false, true, false));
+        assert!(!target_precedes(false, false, false, true));
+        // Unrelated/same-depth candidates keep the existing choice stable.
+        assert!(!target_precedes(false, false, false, false));
+    }
+
+    #[test]
+    fn enter_and_keypad_enter_parse_to_the_same_key() {
+        assert_eq!(Key::parse("Enter"), Some(Key::Enter));
+        assert_eq!(Key::parse("Return"), Some(Key::Enter));
     }
 }

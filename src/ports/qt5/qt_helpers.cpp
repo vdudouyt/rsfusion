@@ -9,6 +9,7 @@
 // which cannot be called through a direct mangled symbol.
 
 #include <QApplication>
+#include <QCoreApplication>
 #include <QEvent>
 #include <QFontDatabase>
 #include <QFontInfo>
@@ -54,6 +55,40 @@ int rsf_qt_key_event_autorepeat(const void *event) {
 
 int rsf_qt_key_event_text_utf8(const void *event, char *out, int cap) {
     return copyQString(static_cast<const QKeyEvent *>(event)->text(), out, cap);
+}
+
+int rsf_qt_is_widget(const void *obj) {
+    return (obj != nullptr && static_cast<const QObject *>(obj)->isWidgetType()) ? 1 : 0;
+}
+
+int rsf_qt_send_preedit_to_focus(const char *utf8, int len) {
+    QWidget *target = QApplication::focusWidget();
+    if (target == nullptr) {
+        return 0;
+    }
+    const QString preedit = (utf8 != nullptr && len > 0)
+        ? QString::fromUtf8(utf8, len)
+        : QString();
+    QList<QInputMethodEvent::Attribute> attributes;
+    QInputMethodEvent event(preedit, attributes);
+    return QCoreApplication::sendEvent(target, &event) ? 1 : 0;
+}
+
+int rsf_qt_send_key_to_focus(int key, int modifiers, int text_char) {
+    QWidget *target = QApplication::focusWidget();
+    if (target == nullptr) {
+        return 0;
+    }
+    QString text;
+    if (text_char != 0) {
+        text = QString(QChar(static_cast<ushort>(text_char)));
+    }
+    const Qt::KeyboardModifiers mods = static_cast<Qt::KeyboardModifiers>(modifiers);
+    QKeyEvent press(QEvent::KeyPress, key, mods, text);
+    const bool delivered = QCoreApplication::sendEvent(target, &press);
+    QKeyEvent release(QEvent::KeyRelease, key, mods, text);
+    QCoreApplication::sendEvent(target, &release);
+    return delivered ? 1 : 0;
 }
 
 int rsf_qt_mouse_x(const void *event) {

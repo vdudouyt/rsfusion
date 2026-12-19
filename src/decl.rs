@@ -258,9 +258,27 @@ struct MpscEntry<S: 'static> {
     drain: Box<dyn Fn(&mut S) -> bool>,
 }
 
-struct ShortcutEntry<S: 'static> {
-    shortcut: Shortcut,
-    handler: Box<dyn Fn(&mut S)>,
+/// One shortcut action handler, type-erased so handlers registered by
+/// compound widgets or repeated templates share the top-level registry.
+pub(crate) struct ShortcutActionEntry {
+    action: String,
+    handler: Box<dyn Fn()>,
+}
+
+fn register_shortcut_action<S: 'static>(
+    entries: &mut Vec<ShortcutActionEntry>,
+    state: &Rc<RefCell<S>>,
+    action: String,
+    handler: impl Fn(&mut S) + 'static,
+) {
+    if entries.iter().any(|entry| entry.action == action) {
+        return;
+    }
+    let state = Rc::clone(state);
+    entries.push(ShortcutActionEntry {
+        action,
+        handler: Box::new(move || handler(&mut state.borrow_mut())),
+    });
 }
 
 /// A value written into an attribute. `Literal` is an ordinary XML attribute;
@@ -451,7 +469,10 @@ pub struct Declarative<S: 'static> {
     pub(crate) conditions: Vec<ConditionEntry>,
     pub(crate) repeats: Vec<RepeatEntry>,
     mpscs: Vec<MpscEntry<S>>,
-    shortcuts: Vec<ShortcutEntry<S>>,
+    /// Window-scoped shortcuts installed on the current top-level window.
+    shortcuts: Vec<Shortcut>,
+    /// Action -> handler table shared by window and widget-scoped shortcuts.
+    pub(crate) shortcut_actions: Vec<ShortcutActionEntry>,
     menu_bar: Vec<MenuBarEntry>,
     tool_bar: Option<ToolBarConfig>,
     tray_icon: Option<TrayIconConfig>,
@@ -485,6 +506,7 @@ impl<S: 'static> Declarative<S> {
             repeats: Vec::new(),
             mpscs: Vec::new(),
             shortcuts: Vec::new(),
+            shortcut_actions: Vec::new(),
             menu_bar: Vec::new(),
             tool_bar: None,
             tray_icon: None,
@@ -686,10 +708,14 @@ impl<S: 'static> Declarative<S> {
     ) -> Self {
         let parsed = Key::parse(key).unwrap_or_else(|| panic!("unknown shortcut key `{key}`"));
         let action = action.strip_prefix('#').unwrap_or(action).to_string();
-        self.shortcuts.push(ShortcutEntry {
-            shortcut: Shortcut::new(parsed, Modifiers::parse(mods), action),
-            handler: Box::new(handler),
-        });
+        self.shortcuts
+            .push(Shortcut::new(parsed, Modifiers::parse(mods), action.clone()));
+        register_shortcut_action(
+            &mut self.shortcut_actions,
+            &self.state,
+            action,
+            handler,
+        );
         self
     }
 
@@ -712,6 +738,7 @@ impl<S: 'static> Declarative<S> {
             repeats,
             mpscs,
             shortcuts,
+            shortcut_actions,
             menu_bar,
             tool_bar,
             tray_icon,
@@ -732,6 +759,7 @@ impl<S: 'static> Declarative<S> {
         drop(repeats);
         drop(mpscs);
         drop(shortcuts);
+        drop(shortcut_actions);
         drop(menu_bar);
         drop(tool_bar);
         drop(tray_icon);
@@ -888,20 +916,16 @@ impl<S: 'static> View for Declarative<S> {
     }
 
     fn shortcuts(&self) -> Vec<Shortcut> {
-        self.shortcuts
-            .iter()
-            .map(|entry| entry.shortcut.clone())
-            .collect()
+        self.shortcuts.clone()
     }
 
     fn handle_shortcut(&mut self, action: &str) {
         if let Some(entry) = self
-            .shortcuts
+            .shortcut_actions
             .iter()
-            .find(|entry| entry.shortcut.action.as_deref() == Some(action))
+            .find(|entry| entry.action == action)
         {
-            let handler = &entry.handler;
-            handler(&mut self.state.borrow_mut());
+            (entry.handler)();
         }
     }
 
@@ -1861,6 +1885,36 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
     /// Legacy alias for [`contextmenu`](Self::contextmenu).
     pub fn rowmenu(self, menu: impl Into<String>) -> Self {
         self.ui.tree.set_rowmenu(self.id, menu.into());
+        self
+    }
+
+    /// Register a keyboard shortcut scoped to this widget (or a native
+    /// descendant such as a text area's internal editor). The handler is
+    /// invoked through the same shortcut action registry as
+    /// [`Declarative::shortcut`], but the binding is only active while focus
+    /// belongs to this widget.
+    ///
+    /// `action` accepts an optional leading `#`, matching [`Declarative::shortcut`].
+    pub fn widget_shortcut(
+        self,
+        key: &str,
+        mods: &str,
+        action: &str,
+        handler: impl Fn(&mut S) + 'static,
+    ) -> Self {
+        let parsed = Key::parse(key).unwrap_or_else(|| panic!("unknown shortcut key `{key}`"));
+        let modifiers = Modifiers::parse(mods);
+        let action = action.strip_prefix('#').unwrap_or(action).to_string();
+        let state = Rc::clone(&self.ui.state);
+        self.ui.tree.set_widget_shortcut_handler(
+            self.id,
+            action.clone(),
+            Box::new(move || handler(&mut state.borrow_mut())),
+        );
+        self.ui.tree.add_widget_shortcut(
+            self.id,
+            Shortcut::new(parsed, modifiers, action),
+        );
         self
     }
 

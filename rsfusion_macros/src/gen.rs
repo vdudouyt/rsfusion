@@ -253,6 +253,16 @@ impl Ctx {
     }
 
     pub fn element(&self, element: &Element) -> Result<TokenStream, String> {
+        self.element_inner(element, false)
+    }
+
+    /// The view's root element: direct `<Shortcut>` children are window-scoped
+    /// and parsed by `shortcut_regs`, not attached as widget shortcuts.
+    pub fn root_element(&self, element: &Element) -> Result<TokenStream, String> {
+        self.element_inner(element, true)
+    }
+
+    fn element_inner(&self, element: &Element, is_root: bool) -> Result<TokenStream, String> {
         if element.name == "Children" {
             if !element.attrs.is_empty()
                 || !element.children.is_empty()
@@ -271,15 +281,15 @@ impl Ctx {
         }
 
         if let Some(spec) = element.attr("repeat") {
-            return crate::repeat::expand(self, element, spec);
+            return crate::repeat::expand(self, element, spec, is_root);
         }
 
         if element.name == "Table" && crate::table::has_rows(element) {
-            return crate::table::expand(self, element);
+            return crate::table::expand(self, element, is_root);
         }
 
         if element.name == "TabBox" {
-            return self.tab_box(element);
+            return self.tab_box(element, is_root);
         }
 
         if !element.text.is_empty() && !allows_text(&element.name) {
@@ -294,6 +304,11 @@ impl Ctx {
             self.mount_widget(element)?
         } else {
             ctor(&element.name)?
+        };
+        let shortcut_calls = if is_root {
+            Vec::new()
+        } else {
+            widget_shortcut_calls(element)?
         };
 
         for (key, value) in &element.attrs {
@@ -310,6 +325,9 @@ impl Ctx {
 
         if is_item_container(&element.name) {
             for child in &element.children {
+                if child.name == "Shortcut" {
+                    continue;
+                }
                 if child.name == "Cell" {
                     return Err(
                         "<Cell> is only valid inside a <Row> with repeat or static cells"
@@ -335,11 +353,19 @@ impl Ctx {
                 expr = quote!(#expr.with(|ui| { #(#statements;)* }));
             }
         }
+        for call in shortcut_calls {
+            expr = quote!(#expr #call);
+        }
 
         Ok(expr)
     }
 
-    fn tab_box(&self, element: &Element) -> Result<TokenStream, String> {
+    fn tab_box(&self, element: &Element, is_root: bool) -> Result<TokenStream, String> {
+        let shortcut_calls = if is_root {
+            Vec::new()
+        } else {
+            widget_shortcut_calls(element)?
+        };
         let mut root = quote!(ui.tab_box());
         let mut model = None;
         let mut literal = None;
@@ -357,6 +383,9 @@ impl Ctx {
         let mut bar = quote!(ui.tab_bar());
         let mut pages = Vec::new();
         for child in &element.children {
+            if child.name == "Shortcut" {
+                continue;
+            }
             if child.name != "Tab" {
                 return Err(format!(
                     "unexpected child <{}> inside <TabBox>; expected <Tab>",
@@ -404,7 +433,11 @@ impl Ctx {
             bar = quote!(#bar.attr(rsfusion::types::PropKind::SelectedIndex, #value));
         }
 
-        Ok(quote!(#root.with(|ui| { #bar; #(#pages;)* })))
+        let mut expr = quote!(#root.with(|ui| { #bar; #(#pages;)* }));
+        for call in shortcut_calls {
+            expr = quote!(#expr #call);
+        }
+        Ok(expr)
     }
 
     fn mount_widget(&self, element: &Element) -> Result<TokenStream, String> {
@@ -1143,6 +1176,21 @@ fn looks_like_hex_color(value: &str) -> bool {
 
 fn is_custom_element_attr(key: &str) -> bool {
     is_layout_attr(key) || matches!(key, "id" | "if" | "contextmenu")
+}
+
+pub(crate) fn widget_shortcut_calls(element: &Element) -> Result<Vec<TokenStream>, String> {
+    let mut calls = Vec::new();
+    for child in &element.children {
+        if child.name != "Shortcut" {
+            continue;
+        }
+        let (key, mods, action, method) = crate::parse_shortcut_element(child)?;
+        let key = LitStr::new(&key, Span::call_site());
+        let mods = LitStr::new(&mods, Span::call_site());
+        let action = LitStr::new(&action, Span::call_site());
+        calls.push(quote!(.widget_shortcut(#key, #mods, #action, Self::#method)));
+    }
+    Ok(calls)
 }
 
 fn menu_id_literal(value: &str, attr: &str, tag: &str) -> Result<String, String> {

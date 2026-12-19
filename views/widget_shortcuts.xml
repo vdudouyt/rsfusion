@@ -1,0 +1,11 @@
+<MainWindow title="Widget shortcuts" width="360" height="220">
+    <VStack spacing="4">
+        <TextArea model="composer">
+            <Shortcut key="Enter" onpressed="#send"/>
+        </TextArea>
+        <TextField model="other">
+            <Shortcut key="Escape" mods="Ctrl" onpressed="#cancel"/>
+        </TextField>
+        <Text>{{ status }}</Text>
+    </VStack>
+</MainWindow>

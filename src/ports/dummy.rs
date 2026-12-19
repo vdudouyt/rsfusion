@@ -1,4 +1,5 @@
 use crate::menu::MenuItem;
+use crate::shortcut::Shortcut;
 use crate::ports::{Backend, MsgBoxKind, Services};
 use crate::tree::{EltId, Event, EventKind, InboundUpdate, OutboundUpdate, WidgetKind};
 use crate::types::*;
@@ -16,6 +17,7 @@ pub struct DummyBackend {
     last_context_menu_items: Vec<MenuItem>,
     context_menu_calls: usize,
     last_msgbox: Option<(MsgBoxKind, String, String)>,
+    widget_shortcuts: HashMap<EltId, Vec<Shortcut>>,
 }
 
 impl DummyBackend {
@@ -31,6 +33,7 @@ impl DummyBackend {
             last_context_menu_items: Vec::new(),
             context_menu_calls: 0,
             last_msgbox: None,
+            widget_shortcuts: HashMap::new(),
         }
     }
 
@@ -87,6 +90,11 @@ impl DummyBackend {
     pub fn last_msgbox(&self) -> Option<&(MsgBoxKind, String, String)> {
         self.last_msgbox.as_ref()
     }
+
+    /// The widget-scoped shortcuts currently installed for a node.
+    pub fn widget_shortcuts(&self, id: EltId) -> Option<&[Shortcut]> {
+        self.widget_shortcuts.get(&id).map(Vec::as_slice)
+    }
 }
 
 impl Services for DummyBackend {
@@ -103,6 +111,7 @@ impl Services for DummyBackend {
                 InboundUpdate::Destroy { id } => {
                     self.nodes.remove(&id);
                     self.prop_store.remove(&id);
+                    self.widget_shortcuts.remove(&id);
                 }
                 InboundUpdate::SetProp {
                     id,
@@ -117,6 +126,13 @@ impl Services for DummyBackend {
                 }
                 InboundUpdate::SetCell { .. } => {
                     // No native table in the headless backend.
+                }
+                InboundUpdate::SetShortcuts { id, shortcuts } => {
+                    if shortcuts.is_empty() {
+                        self.widget_shortcuts.remove(&id);
+                    } else {
+                        self.widget_shortcuts.insert(id, shortcuts);
+                    }
                 }
             }
         }

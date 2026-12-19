@@ -9,6 +9,7 @@
 
 mod menu_bar;
 mod native_dialogs;
+mod widget_shortcuts;
 pub mod qmini;
 mod tool_bar;
 mod tray_icon;
@@ -174,6 +175,13 @@ pub struct Qt5Backend {
     /// One shared event filter watching every window for resizes. Owned, not just
     /// pointed at: nothing else can free what it carries.
     resize_filter: Option<EventFilter>,
+    /// Application-wide filter that intercepts KeyPress events for
+    /// widget-scoped shortcuts before focused controls handle them.
+    shortcut_filter: Option<EventFilter>,
+    /// Widget-scoped shortcut bindings keyed by target node.
+    widget_shortcuts: HashMap<EltId, Vec<crate::shortcut::Shortcut>>,
+    /// Native widget pointer currently carrying IME preedit text, if any.
+    ime_widget: Option<usize>,
     wake_state: Arc<WakeState>,
     root_id: Option<EltId>,
     main_window_registered: bool,
@@ -220,6 +228,9 @@ impl Qt5Backend {
             hrefs: HashMap::new(),
             window_stack: Vec::new(),
             resize_filter: None,
+            shortcut_filter: None,
+            widget_shortcuts: HashMap::new(),
+            ime_widget: None,
             wake_state: Arc::new(WakeState::new()),
             root_id: None,
             main_window_registered: false,
@@ -615,9 +626,9 @@ impl Qt5Backend {
             None => {
                 let self_ptr: *mut Qt5Backend = self;
                 let Some(f) = (unsafe {
-                    make_event_filter(move |watched, event_type| {
+                    make_event_filter(move |watched, event_type, _event| {
                         if event_type != QT_EVENT_RESIZE {
-                            return;
+                            return false;
                         }
                         let backend = &mut *self_ptr;
                         // A table's viewport rather than a window: the vertical
@@ -633,7 +644,7 @@ impl Qt5Backend {
                         {
                             backend.refit_columns(id);
                             backend.layout_table_cells(id);
-                            return;
+                            return false;
                         }
                         // Report it against the window that was resized, so the
                         // right view re-lays out.
@@ -645,6 +656,7 @@ impl Qt5Backend {
                         if let Some(id) = id {
                             backend.fire_event(id, Event::Resized);
                         }
+                        false
                     })
                 }) else {
                     // No eventFilter slot found: windows simply do not report
@@ -2115,6 +2127,9 @@ impl Drop for Qt5Backend {
             if let Some(filter) = self.resize_filter.take() {
                 filter.destroy();
             }
+            if let Some(filter) = self.shortcut_filter.take() {
+                filter.destroy();
+            }
             widgets::clear_self_drawn();
             self.widgets.clear();
             self.central = std::ptr::null_mut();
@@ -2166,6 +2181,9 @@ impl Services for Qt5Backend {
                         self.table_cells.retain(|_, (owner, _, _)| *owner != id);
                     }
                     self.table_cells.remove(&id);
+                    // Tracked IME composition and shortcut bindings must see the
+                    // native widget pointer before it leaves the map.
+                    widget_shortcuts::forget(self, id);
                     if let Some(widget) = self.widgets.remove(&id) {
                         widgets::forget_self_drawn(widget);
                         if !widget.is_null() {
@@ -2211,6 +2229,9 @@ impl Services for Qt5Backend {
                 } => {
                     self.table_cells.insert(child, (table, row, column));
                     self.attach_cell_widget(table, child, row, column);
+                }
+                InboundUpdate::SetShortcuts { id, shortcuts } => {
+                    widget_shortcuts::sync(self, id, shortcuts);
                 }
             }
         }

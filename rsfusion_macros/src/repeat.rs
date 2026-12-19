@@ -47,7 +47,12 @@ pub(crate) fn source_names(element: &Element, names: &mut BTreeSet<String>) -> R
 /// Expand one repeated element. The element is cloned with `repeat` removed so
 /// the normal element codegen runs inside a loop context, using the same
 /// builder calls and therefore the same backend contract as before.
-pub(crate) fn expand(ctx: &Ctx, element: &Element, spec: &str) -> Result<TokenStream, String> {
+pub(crate) fn expand(
+    ctx: &Ctx,
+    element: &Element,
+    spec: &str,
+    is_root: bool,
+) -> Result<TokenStream, String> {
     let (variable, source) = parse_spec(spec)?;
     let field = ctx
         .fields
@@ -79,7 +84,11 @@ pub(crate) fn expand(ctx: &Ctx, element: &Element, spec: &str) -> Result<TokenSt
     let item = format_ident!("__rsf_item_{}", ctx.loop_depth());
     let body_ctx = ctx.with_loop(variable.to_string(), item.clone());
 
-    let body = body_ctx.element(&repeated)?;
+    let body = if is_root {
+        body_ctx.root_element(&repeated)?
+    } else {
+        body_ctx.element(&repeated)?
+    };
 
     Ok(quote!(
         ui.repeat(

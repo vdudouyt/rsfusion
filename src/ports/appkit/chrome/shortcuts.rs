@@ -18,14 +18,17 @@ use std::cell::{Cell, RefCell};
 
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSEvent, NSEventMask, NSEventModifierFlags};
+use objc2::{msg_send, sel};
+use objc2_app_kit::{
+    NSApplication, NSControl, NSEvent, NSEventMask, NSEventModifierFlags, NSResponder, NSView,
+};
 use std::ptr::NonNull;
 
 use block2::RcBlock;
 
 use super::super::AppKitBackend;
 use super::{has_key_monitor, store_key_monitor};
-use crate::shortcut::{Key, Modifiers, Shortcut};
+use crate::shortcut::{keys_match, Key, Modifiers, Shortcut};
 use crate::tree::{EltId, Event};
 
 /// A shortcut that has been reduced to what the event monitor needs.
@@ -88,7 +91,26 @@ pub(crate) fn install(backend: &mut AppKitBackend, root: EltId, shortcuts: &[Sho
     });
     BACKEND.with(|current| current.set(backend as *mut AppKitBackend as usize));
 
-    if shortcuts.is_empty() || has_key_monitor() {
+    if !shortcuts.is_empty() {
+        install_monitor();
+    }
+}
+
+/// Ensure the application-wide key monitor exists and points at this backend.
+/// Widget-scoped shortcut updates call this even when there are no root-level
+/// shortcuts.
+pub(crate) fn ensure_installed(backend: &mut AppKitBackend) {
+    BACKEND.with(|current| current.set(backend as *mut AppKitBackend as usize));
+    install_monitor();
+}
+
+pub(crate) fn clear_backend() {
+    BACKEND.with(|current| current.set(0));
+    BINDINGS.with(|current| current.borrow_mut().clear());
+}
+
+fn install_monitor() {
+    if has_key_monitor() {
         return;
     }
 
@@ -96,15 +118,32 @@ pub(crate) fn install(backend: &mut AppKitBackend, root: EltId, shortcuts: &[Sho
     // matched event returns null, which tells AppKit to stop dispatching it.
     let block: RcBlock<dyn Fn(NonNull<NSEvent>) -> *mut NSEvent> =
         RcBlock::new(|event: NonNull<NSEvent>| -> *mut NSEvent {
-            let matched = match_shortcut(unsafe { event.as_ref() });
-            let Some((root, action)) = matched else {
+            let matched = crate::panic_guard::catch_handler(|| {
+                let backend = BACKEND.with(|current| current.get());
+                if backend == 0 {
+                    return None;
+                }
+                let event = unsafe { event.as_ref() };
+                // Marked IME text owns the key; neither widget nor window
+                // shortcuts may submit while composition is in progress.
+                if key_window_has_marked_text() {
+                    return None;
+                }
+                let backend_ref = unsafe { &*(backend as *const AppKitBackend) };
+                match_widget_shortcut(backend_ref, event)
+                    .or_else(|| match_shortcut(event))
+            })
+            .ok()
+            .flatten();
+            let Some((target, action)) = matched else {
                 return event.as_ptr();
             };
 
             let backend = BACKEND.with(|current| current.get());
             if backend != 0 {
                 unsafe {
-                    (*(backend as *mut AppKitBackend)).fire_event(root, Event::Shortcut(action));
+                    (*(backend as *mut AppKitBackend))
+                        .fire_event(target, Event::Shortcut(action));
                 }
             }
             std::ptr::null_mut()
@@ -120,6 +159,107 @@ pub(crate) fn install(backend: &mut AppKitBackend, root: EltId, shortcuts: &[Sho
     }
 }
 
+/// Widget-scoped shortcut matching: only a binding attached to the focused
+/// view (or an ancestor view / its field editor) can match. Marked IME text
+/// passes through to AppKit untouched.
+fn match_widget_shortcut(
+    backend: &AppKitBackend,
+    event: &NSEvent,
+) -> Option<(EltId, String)> {
+    if backend.widget_shortcuts.is_empty() {
+        return None;
+    }
+    let key = key_of_event(event)?;
+    let flags = event.modifierFlags();
+    let command = flags.contains(NSEventModifierFlags::Command);
+    let option = flags.contains(NSEventModifierFlags::Option);
+    let shift = flags.contains(NSEventModifierFlags::Shift);
+    let control = flags.contains(NSEventModifierFlags::Control);
+
+    let mtm = MainThreadMarker::new()?;
+    let app = NSApplication::sharedApplication(mtm);
+    let key_window = app.keyWindow().or_else(|| app.mainWindow())?;
+    let responder = key_window.firstResponder()?;
+    if responder_has_marked_text(&responder) {
+        return None;
+    }
+
+    let mut best: Option<(EltId, String, Retained<NSView>)> = None;
+    for (&id, shortcuts) in &backend.widget_shortcuts {
+        if shortcuts.is_empty() {
+            continue;
+        }
+        let Some(view) = backend.widgets.get(&id) else {
+            continue;
+        };
+        if !responder_in_view(view, &responder) {
+            continue;
+        }
+        for shortcut in shortcuts {
+            let Some(action) = shortcut.action.as_ref() else {
+                continue;
+            };
+            if shortcut.matches_pressed(key, command, shift, option, control) {
+                let replace = match &best {
+                    None => true,
+                    Some((_, _, best_view)) => {
+                        Retained::as_ptr(best_view) != Retained::as_ptr(view)
+                            && view.isDescendantOf(best_view)
+                    }
+                };
+                if replace {
+                    best = Some((id, action.clone(), view.clone()));
+                }
+                break;
+            }
+        }
+    }
+    best.map(|(id, action, _)| (id, action))
+}
+
+fn responder_in_view(target: &NSView, responder: &NSResponder) -> bool {
+    if let Some(resp_view) = responder.downcast_ref::<NSView>() {
+        if std::ptr::eq(resp_view as *const NSView, target as *const NSView)
+            || resp_view.isDescendantOf(target)
+        {
+            return true;
+        }
+    }
+    if let Some(control) = target.downcast_ref::<NSControl>() {
+        if let Some(editor) = control.currentEditor() {
+            if Retained::as_ptr(&editor) as usize == responder as *const NSResponder as usize {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn key_window_has_marked_text() -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    app.keyWindow()
+        .or_else(|| app.mainWindow())
+        .and_then(|window| window.firstResponder())
+        .is_some_and(|responder| responder_has_marked_text(&responder))
+}
+
+fn responder_has_marked_text(responder: &NSResponder) -> bool {
+    // Any first responder can implement NSTextInputClient: NSTextView/field
+    // editors as well as custom NSView classes such as SelfDrawnView. Ask the
+    // responder at runtime rather than downcasting to one concrete class.
+    let responds: bool = unsafe {
+        msg_send![responder, respondsToSelector: sel!(hasMarkedText)]
+    };
+    if !responds {
+        return false;
+    }
+    let marked: bool = unsafe { msg_send![responder, hasMarkedText] };
+    marked
+}
+
 /// The root and action string of the shortcut that matches `event`, if any.
 ///
 /// Only the bindings installed for the current key window are considered.
@@ -129,6 +269,7 @@ fn match_shortcut(event: &NSEvent) -> Option<(EltId, String)> {
     let command = flags.contains(NSEventModifierFlags::Command);
     let option = flags.contains(NSEventModifierFlags::Option);
     let shift = flags.contains(NSEventModifierFlags::Shift);
+    let control = flags.contains(NSEventModifierFlags::Control);
 
     let mtm = MainThreadMarker::new()?;
     let app = NSApplication::sharedApplication(mtm);
@@ -151,26 +292,11 @@ fn match_shortcut(event: &NSEvent) -> Option<(EltId, String)> {
         set.bindings
             .iter()
             .find(|binding| {
-                binding.mods.ctrl == command
-                    && binding.mods.alt == option
-                    && binding.mods.shift == shift
+                binding.mods.matches(command, shift, option, control)
                     && keys_match(binding.key, key)
             })
             .map(|binding| (set.root, binding.action.clone()))
     })
-}
-
-/// Whether the declared key and the key that was pressed are the same.
-///
-/// Letters compare case-insensitively because a declared `"Z"` and a physical
-/// `z` are the same shortcut in the portable vocabulary; AppKit's
-/// `charactersIgnoringModifiers` applies Shift, so `Ctrl+Shift+Z` arrives as
-/// an uppercase `Z` even though Shift is already part of the modifier mask.
-fn keys_match(declared: Key, pressed: Key) -> bool {
-    match (declared, pressed) {
-        (Key::Char(a), Key::Char(b)) => a == b || a.eq_ignore_ascii_case(&b),
-        (a, b) => a == b,
-    }
 }
 
 /// Decode the key from an event.

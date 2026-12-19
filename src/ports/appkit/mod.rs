@@ -93,6 +93,8 @@ pub struct AppKitBackend {
     /// Last text sent to each widget. An unchanged `setStringValue` moves the
     /// caret to the end, so text fields compare against this before writing.
     texts: HashMap<EltId, String>,
+    /// Widget-scoped shortcut bindings keyed by target node.
+    widget_shortcuts: HashMap<EltId, Vec<crate::shortcut::Shortcut>>,
     /// Native target/delegate objects, kept alive for as long as the widget
     /// exists: `target` and `delegate` are weak properties.
     targets: HashMap<EltId, Vec<Retained<AnyObject>>>,
@@ -232,6 +234,7 @@ impl AppKitBackend {
             widgets: HashMap::new(),
             kinds: HashMap::new(),
             texts: HashMap::new(),
+            widget_shortcuts: HashMap::new(),
             targets: HashMap::new(),
             object_ids: HashMap::new(),
             event_handler: None,
@@ -504,6 +507,7 @@ impl AppKitBackend {
         }
         self.kinds.remove(&id);
         self.texts.remove(&id);
+        self.widget_shortcuts.remove(&id);
         self.window_of.remove(&id);
         self.applied_geometry.remove(&id);
         if let Some(objects) = self.targets.remove(&id) {
@@ -729,6 +733,7 @@ impl Drop for AppKitBackend {
             widgets::forget_self_drawn_widget(view);
         }
         widgets::clear_self_drawn();
+        chrome::shortcuts::clear_backend();
         *self.wake_state.backend.lock().expect("wake mutex poisoned") = 0;
     }
 }
@@ -766,6 +771,14 @@ impl Services for AppKitBackend {
                     row,
                     column,
                 } => widgets::set_table_cell(self, table, child, row, column),
+                InboundUpdate::SetShortcuts { id, shortcuts } => {
+                    if shortcuts.is_empty() {
+                        self.widget_shortcuts.remove(&id);
+                    } else {
+                        self.widget_shortcuts.insert(id, shortcuts);
+                        chrome::shortcuts::ensure_installed(self);
+                    }
+                }
             }
         }
         // A window geometry update in this batch can change the content height

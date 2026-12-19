@@ -34,12 +34,14 @@ pub(super) mod v_line;
 use super::sm;
 use super::support;
 use super::Win32Backend;
-use crate::tree::{EltId, WidgetKind};
+use crate::shortcut::Key;
+use crate::tree::{EltId, Event, WidgetKind};
 use crate::types::QueryKind;
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 // The static-control style words live in `Win32_System_SystemServices`, which
@@ -290,6 +292,232 @@ pub(crate) fn install_shortcuts(
     let _ = root;
 }
 
+fn named_shortcut_key(vk: u16) -> Option<Key> {
+    Some(match VIRTUAL_KEY(vk) {
+        VK_BACK => Key::Backspace,
+        VK_TAB => Key::Tab,
+        VK_RETURN => Key::Enter,
+        VK_ESCAPE => Key::Escape,
+        VK_PRIOR => Key::PageUp,
+        VK_NEXT => Key::PageDown,
+        VK_END => Key::End,
+        VK_HOME => Key::Home,
+        VK_LEFT => Key::Left,
+        VK_UP => Key::Up,
+        VK_RIGHT => Key::Right,
+        VK_DOWN => Key::Down,
+        VK_INSERT => Key::Insert,
+        VK_DELETE => Key::Delete,
+        VK_F1 => Key::F1,
+        VK_F2 => Key::F2,
+        VK_F3 => Key::F3,
+        VK_F4 => Key::F4,
+        VK_F5 => Key::F5,
+        VK_F6 => Key::F6,
+        VK_F7 => Key::F7,
+        VK_F8 => Key::F8,
+        VK_F9 => Key::F9,
+        VK_F10 => Key::F10,
+        VK_F11 => Key::F11,
+        VK_F12 => Key::F12,
+        _ => return None,
+    })
+}
+
+/// Translate a key-down message into the character the active keyboard layout
+/// produces with its current Shift state. Ctrl/Alt/Win are cleared so command
+/// chords still resolve the layout's base/shifted symbol (for example Ctrl+/
+/// matches `Key::Char('/')`), while Shift stays set so shifted punctuation
+/// (`?`, `+`, …) differs from its unshifted key.
+fn layout_char(vk: u16, lparam: LPARAM) -> Option<char> {
+    unsafe {
+        let mut state = [0u8; 256];
+        if GetKeyboardState(&mut state).is_err() {
+            return None;
+        }
+        for key in [
+            VK_CONTROL,
+            VK_LCONTROL,
+            VK_RCONTROL,
+            VK_MENU,
+            VK_LMENU,
+            VK_RMENU,
+            VK_LWIN,
+            VK_RWIN,
+        ] {
+            state[key.0 as usize] = 0;
+        }
+        let scan = ((lparam.0 >> 16) & 0xff) as u32;
+        let mut buf = [0u16; 4];
+        let count = ToUnicodeEx(
+            vk as u32,
+            scan,
+            &state,
+            &mut buf,
+            0x0004, // leave the kernel dead-key/keyboard state untouched
+            Some(GetKeyboardLayout(0)),
+        );
+        if count <= 0 {
+            return None;
+        }
+        let ch = char::decode_utf16(buf[..count as usize].iter().copied())
+            .next()?
+            .ok()?;
+        (!ch.is_control()).then_some(ch)
+    }
+}
+
+fn fallback_char_from_vk(vk: u16) -> Option<char> {
+    match VIRTUAL_KEY(vk) {
+        VK_SPACE => Some(' '),
+        VIRTUAL_KEY(v) if (0x41..=0x5A).contains(&v) => {
+            Some((v as u8 as char).to_ascii_lowercase())
+        }
+        VIRTUAL_KEY(v) if (0x30..=0x39).contains(&v) => {
+            Some((b'0' + (v - 0x30) as u8) as char)
+        }
+        VIRTUAL_KEY(v) if (0x60..=0x69).contains(&v) => {
+            Some((b'0' + (v - 0x60) as u8) as char)
+        }
+        VK_ADD => Some('+'),
+        VK_SUBTRACT => Some('-'),
+        VK_DECIMAL => Some('.'),
+        VK_DIVIDE => Some('/'),
+        VK_MULTIPLY => Some('*'),
+        _ => None,
+    }
+}
+
+fn shortcut_key_from_message(vk: u16, lparam: LPARAM) -> Option<Key> {
+    if let Some(key) = named_shortcut_key(vk) {
+        return Some(key);
+    }
+    layout_char(vk, lparam)
+        .or_else(|| fallback_char_from_vk(vk))
+        .map(Key::Char)
+}
+
+fn shortcut_modifiers() -> (bool, bool, bool, bool) {
+    let down = |vk: VIRTUAL_KEY| unsafe { GetKeyState(vk.0 as i32) < 0 };
+    (
+        down(VK_CONTROL),
+        down(VK_SHIFT),
+        down(VK_MENU),
+        down(VK_LWIN) || down(VK_RWIN),
+    )
+}
+
+mod ime {
+    use std::ffi::c_void;
+    #[link(name = "imm32")]
+    extern "system" {
+        fn ImmGetContext(hwnd: *mut c_void) -> *mut c_void;
+        fn ImmReleaseContext(hwnd: *mut c_void, himc: *mut c_void) -> i32;
+        fn ImmGetCompositionStringW(
+            himc: *mut c_void,
+            index: u32,
+            buf: *mut c_void,
+            len: u32,
+        ) -> i32;
+    }
+
+    pub(super) fn is_composing(hwnd: super::HWND) -> bool {
+        unsafe {
+            let himc = ImmGetContext(hwnd.0);
+            if himc.is_null() {
+                return false;
+            }
+            // GCS_COMPSTR = 0x0008; a positive size means marked text exists.
+            let bytes = ImmGetCompositionStringW(
+                himc,
+                0x0008,
+                std::ptr::null_mut(),
+                0,
+            );
+            let _ = ImmReleaseContext(hwnd.0, himc);
+            bytes > 0
+        }
+    }
+}
+
+/// Intercept a focused widget's key-down before `TranslateMessage` turns it
+/// into `WM_CHAR` / the edit control inserts a newline. Returns true when a
+/// matching widget-scoped shortcut consumed the message.
+pub(crate) fn handle_shortcut_message(
+    backend: &mut Win32Backend,
+    msg: &MSG,
+) -> bool {
+    if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {
+        return false;
+    }
+    if backend.widget_shortcuts.is_empty() {
+        return false;
+    }
+    // Skip layout translation entirely for keys delivered outside any target.
+    let owned = backend.widget_shortcuts.iter().any(|(&id, shortcuts)| {
+        !shortcuts.is_empty()
+            && backend.widgets.get(&id).is_some_and(|&target| {
+                !target.0.is_null()
+                    && (target == msg.hwnd
+                        || unsafe { IsChild(target, msg.hwnd).as_bool() })
+            })
+    });
+    if !owned {
+        return false;
+    }
+    let vk = msg.wParam.0 as u16;
+    let Some(key) = shortcut_key_from_message(vk, msg.lParam) else {
+        return false;
+    };
+    if ime::is_composing(msg.hwnd) {
+        return false;
+    }
+    let (ctrl, shift, alt, meta) = shortcut_modifiers();
+    let mut chosen: Option<(EltId, String, HWND)> = None;
+    for (&id, shortcuts) in &backend.widget_shortcuts {
+        if shortcuts.is_empty() {
+            continue;
+        }
+        let Some(&target) = backend.widgets.get(&id) else {
+            continue;
+        };
+        if target.0.is_null() {
+            continue;
+        }
+        let exact = target == msg.hwnd;
+        let owns = exact || unsafe { IsChild(target, msg.hwnd).as_bool() };
+        if !owns {
+            continue;
+        }
+        for shortcut in shortcuts {
+            let Some(action) = shortcut.action.as_ref() else {
+                continue;
+            };
+            if shortcut.matches_pressed(key, ctrl, shift, alt, meta) {
+                let replace = match chosen {
+                    None => true,
+                    Some((_, _, best)) => crate::shortcut::target_precedes(
+                        exact,
+                        best == msg.hwnd,
+                        unsafe { IsChild(best, target).as_bool() },
+                        unsafe { IsChild(target, best).as_bool() },
+                    ),
+                };
+                if replace {
+                    chosen = Some((id, action.clone(), target));
+                }
+                break;
+            }
+        }
+    }
+    if let Some((id, action, _)) = chosen {
+        backend.fire_event(id, Event::Shortcut(action));
+        true
+    } else {
+        false
+    }
+}
+
 /// Create a plain child window of our own class. Used by custom-painted
 /// controls and composites.
 pub(crate) fn own_child(
@@ -383,4 +611,18 @@ pub(crate) fn invalidate(hwnd: HWND) {
 
 pub(crate) fn send(hwnd: HWND, msg: u32, w: usize, l: isize) -> isize {
     unsafe { SendMessageW(hwnd, msg, Some(WPARAM(w)), Some(LPARAM(l))).0 }
+}
+
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::*;
+
+    #[test]
+    fn named_and_fallback_key_mapping_covers_enter_and_basic_printable_keys() {
+        assert_eq!(named_shortcut_key(VK_RETURN.0), Some(Key::Enter));
+        assert_eq!(fallback_char_from_vk(b'A' as u16), Some('a'));
+        assert_eq!(fallback_char_from_vk(0x39), Some('9'));
+        assert_eq!(fallback_char_from_vk(VK_SPACE.0), Some(' '));
+    }
 }

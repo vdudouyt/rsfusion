@@ -20,7 +20,7 @@ pub(crate) fn has_rows(element: &Element) -> bool {
 
 /// The declarative table: a `<Header>` of `<Column>`s, then static and repeated
 /// `<Row>`s whose `<Cell>`s hold text or one native widget each.
-pub(crate) fn expand(ctx: &Ctx, element: &Element) -> Result<TokenStream, String> {
+pub(crate) fn expand(ctx: &Ctx, element: &Element, is_root: bool) -> Result<TokenStream, String> {
     let mut expr = quote!(ui.table());
     for (key, value) in &element.attrs {
         if key == "model" {
@@ -32,11 +32,17 @@ pub(crate) fn expand(ctx: &Ctx, element: &Element) -> Result<TokenStream, String
         expr = ctx.attr("Table", key, value, expr)?;
     }
 
+    let shortcut_calls = if is_root {
+        Vec::new()
+    } else {
+        crate::gen::widget_shortcut_calls(element)?
+    };
     let mut rows = Vec::new();
     let mut repeated = None;
     let mut static_after_repeat = false;
     for child in &element.children {
         match child.name.as_str() {
+            "Shortcut" => continue,
             "Header" => {
                 child.reject_unsupported_attrs(&[])?;
                 for column in &child.children {
@@ -100,7 +106,7 @@ pub(crate) fn expand(ctx: &Ctx, element: &Element) -> Result<TokenStream, String
     };
 
     Ok(quote!({
-        let __rsf_table = #expr;
+        let __rsf_table = #expr #(#shortcut_calls)*;
         let __rsf_table_id = __rsf_table.node_id();
         let mut __rsf_static_rows = 0usize;
         __rsf_table.with(|ui| {

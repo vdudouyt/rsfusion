@@ -1274,24 +1274,50 @@ A divider between menu, toolbar or tray entries. It has no attributes.
 
 <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> ACCEL | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSEvent monitor | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QShortcut
 
-A root-level keyboard shortcut declaration.
+A keyboard shortcut declaration. A `<Shortcut>` that is a direct child of the
+view root is window-scoped. A `<Shortcut>` that is a direct child of a focusable
+native/custom widget is scoped to that widget (and stored on its tree node, with
+its own handler) and only active while focus is on the widget or one of its
+native descendants (for example a `TextArea`'s internal editor). Layout-only or
+non-focusable hosts such as `VStack`, `HStack`, `Grid`, `Splitter`, `GroupBox`,
+`TabBox`, `TabPanel`, `Spacer`, `HLine`, `VLine`, `Text`, `Image`,
+`ProgressBar`, and `Hyperlink` reject nested `<Shortcut>` children at macro
+expansion time.
 
 | Attribute | Type | Notes |
 |---|---|---|
 | `key` | `string` | A single character, or one of `Delete`, `Escape`/`Esc`, `Enter`/`Return`, `Tab`, `Backspace`, `Insert`, `Home`, `End`, `PageUp`/`PgUp`, `PageDown`/`PgDown`, `Left`, `Right`, `Up`, `Down`, `F1`–`F12`. |
-| `mods` | `string` | Empty, or `Ctrl`, `Shift`, `Alt`, or a pipe-separated combination. |
-| `action` | `#method` | The handler to call; the leading `#` is required in XML. |
+| `mods` | `string` | Empty, or a pipe-separated combination of `Ctrl`, `Shift`, and `Alt`. Unknown/typo tokens and empty tokens are compile-time errors; duplicate valid tokens are idempotent. Matching is exact: omitted/empty means no Ctrl/Alt/Shift/Meta; keypad and lock modifiers are ignored. |
+| `onpressed` | `#method` | The handler to call; the leading `#` is required in XML. |
 
 ```xml
 <Shortcut key="Q" mods="Ctrl" onpressed="#quit"/>
 <Shortcut key="S" mods="Ctrl|Shift" onpressed="#save_as"/>
-<Shortcut key="F" onpressed="#find"/>
-<Shortcut key="Escape" onpressed="#cancel"/>
+
+<TextArea model="composer">
+    <Shortcut key="Enter" onpressed="#send"/>
+</TextArea>
 ```
 
+The programmatic form is `ui.text_area().widget_shortcut("Enter", "", "#send",
+App::send)`. Widget-scoped shortcuts are not added to the window shortcut list;
+they are stored per tree node with a per-node handler and installed on the
+focused native target, so two widgets/components (including repeated instances)
+using the same action name dispatch independently. Root/window shortcuts keep
+their separate dispatch path. Both `Return`/`Enter` (main and keypad) map to
+`Key::Enter`; `Shift+Enter` does not match a plain `mods=""` shortcut and passes
+through to insert a newline. Key-down interception happens before the native
+text control handles the key, and active IME composition/marked text takes
+precedence so Enter does not submit while text is being composed. Printable
+character shortcuts are mapped through the active keyboard layout on Windows
+(including punctuation and shifted punctuation). Unsupported keys, attributes,
+and invalid modifier tokens are rejected at macro expansion time and by the
+programmatic builders.
+
 On macOS, `Ctrl` means the Command key (the same translation Qt applies).
-The handler takes `&mut self` and no arguments; it is not routed through
-`handle_shortcut`.
+The handler takes `&mut self` and no arguments. Window-scoped shortcuts use the
+view's shortcut handler registry (`handle_shortcut`); widget-scoped shortcuts
+use their target node's own handler.
 
 ## Slider
 

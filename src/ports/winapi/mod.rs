@@ -194,6 +194,8 @@ pub struct Win32Backend {
     modals: Vec<ModalState>,
     pub(super) menu_actions: HashMap<u32, String>,
     pub(super) shortcut_actions: HashMap<u32, String>,
+    /// Widget-scoped shortcuts keyed by target node.
+    pub(super) widget_shortcuts: HashMap<EltId, Vec<crate::shortcut::Shortcut>>,
     pub(super) next_command_id: u32,
     pub(super) haccel: Option<HACCEL>,
     pub(super) toolbar: Option<HWND>,
@@ -335,6 +337,7 @@ impl Win32Backend {
             modals: Vec::new(),
             menu_actions: HashMap::new(),
             shortcut_actions: HashMap::new(),
+            widget_shortcuts: HashMap::new(),
             next_command_id: 1000,
             haccel: None,
             toolbar: None,
@@ -1592,6 +1595,13 @@ impl Services for Win32Backend {
                     row,
                     column,
                 } => widgets::set_cell(self, table, child, row, column),
+                InboundUpdate::SetShortcuts { id, shortcuts } => {
+                    if shortcuts.is_empty() {
+                        self.widget_shortcuts.remove(&id);
+                    } else {
+                        self.widget_shortcuts.insert(id, shortcuts);
+                    }
+                }
             }
         }
         self.flush_geometry();
@@ -1609,6 +1619,9 @@ impl Services for Win32Backend {
                 if msg.message == WM_QUIT {
                     self.quitting = true;
                     break;
+                }
+                if widgets::handle_shortcut_message(self, &msg) {
+                    continue;
                 }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -1911,6 +1924,9 @@ impl Services for Win32Backend {
                     DispatchMessageW(&msg);
                     continue;
                 }
+                if widgets::handle_shortcut_message(self, &msg) {
+                    continue;
+                }
                 if !IsDialogMessageW(hwnd, &msg).as_bool() {
                     let _ = TranslateAcceleratorW(hwnd, self.haccel.unwrap_or_default(), &msg);
                     let _ = TranslateMessage(&msg);
@@ -2004,6 +2020,9 @@ impl Backend for Win32Backend {
                 if !got.as_bool() {
                     break;
                 }
+                if widgets::handle_shortcut_message(self, &msg) {
+                    continue;
+                }
                 let target = self.current_top();
                 if TranslateAcceleratorW(target, self.haccel.unwrap_or_default(), &msg) != 0 {
                     continue;
@@ -2051,6 +2070,7 @@ impl Win32Backend {
         self.selections.remove(&id);
         self.sel_ranges.remove(&id);
         self.canvases.remove(&id);
+        self.widget_shortcuts.remove(&id);
         self.image_sizes.remove(&id);
         self.progress_values.remove(&id);
         self.progress_text.remove(&id);

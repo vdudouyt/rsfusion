@@ -19,7 +19,7 @@ use std::ffi::c_void;
 #[repr(C)]
 struct FilterObject {
     obj: QObject,
-    callback: *mut Box<dyn FnMut(*mut c_void, u16)>,
+    callback: *mut Box<dyn FnMut(*mut c_void, u16, *mut c_void) -> bool>,
 }
 
 /// How many vtable slots to copy. QObject has ~13; copying a generous fixed
@@ -38,10 +38,13 @@ unsafe extern "C" fn rust_event_filter_impl(
         let ty = *((event as *const u8).add(OFFSET_QEVENT_T) as *const u16);
         let filter = this as *mut FilterObject;
         let cb = &mut *(*filter).callback;
-        // A panic must not unwind into C++.
-        crate::panic_guard::guard(|| cb(watched as *mut c_void, ty));
+        // A panic must not unwind into C++. A filter that wants to consume the
+        // event returns true; filters that only observe return false.
+        return crate::panic_guard::guard(|| {
+            cb(watched as *mut c_void, ty, event as *mut c_void)
+        })
+        .unwrap_or(false);
     }
-    // Never consume: the widget still has to handle its own events.
     false
 }
 
@@ -52,7 +55,7 @@ unsafe extern "C" fn rust_event_filter_impl(
 pub struct EventFilter {
     obj: *mut QObject,
     vtable: *mut [usize],
-    callback: *mut Box<dyn FnMut(*mut c_void, u16)>,
+    callback: *mut Box<dyn FnMut(*mut c_void, u16, *mut c_void) -> bool>,
 }
 
 impl EventFilter {
@@ -83,7 +86,9 @@ impl EventFilter {
 ///
 /// Returns `None` if the `eventFilter` slot could not be located, in which case
 /// the caller simply gets no events.
-pub unsafe fn make_event_filter<F: FnMut(*mut c_void, u16) + 'static>(f: F) -> Option<EventFilter> {
+pub unsafe fn make_event_filter<F: FnMut(*mut c_void, u16, *mut c_void) -> bool + 'static>(
+    f: F,
+) -> Option<EventFilter> {
     let filter = cpp_operator_new(std::mem::size_of::<FilterObject>()) as *mut FilterObject;
     std::ptr::write_bytes(filter as *mut u8, 0, std::mem::size_of::<FilterObject>());
     QObject_init(filter as *mut QObject, std::ptr::null_mut());
@@ -117,7 +122,8 @@ pub unsafe fn make_event_filter<F: FnMut(*mut c_void, u16) + 'static>(f: F) -> O
     let vtable = Box::into_raw(slots.into_boxed_slice());
     *(filter as *mut *const usize) = vtable as *const usize;
 
-    let callback: Box<Box<dyn FnMut(*mut c_void, u16)>> = Box::new(Box::new(f));
+    let callback: Box<Box<dyn FnMut(*mut c_void, u16, *mut c_void) -> bool>> =
+        Box::new(Box::new(f));
     let callback = Box::into_raw(callback);
     (*filter).callback = callback;
 

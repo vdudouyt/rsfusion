@@ -21,6 +21,16 @@ extern "C" {
     pub fn rsf_qt_input_commit_utf8(event: *const c_void, out: *mut u8, cap: i32) -> i32;
     pub fn rsf_qt_input_preedit_utf8(event: *const c_void, out: *mut u8, cap: i32) -> i32;
     pub fn rsf_qt_input_preedit_cursor(event: *const c_void) -> i32;
+
+    /// Test/smoke helper: deliver a real QKeyEvent press+release to the
+    /// currently focused widget. `text_char` is a UTF-16 code unit (0 for
+    /// non-character keys). Returns 1 if Qt's sendEvent reports delivery.
+    pub fn rsf_qt_send_key_to_focus(key: i32, modifiers: i32, text_char: i32) -> i32;
+
+    /// Test/smoke helper: deliver a QInputMethodEvent with `utf8` as preedit
+    /// text (empty clears preedit) to the currently focused widget.
+    pub fn rsf_qt_send_preedit_to_focus(utf8: *const u8, len: i32) -> i32;
+    pub fn rsf_qt_is_widget(obj: *const c_void) -> i32;
 }
 
 /// Read a UTF-8 string written by one of the two-call helper functions.

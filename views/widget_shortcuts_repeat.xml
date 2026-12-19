@@ -1,0 +1,7 @@
+<MainWindow title="Widget shortcuts repeat" width="320" height="180">
+    <VStack spacing="4">
+        <TextArea repeat="item in items">
+            <Shortcut key="Enter" onpressed="#hit"/>
+        </TextArea>
+    </VStack>
+</MainWindow>

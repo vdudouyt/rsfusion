@@ -446,7 +446,15 @@ fn handle_event(view: &mut dyn ViewTrait, tree: &mut WidgetTree, id: EltId, even
         // which is the whole point of a resize.
         Event::Resized => {}
         Event::Shortcut(action) => {
-            view.handle_shortcut(&action);
+            // Widget-scoped shortcuts carry their target node id and dispatch
+            // through that node's own handler. Root/window shortcuts fire at
+            // the root id and use the view's separate window shortcut registry;
+            // a stale/unknown widget id never falls back into root dispatch.
+            if !tree.invoke_widget_shortcut(id, &action)
+                && (Some(id) == tree.root() || id.tree() != tree.tree_id())
+            {
+                view.handle_shortcut(&action);
+            }
         }
         Event::MenuAction(action) => {
             view.handle_menu_action(&action);

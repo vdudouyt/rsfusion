@@ -29,13 +29,13 @@ pub(super) struct TargetIvars {
 }
 
 impl TargetIvars {
-    fn new(backend: *mut AppKitBackend) -> Self {
+    pub(super) fn new(backend: *mut AppKitBackend) -> Self {
         Self {
             backend: Cell::new(backend as usize),
         }
     }
 
-    fn with(&self, f: impl FnOnce(&mut AppKitBackend)) {
+    pub(super) fn with(&self, f: impl FnOnce(&mut AppKitBackend)) {
         let backend = self.backend.get();
         if backend == 0 {
             return;

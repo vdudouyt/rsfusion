@@ -1,4 +1,6 @@
 use super::image::*;
+use super::object::*;
+use super::slots::*;
 use super::strings::*;
 use super::types::*;
 use super::widget::*;
@@ -45,4 +47,35 @@ extern "C" {
     // QLabel::setPixmap(const QPixmap&)
     #[link_name = "_ZN6QLabel9setPixmapERK7QPixmap"]
     pub fn QLabel_setPixmap(this: *mut QLabel, pixmap: *const QPixmap);
+
+    // QLabel::linkActivated(const QString&) signal + QLabel::staticMetaObject
+    #[link_name = "_ZN6QLabel13linkActivatedERK7QString"]
+    pub fn QLabel_linkActivated(this: *mut c_void, link: *const QString);
+
+    #[link_name = "_ZN6QLabel16staticMetaObjectE"]
+    pub static QLabel_staticMetaObject: QMetaObject;
+}
+
+/// Connect a QLabel's `linkActivated(QString)` signal to a Rust closure.
+/// The closure ignores the link string; the runner resolves the target href
+/// from the widget tree and either calls `onclick` or opens the URL.
+pub unsafe fn connect_link_activated<F: Fn() + 'static>(label: *mut QLabel, f: F) {
+    let slot_obj = make_slot_object(f);
+    let signal_ptr = MemberFnPtr {
+        ptr: QLabel_linkActivated as *const () as usize,
+        adj: 0,
+    };
+    let mut connection_storage = [0u8; 24];
+    QObject_connectImpl(
+        connection_storage.as_mut_ptr() as *mut c_void,
+        label as *const c_void,
+        &signal_ptr as *const MemberFnPtr as *const *mut c_void,
+        label as *const c_void,
+        std::ptr::null(),
+        slot_obj,
+        ConnectionType::DirectConnection,
+        std::ptr::null(),
+        &QLabel_staticMetaObject,
+    );
+    QMetaObjectConnection_destroy(connection_storage.as_mut_ptr() as *mut c_void);
 }

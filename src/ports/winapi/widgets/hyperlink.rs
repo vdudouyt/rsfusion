@@ -31,6 +31,7 @@ pub(crate) fn apply(
     false
 }
 
+#[allow(dead_code)]
 pub(crate) fn activate(backend: &Win32Backend, id: EltId) {
     let Some(url) = backend.options.get(&id).and_then(|v| v.first()).cloned() else {
         return;

@@ -63,7 +63,7 @@ pub(super) unsafe fn create(
         WidgetKind::Container => container::create(backend, native_parent),
         WidgetKind::Button => button::create(backend, self_ptr, id, native_parent),
         WidgetKind::Text => text::create(backend, native_parent),
-        WidgetKind::Hyperlink => hyperlink::create(backend, native_parent),
+        WidgetKind::Hyperlink => hyperlink::create(backend, self_ptr, id, native_parent),
         WidgetKind::TextField => text_field::create(backend, self_ptr, id, native_parent),
         WidgetKind::TextArea => text_area::create(backend, self_ptr, id, native_parent),
         WidgetKind::Table => table::create(backend, self_ptr, id, native_parent),

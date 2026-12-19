@@ -984,10 +984,12 @@ A clickable link. The body is the visible text and may be interpolated.
 
 | Attribute | Type | Notes |
 |---|---|---|
-| `href` | `string` | Destination URL. The current XML frontend takes this as a literal, not a binding. |
+| `href` | `string` | Destination URL opened when no `onclick` is given. The current XML frontend takes this as a literal, not a binding. |
+| `onclick` | `#method` | Called when the link is clicked, like a button; when set the URL is not opened automatically. |
 
 ```xml
 <Hyperlink href="https://example.com/docs">Documentation</Hyperlink>
+<Hyperlink onclick="#open_model_wizard">Claude Sonnet 4.5</Hyperlink>
 ```
 
 ## Icons

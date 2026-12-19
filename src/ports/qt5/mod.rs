@@ -2946,18 +2946,22 @@ impl Backend for Qt5Backend {
 }
 
 impl Qt5Backend {
-    /// Render a hyperlink label as rich text: an anchor when the template gave
-    /// it an `href=`, plain (escaped) text otherwise.
+    /// Render a hyperlink label as rich text. A callback-only Hyperlink (no
+    /// `href=`) still needs an anchor so Qt emits `linkActivated`; `#` is the
+    /// inert placeholder the runner does not open.
     unsafe fn update_hyperlink(&self, id: EltId, widget: *mut c_void) {
         let text = self.texts.get(&id).cloned().unwrap_or_default();
-        let markup = match self.hrefs.get(&id) {
-            Some(href) if !href.is_empty() => format!(
-                "<a href=\"{}\">{}</a>",
-                html_escape(href),
-                html_escape(&text)
-            ),
-            _ => html_escape(&text),
-        };
+        let target = self
+            .hrefs
+            .get(&id)
+            .filter(|href| !href.is_empty())
+            .map(String::as_str)
+            .unwrap_or("#");
+        let markup = format!(
+            "<a href=\"{}\">{}</a>",
+            html_escape(target),
+            html_escape(&text)
+        );
         let qs = QString::from_str(&markup);
         QLabel_setText(widget as *mut QLabel, &qs);
     }

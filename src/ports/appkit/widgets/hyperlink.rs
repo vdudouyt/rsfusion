@@ -11,8 +11,9 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use super::super::targets::TargetIvars;
 use super::super::{support, AppKitBackend};
-use crate::tree::EltId;
+use crate::tree::{EltId, Event};
 use crate::types::{PropKind, PropValue};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, ProtocolObject};
@@ -20,11 +21,11 @@ use objc2::{define_class, msg_send, AnyThread, MainThreadMarker, MainThreadOnly}
 use objc2_app_kit::{
     NSColor, NSControlTextEditingDelegate, NSForegroundColorAttributeName, NSLinkAttributeName,
     NSTextDelegate, NSTextField, NSTextFieldDelegate, NSTextView, NSTextViewDelegate,
-    NSUnderlineStyleAttributeName, NSView, NSWorkspace,
+    NSUnderlineStyleAttributeName, NSView,
 };
 use objc2_foundation::{
     NSAttributedString, NSMutableAttributedString, NSNumber, NSObject, NSObjectProtocol, NSRange,
-    NSString, NSUInteger, NSURL,
+    NSUInteger, NSURL,
 };
 
 thread_local! {
@@ -34,13 +35,14 @@ thread_local! {
 }
 
 define_class!(
-    /// Opens the clicked link with the workspace's default application.
+    /// Reports a clicked link to the runner, which invokes `onclick` or opens
+    /// the href as the fallback.
     // SAFETY: NSObject has no subclassing requirements and this class has no
     // `Drop`; every protocol in the chain requires main-thread-only use, which
     // the class declares.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[ivars = ()]
+    #[ivars = TargetIvars]
     pub(super) struct HyperlinkDelegate;
 
     impl HyperlinkDelegate {
@@ -48,13 +50,14 @@ define_class!(
         fn clicked_on_link(
             &self,
             _text_view: &NSTextView,
-            link: &AnyObject,
+            _link: &AnyObject,
             _char_index: NSUInteger,
         ) -> Bool {
-            let Some(target) = link_string(link) else {
-                return Bool::NO;
-            };
-            open_url(&target).into()
+            let target = self as *const Self as usize;
+            self.ivars().with(|backend| {
+                backend.fire_target_event(target, Event::Clicked);
+            });
+            Bool::YES
         }
     }
 
@@ -66,8 +69,10 @@ define_class!(
 );
 
 impl HyperlinkDelegate {
-    fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let this = mtm.alloc::<Self>().set_ivars(());
+    fn new(mtm: MainThreadMarker, backend: *mut AppKitBackend) -> Retained<Self> {
+        let this = mtm
+            .alloc::<Self>()
+            .set_ivars(TargetIvars::new(backend));
         unsafe { msg_send![super(this), init] }
     }
 }
@@ -85,7 +90,7 @@ pub(super) fn create(backend: &mut AppKitBackend, id: EltId, parent: &NSView) ->
     field.setBezeled(false);
     field.setDrawsBackground(false);
 
-    let delegate = HyperlinkDelegate::new(mtm);
+    let delegate = HyperlinkDelegate::new(mtm, backend as *mut AppKitBackend);
     unsafe { field.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
     backend.retain_target(id, delegate);
 
@@ -139,21 +144,15 @@ pub(super) fn apply(
     }
 }
 
-/// The label's attributed string: an anchor when `href` names a URL, plain
-/// text otherwise. Before `href` existed the visible text doubled as the URL,
-/// which made `"a link"` a broken link.
+/// The label's attributed string. A callback-only Hyperlink (no `href`) still
+/// gets an inert `#` anchor so AppKit reports the click.
 fn link_text(text: &str, href: Option<&str>) -> Retained<NSAttributedString> {
     let string = support::ns_string(text);
     let attributed =
         NSMutableAttributedString::initWithString(NSMutableAttributedString::alloc(), &string);
     let length = attributed.length();
-    let url = href.and_then(|href| {
-        if href.is_empty() {
-            None
-        } else {
-            NSURL::URLWithString(&support::ns_string(href))
-        }
-    });
+    let target = href.filter(|href| !href.is_empty()).unwrap_or("#");
+    let url = NSURL::URLWithString(&support::ns_string(target));
     if let (Some(url), true) = (url, length > 0) {
         let range = NSRange::from(0..length);
         let color = NSColor::linkColor();
@@ -173,25 +172,6 @@ fn link_text(text: &str, href: Option<&str>) -> Retained<NSAttributedString> {
         }
     }
     Retained::into_super(attributed)
-}
-
-/// The click carries whatever object the `NSLinkAttributeName` attribute held.
-fn link_string(link: &AnyObject) -> Option<String> {
-    if let Some(text) = link.downcast_ref::<NSString>() {
-        return Some(text.to_string());
-    }
-    if let Some(url) = link.downcast_ref::<NSURL>() {
-        return url.absoluteString().map(|text| text.to_string());
-    }
-    None
-}
-
-/// `[[NSWorkspace sharedWorkspace] openURL:]`.
-fn open_url(text: &str) -> bool {
-    let Some(url) = NSURL::URLWithString(&support::ns_string(text)) else {
-        return false;
-    };
-    NSWorkspace::sharedWorkspace().openURL(&url)
 }
 
 /// The attributed-string API takes its attribute values untyped.

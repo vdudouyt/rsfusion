@@ -593,6 +593,10 @@ fn clicked(view: &mut dyn ViewTrait, tree: &mut WidgetTree, id: EltId) {
     }
     if let Some(h) = tree.node(id).callback.as_deref() {
         h();
+    } else if tree.node(id).kind == crate::tree::WidgetKind::Hyperlink {
+        if let Some(PropValue::Text(url)) = tree.node(id).get_prop(PropKind::Href) {
+            crate::open_url(url);
+        }
     }
 }
 

@@ -65,6 +65,46 @@ pub fn style_name() -> String {
     crate::ports::with_services(|services| services.style_name())
 }
 
+/// Open an external URL with the platform's default handler. Used for
+/// `<Hyperlink>` clicks that do not install an `onclick` callback.
+pub fn open_url(url: &str) {
+    if url.is_empty() || url == "#" {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open")
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", ""])
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open")
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        let _ = url;
+    }
+}
+
 /// Ask the active backend how large a button with this configuration would be.
 /// Valid once a backend exists, such as inside [`core::View::prepare`].
 pub fn natural_button_size(

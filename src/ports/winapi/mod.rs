@@ -1081,7 +1081,7 @@ impl Win32Backend {
             }
             WidgetKind::Hyperlink => {
                 if code == STN_CLICKED && !self.user_echo() {
-                    widgets::hyperlink::activate(self, id);
+                    self.fire_event(id, Event::Clicked);
                 }
             }
             WidgetKind::CheckBox => {

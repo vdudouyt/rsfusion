@@ -17,7 +17,7 @@ use crate::tree::{EltId, Event};
 use crate::types::{Color, PropKind, PropValue};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, ProtocolObject};
-use objc2::{define_class, msg_send, AnyThread, MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSColor, NSControlTextEditingDelegate, NSForegroundColorAttributeName, NSLinkAttributeName,
     NSTextDelegate, NSTextField, NSTextFieldDelegate, NSTextView, NSTextViewDelegate,
@@ -25,7 +25,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     NSAttributedString, NSMutableAttributedString, NSNumber, NSObject, NSObjectProtocol, NSRange,
-    NSUInteger, NSURL,
+    NSString, NSUInteger, NSURL,
 };
 
 thread_local! {

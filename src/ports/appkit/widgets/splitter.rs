@@ -22,12 +22,14 @@
 //! counterpart gets from `QSplitter`:
 //!
 //! * A user drag is read back from the native divider positions and turns into
-//!   new shares, so it survives every later layout pass. Nothing redistributes
-//!   panes unless the user drags, a pane joins or leaves the split, or a pane
-//!   is hidden.
-//! * When the splitter itself is resized, the shares are scaled against the new
-//!   length, so panes keep their relative sizes instead of the last pane
-//!   swallowing the difference.
+//!   new shares, so it survives every later layout pass. Once dragged, nothing
+//!   redistributes panes except a resize, a pane joining or leaving the split,
+//!   or a pane being hidden.
+//! * Until the user drags a divider, fresh layout rectangles are the authority
+//!   on pane sizes, so a window clamped to the screen on first show or resized
+//!   keeps fixed-width tracks at their declared width. After a drag, the shares
+//!   are scaled against the splitter's new length so the user's split survives
+//!   a resize instead of the last pane swallowing the difference.
 //! * A pane added after the first layout gets its own share; the existing
 //!   panes keep theirs.
 //! * A pane hidden with `Visible` is taken out of the arranged panes and its
@@ -167,9 +169,16 @@ struct SplitterState {
     /// pane has been laid out at all.
     rects: HashMap<EltId, Rect>,
     /// Whether the layout rectangles have already been turned into shares.
-    /// While false, further pane geometry is collected; once true, pane
-    /// geometry never re-derives the split, so a dragged divider stays put.
+    /// While false, further pane geometry is collected. Once true, layout
+    /// rectangles refresh the shares until the user drags a divider; after
+    /// that, only a pane change or resize redistributes the split.
     positioned: bool,
+    /// Set once the user moves a divider. Until then the layout rectangles are
+    /// the authority on pane sizes, so a window resized by the system (or one
+    /// clamped to the screen on first show) keeps fixed tracks at their
+    /// declared widths instead of scaling them proportionally. After a drag,
+    /// shares scale on resize so the user's split survives.
+    dragged: bool,
     /// Relative share of each pane. Shares are kept for hidden panes too, so
     /// showing a pane again restores the space it had. This, not a position,
     /// is what a drag updates and what a resize scales.
@@ -497,8 +506,15 @@ pub(super) fn layout_pane(backend: &AppKitBackend, id: EltId, rect: Rect) -> boo
     };
 
     SUPPORT.with(|support| {
-        if let Some(state) = support.borrow_mut().splitters.get_mut(&splitter) {
+        let mut support = support.borrow_mut();
+        if let Some(state) = support.splitters.get_mut(&splitter) {
             state.rects.insert(id, rect);
+            if !state.dragged
+                && state.positioned
+                && layout_rects_match_axis(state, split_view)
+            {
+                derive_weights_from_rects(state, split_view);
+            }
         }
     });
     reapply(backend, splitter, split_view, true);
@@ -526,6 +542,7 @@ pub(super) fn apply(
             SUPPORT.with(|support| {
                 if let Some(state) = support.borrow_mut().splitters.get_mut(&id) {
                     state.positioned = false;
+                    state.dragged = false;
                     state.applied.clear();
                 }
             });
@@ -728,6 +745,7 @@ fn plan_widths(
 /// Take the native pane extents as the new shares. Called when a drag has
 /// moved the dividers since they were last written.
 fn capture_weights(backend: &AppKitBackend, state: &mut SplitterState, split_view: &NSSplitView) {
+    state.dragged = true;
     let vertical = split_view.isVertical();
     for pane in visible_panes(state) {
         let Some(view) = backend.widgets.get(&pane) else {
@@ -743,6 +761,32 @@ fn capture_weights(backend: &AppKitBackend, state: &mut SplitterState, split_vie
             state.weights.insert(pane, extent);
         }
     }
+}
+
+/// Whether the stored pane rectangles describe a complete layout for the
+/// split view's current length. Pane rectangles arrive one widget at a time,
+/// so during a resize the first update would otherwise mix new and old sizes.
+fn layout_rects_match_axis(state: &SplitterState, split_view: &NSSplitView) -> bool {
+    let visible = visible_panes(state);
+    if visible.len() < 2 {
+        return false;
+    }
+    let vertical = split_view.isVertical();
+    let mut start = f64::INFINITY;
+    let mut end = f64::NEG_INFINITY;
+    for pane in visible {
+        let Some(rect) = state.rects.get(&pane) else {
+            return false;
+        };
+        let (a, b) = if vertical {
+            (rect.x as f64, (rect.x + rect.width) as f64)
+        } else {
+            (rect.y as f64, (rect.y + rect.height) as f64)
+        };
+        start = start.min(a);
+        end = end.max(b);
+    }
+    ((end - start) - axis_length(split_view)).abs() <= 1.0
 }
 
 /// Derive shares from the pane rectangles the layout handed out.

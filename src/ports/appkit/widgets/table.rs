@@ -47,8 +47,8 @@ use objc2_app_kit::{
     NSProgressIndicatorStyle, NSScrollView, NSScrollerStyle, NSTableCellView, NSTableColumn,
     NSTableColumnResizingOptions, NSTableHeaderView, NSTableRowView, NSTableView,
     NSTableViewColumnAutoresizingStyle, NSTableViewDataSource, NSTableViewDelegate,
-    NSTableViewGridLineStyle, NSTextAlignment, NSTextField, NSTitlePosition, NSView,
-    NSWindowOrderingMode,
+    NSTableViewGridLineStyle, NSTableViewStyle, NSTextAlignment, NSTextField, NSTitlePosition,
+    NSView, NSWindowOrderingMode,
 };
 use objc2_foundation::{
     NSAttributedString, NSData, NSMutableAttributedString, NSMutableIndexSet, NSNotification,
@@ -242,7 +242,6 @@ define_class!(
             row: isize,
         ) {
             let Ok(row) = usize::try_from(row) else { return };
-            let id = self.ivars().id;
             self.ivars().with(|backend, id| {
                 raise_row_cells(backend, id, table_view, row);
             });
@@ -415,6 +414,7 @@ pub(super) fn create(backend: &mut AppKitBackend, id: EltId, parent: &NSView) ->
     table.setAllowsMultipleSelection(false);
     table.setAllowsEmptySelection(true);
     table.setUsesAlternatingRowBackgroundColors(false);
+    table.setStyle(NSTableViewStyle::Plain);
     table.setColumnAutoresizingStyle(NSTableViewColumnAutoresizingStyle::NoColumnAutoresizing);
     table.setRowHeight(24.0);
     table.setIntercellSpacing(NSSize::new(0.0, 0.0));
@@ -537,6 +537,7 @@ pub(super) fn apply(
             } else {
                 table.setHeaderView(None);
             }
+            refit_columns(id, scroll);
             true
         }
         (PropKind::ShowGrid, PropValue::Bool(show)) => {
@@ -560,6 +561,7 @@ pub(super) fn apply(
             let selection = with_state(id, |state| state.selection.clone());
             select_rows(table, id, &selection);
             backend.suppress_echo = was_suppressed;
+            refit_columns(id, scroll);
             layout_cells(backend, id, scroll, true);
             true
         }
@@ -577,6 +579,7 @@ pub(super) fn apply(
                 }
                 table.noteHeightOfRowsWithIndexesChanged(&indexes);
             }
+            refit_columns(id, scroll);
             layout_cells(backend, id, scroll, false);
             true
         }
@@ -1014,7 +1017,70 @@ fn column_widths(specs: &[ColumnSpec], usable: i32) -> (Vec<i32>, i32) {
     (widths, total)
 }
 
-/// Recompute the native column widths against the scroll view's viewport.
+/// Height of `row_count` rows with the default and per-row overrides.
+fn rows_height(row_count: usize, default: f64, overrides: &HashMap<usize, i32>) -> f64 {
+    let default = default.max(0.0);
+    (0..row_count)
+        .map(|row| {
+            overrides
+                .get(&row)
+                .map_or(default, |height| (*height).max(0) as f64)
+        })
+        .sum()
+}
+
+/// Total height of all rows. AppKit does not reliably keep the document view's
+/// frame in step with view-based row heights when rows are replaced or row
+/// heights change, so the table computes it from its own model.
+fn document_height(id: EltId) -> f64 {
+    with_state(id, |state| {
+        rows_height(
+            state.rows.len(),
+            state.row_height,
+            &state.row_height_overrides,
+        )
+    })
+}
+
+/// Size the document view to at least the viewport on both axes, then clamp
+/// the clip view's scroll origin. Keeping the document origin at zero and the
+/// height at least the viewport's is what makes a short, constrained table
+/// place its rows at the top instead of inheriting a stale scroll position.
+fn sync_document_frame(
+    id: EltId,
+    scroll: &NSScrollView,
+    table: &NSTableView,
+    document_width: f64,
+) {
+    let clip = scroll.contentView();
+    let viewport = clip.bounds().size;
+    let rows_height = document_height(id);
+    let height = rows_height.max(viewport.height).max(0.0);
+    let width = document_width.max(viewport.width).max(0.0);
+    let frame = table.frame();
+    let size = NSSize::new(width, height);
+    if (frame.size.width - width).abs() > 0.5
+        || (frame.size.height - height).abs() > 0.5
+        || frame.origin.x.abs() > 0.5
+        || frame.origin.y.abs() > 0.5
+    {
+        table.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), size));
+    }
+
+    let clip_bounds = clip.bounds();
+    let max_x = (width - clip_bounds.size.width).max(0.0);
+    let max_y = (height - clip_bounds.size.height).max(0.0);
+    let origin = clip_bounds.origin;
+    let x = origin.x.clamp(0.0, max_x);
+    let y = origin.y.clamp(0.0, max_y);
+    if (x - origin.x).abs() > 0.5 || (y - origin.y).abs() > 0.5 {
+        clip.scrollToPoint(NSPoint::new(x, y));
+        scroll.reflectScrolledClipView(&clip);
+    }
+}
+
+/// Recompute the native column widths against the scroll view's viewport and
+/// reconcile the document view's frame and clip origin on every layout/reload.
 fn refit_columns(id: EltId, scroll: &NSScrollView) {
     let Some(document) = scroll.documentView() else {
         return;
@@ -1023,40 +1089,35 @@ fn refit_columns(id: EltId, scroll: &NSScrollView) {
         return;
     };
     let (specs, last) = with_state(id, |state| (state.columns.clone(), state.refit.clone()));
-    if specs.is_empty() {
-        return;
-    }
     let usable = scroll.contentView().bounds().size.width.round() as i32;
-    if usable <= 0 {
-        return;
-    }
-    if let Some((width, previous)) = last {
-        if width == usable && previous == specs {
-            return;
+
+    let (mut total, mut changed) = (usable.max(0), false);
+    if usable > 0 && !specs.is_empty() {
+        changed = !matches!(&last, Some((width, previous)) if *width == usable && previous == &specs);
+        if changed {
+            let (widths, computed_total) = column_widths(&specs, usable);
+            let columns = table.tableColumns();
+            if columns.count() == widths.len() {
+                for (i, width) in widths.into_iter().enumerate() {
+                    let column = columns.objectAtIndex(i);
+                    column.setWidth(width.max(1) as f64);
+                }
+                total = computed_total;
+                with_state(id, |state| state.refit = Some((usable, specs.clone())));
+            } else {
+                changed = false;
+            }
+        } else if let Some((_, previous)) = last {
+            total = column_widths(&previous, usable).1;
         }
     }
-
-    let (widths, total) = column_widths(&specs, usable);
-    let columns = table.tableColumns();
-    if columns.count() != widths.len() {
-        return;
+    if changed {
+        // A fixed-width set wider than the viewport grows the document view and
+        // asks for a horizontal scroller; one that fits shrinks back to the
+        // viewport so no stale scroll range remains.
+        scroll.setHasHorizontalScroller(total > usable);
     }
-    for (i, width) in widths.into_iter().enumerate() {
-        let column = columns.objectAtIndex(i);
-        column.setWidth(width.max(1) as f64);
-    }
-
-    // A fixed-width set wider than the viewport grows the document view and
-    // asks for a horizontal scroller; one that fits shrinks back to the
-    // viewport so no stale scroll range remains.
-    let document_width = total.max(usable) as f64;
-    let current = table.frame().size;
-    if (current.width - document_width).abs() > 0.5 {
-        table.setFrameSize(NSSize::new(document_width, current.height));
-    }
-    scroll.setHasHorizontalScroller(total > usable);
-
-    with_state(id, |state| state.refit = Some((usable, specs)));
+    sync_document_frame(id, scroll, table, total.max(usable) as f64);
 }
 
 /// Select the stored rows, dropping any that a shrunken table no longer has.
@@ -1254,5 +1315,16 @@ mod tests {
         assert_eq!(heights.get(&0), Some(&40));
         assert_eq!(heights.get(&1), None);
         assert_eq!(heights.get(&2), None);
+    }
+
+    #[test]
+    fn document_height_sums_default_and_override_rows() {
+        let mut overrides = HashMap::new();
+        overrides.insert(1, 40);
+        assert_eq!(rows_height(0, 24.0, &overrides), 0.0);
+        assert_eq!(rows_height(3, 24.0, &overrides), 88.0);
+        // Negative heights cannot shrink the document past zero.
+        let negative = HashMap::from([(0, -10)]);
+        assert_eq!(rows_height(2, 0.0, &negative), 0.0);
     }
 }

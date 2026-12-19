@@ -1,0 +1,35 @@
+<MainWindow title="Constrained tables" width="1000" height="760" minwidth="920" minheight="600" margin="8">
+    <VStack spacing="6" hstretch="true" vstretch="true">
+        <Splitter horizontal="true" hstretch="true" vstretch="true">
+            <VStack spacing="6" width="252" minwidth="210" vstretch="true">
+                <Text>Constrained tables</Text>
+                <Text>PROJECTS</Text>
+                <Table model="project_rows" selection="project_selection" onrowclick="#project_clicked"
+                       header="false" showgrid="false" scrollbar="false" rowheight="26" height="112">
+                    <Column name="Project" weight="3"/>
+                    <Column name="Chats" weight="1"/>
+                </Table>
+                <TextField placeholder="Search sessions…"/>
+                <Text>SESSIONS</Text>
+                <Table model="session_rows" selection="session_selection" onrowclick="#session_clicked"
+                       header="false" showgrid="false" scrollbar="true" rowheight="30"
+                       hstretch="true" vstretch="true">
+                    <Column name="Session" weight="4"/>
+                    <Column name="When" weight="1"/>
+                </Table>
+                <Button onclick="#refresh">Refresh</Button>
+            </VStack>
+            <VStack spacing="6" hstretch="true" vstretch="true">
+                <Text>{{ status }}</Text>
+                <HLine/>
+                <Table model="wide_rows" header="false" showgrid="false" scrollbar="true" rowheight="24"
+                       hstretch="true" vstretch="true">
+                    <Column name="One" width="200"/>
+                    <Column name="Two" width="200"/>
+                    <Column name="Three" width="200"/>
+                    <Column name="Four" width="200"/>
+                </Table>
+            </VStack>
+        </Splitter>
+    </VStack>
+</MainWindow>

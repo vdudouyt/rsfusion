@@ -109,6 +109,14 @@ pub struct AppKitBackend {
     wake_state: Arc<WakeState>,
     root_id: Option<EltId>,
     quitting: bool,
+    /// The window each widget belongs to, so a content-height change can be
+    /// applied to the views in that window only.
+    window_of: HashMap<EltId, EltId>,
+    /// Last window-absolute layout rectangle written for each widget and the
+    /// content height it was flipped against. `Rect`s are top-left based while
+    /// AppKit frames are bottom-left, so an unchanged rectangle still needs a
+    /// new frame when its window's height changes.
+    applied_geometry: HashMap<EltId, (EltId, Rect, f64)>,
 }
 
 fn appkit_palette() -> Option<crate::theme::Palette> {
@@ -236,6 +244,8 @@ impl AppKitBackend {
             }),
             root_id: None,
             quitting: false,
+            window_of: HashMap::new(),
+            applied_geometry: HashMap::new(),
         }
     }
 
@@ -358,6 +368,46 @@ impl AppKitBackend {
             .unwrap_or(0.0)
     }
 
+    fn window_content_height(&self, window: EltId) -> f64 {
+        self.windows
+            .get(&window)
+            .map(|entry| entry.content.bounds().size.height)
+            .unwrap_or(0.0)
+    }
+
+    /// Re-flip every rectangle in the top window whose content height changed
+    /// since it was last sent to AppKit. The layout is top-left based and
+    /// omits unchanged rectangles, while AppKit frames are bottom-left: without
+    /// this, top-anchored siblings keep frames computed against the old height
+    /// (for example when the window manager clamps a newly shown window).
+    fn refresh_stale_geometry(&mut self) {
+        let Some(window) = self.window_stack.last().copied() else {
+            return;
+        };
+        let height = self.window_content_height(window);
+        let mut stale: Vec<(EltId, Rect)> = self
+            .applied_geometry
+            .iter()
+            .filter_map(|(&id, &(owner, rect, applied_height))| {
+                if owner != window || !self.widgets.contains_key(&id) {
+                    return None;
+                }
+                ((applied_height - height).abs() > 0.5).then_some((id, rect))
+            })
+            .collect();
+        if stale.is_empty() {
+            return;
+        }
+        stale.sort_by_key(|(id, _)| id.raw());
+        // Splitters first: their panes are positioned from the split view's
+        // new frame, and pane geometry is consumed rather than set directly.
+        widgets::refresh_splitter_frames(self);
+        for (id, rect) in stale {
+            self.apply_prop(id, PropKind::Geometry, PropValue::Rect(rect));
+        }
+        widgets::refresh_splitter_frames(self);
+    }
+
     fn create_window(&mut self, id: EltId) {
         if self.main_registered {
             let window = unsafe {
@@ -385,6 +435,7 @@ impl AppKitBackend {
             self.window_stack.push(id);
             self.kinds.insert(id, WidgetKind::Window);
             self.widgets.insert(id, content);
+            self.window_of.insert(id, id);
             self.attach_window_delegate(id, &window);
         } else {
             self.main_registered = true;
@@ -399,6 +450,7 @@ impl AppKitBackend {
             self.window_stack.push(id);
             self.kinds.insert(id, WidgetKind::Window);
             self.widgets.insert(id, self.main_content.clone());
+            self.window_of.insert(id, id);
             let window = self.main_window.clone();
             self.attach_window_delegate(id, &window);
         }
@@ -421,6 +473,12 @@ impl AppKitBackend {
         let view = widgets::create(self, id, &native_parent, kind);
         self.widgets.insert(id, view);
         self.kinds.insert(id, kind);
+        if let Some(window) = parent
+            .and_then(|parent| self.window_of.get(&parent).copied())
+            .or_else(|| self.window_stack.last().copied())
+        {
+            self.window_of.insert(id, window);
+        }
 
         // An `NSSplitView` has to own its panes; the flat hierarchy cannot
         // provide that. Reparent every direct logical child of a splitter.
@@ -446,6 +504,8 @@ impl AppKitBackend {
         }
         self.kinds.remove(&id);
         self.texts.remove(&id);
+        self.window_of.remove(&id);
+        self.applied_geometry.remove(&id);
         if let Some(objects) = self.targets.remove(&id) {
             for object in objects {
                 let ptr = Retained::as_ptr(&object) as usize;
@@ -462,7 +522,13 @@ impl AppKitBackend {
             return;
         };
 
-        if let (PropKind::Geometry, PropValue::Rect(_)) = (&prop, &value) {
+        if let (PropKind::Geometry, PropValue::Rect(rect)) = (&prop, &value) {
+            if kind != WidgetKind::Window {
+                if let Some(window) = self.window_of.get(&id).copied() {
+                    self.applied_geometry
+                        .insert(id, (window, *rect, self.window_content_height(window)));
+                }
+            }
             widgets::refresh_splitter_frames(self);
         }
 
@@ -675,6 +741,7 @@ impl Default for AppKitBackend {
 
 impl Services for AppKitBackend {
     fn push_updates(&mut self, updates: Vec<InboundUpdate>) {
+        self.refresh_stale_geometry();
         for update in updates {
             match update {
                 InboundUpdate::Create { id, parent, kind } => {
@@ -701,6 +768,9 @@ impl Services for AppKitBackend {
                 } => widgets::set_table_cell(self, table, child, row, column),
             }
         }
+        // A window geometry update in this batch can change the content height
+        // before the unchanged rectangles are processed.
+        self.refresh_stale_geometry();
     }
 
     fn pull_updates(&mut self) -> Vec<OutboundUpdate> {

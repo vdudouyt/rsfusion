@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use super::super::targets::TargetIvars;
 use super::super::{support, AppKitBackend};
 use crate::tree::{EltId, Event};
-use crate::types::{PropKind, PropValue};
+use crate::types::{Color, PropKind, PropValue};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, ProtocolObject};
 use objc2::{define_class, msg_send, AnyThread, MainThreadMarker, MainThreadOnly};
@@ -32,6 +32,8 @@ thread_local! {
     /// The URL each `<Hyperlink>` was last given. It may arrive before or after
     /// the text, so both messages rebuild the label from this plus `texts`.
     static HREFS: RefCell<HashMap<EltId, String>> = RefCell::new(HashMap::new());
+    /// Optional explicit link color from `fgcolor=`.
+    static FG_COLORS: RefCell<HashMap<EltId, Color>> = RefCell::new(HashMap::new());
 }
 
 define_class!(
@@ -82,6 +84,9 @@ pub(super) fn create(backend: &mut AppKitBackend, id: EltId, parent: &NSView) ->
     HREFS.with(|hrefs| {
         hrefs.borrow_mut().remove(&id);
     });
+    FG_COLORS.with(|colors| {
+        colors.borrow_mut().remove(&id);
+    });
     let field = NSTextField::labelWithString(&NSString::from_str(""), mtm);
     // QA1487: both are needed, or a hyperlink will not accept a mouse-down.
     field.setSelectable(true);
@@ -127,7 +132,8 @@ pub(super) fn apply(
                 return true;
             }
             let href = HREFS.with(|hrefs| hrefs.borrow().get(&id).cloned());
-            let attributed = link_text(text, href.as_deref());
+            let color = FG_COLORS.with(|colors| colors.borrow().get(&id).copied());
+            let attributed = link_text(text, href.as_deref(), color);
             field.setAttributedStringValue(&attributed);
             true
         }
@@ -136,7 +142,23 @@ pub(super) fn apply(
                 hrefs.borrow_mut().insert(id, url.clone());
             });
             let text = backend.texts.get(&id).cloned().unwrap_or_default();
-            let attributed = link_text(&text, Some(url));
+            let color = FG_COLORS.with(|colors| colors.borrow().get(&id).copied());
+            let attributed = link_text(&text, Some(url), color);
+            field.setAttributedStringValue(&attributed);
+            true
+        }
+        (PropKind::FgColor, PropValue::Color(color)) => {
+            let color = (*color != Color::Inherit).then_some(*color);
+            FG_COLORS.with(|colors| {
+                if let Some(color) = color {
+                    colors.borrow_mut().insert(id, color);
+                } else {
+                    colors.borrow_mut().remove(&id);
+                }
+            });
+            let text = backend.texts.get(&id).cloned().unwrap_or_default();
+            let href = HREFS.with(|hrefs| hrefs.borrow().get(&id).cloned());
+            let attributed = link_text(&text, href.as_deref(), color);
             field.setAttributedStringValue(&attributed);
             true
         }
@@ -146,7 +168,11 @@ pub(super) fn apply(
 
 /// The label's attributed string. A callback-only Hyperlink (no `href`) still
 /// gets an inert `#` anchor so AppKit reports the click.
-fn link_text(text: &str, href: Option<&str>) -> Retained<NSAttributedString> {
+fn link_text(
+    text: &str,
+    href: Option<&str>,
+    fg: Option<Color>,
+) -> Retained<NSAttributedString> {
     let string = support::ns_string(text);
     let attributed =
         NSMutableAttributedString::initWithString(NSMutableAttributedString::alloc(), &string);
@@ -155,7 +181,9 @@ fn link_text(text: &str, href: Option<&str>) -> Retained<NSAttributedString> {
     let url = NSURL::URLWithString(&support::ns_string(target));
     if let (Some(url), true) = (url, length > 0) {
         let range = NSRange::from(0..length);
-        let color = NSColor::linkColor();
+        let color = fg
+            .map(support::ns_color)
+            .unwrap_or_else(NSColor::linkColor);
         let underline = NSNumber::numberWithInt(1);
         unsafe {
             attributed.addAttribute_value_range(NSLinkAttributeName, as_object(&url), range);

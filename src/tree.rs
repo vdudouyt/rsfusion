@@ -99,7 +99,6 @@ impl WidgetKind {
             | WidgetKind::VLine
             | WidgetKind::DatePicker
             | WidgetKind::GroupBox
-            | WidgetKind::Spacer
             | WidgetKind::SelfDrawn
             | WidgetKind::DoubleSpinBox
             | WidgetKind::TimePicker

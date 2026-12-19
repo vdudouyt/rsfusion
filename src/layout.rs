@@ -285,6 +285,20 @@ fn expands(tree: &WidgetTree, id: EltId, axis: Axis) -> bool {
     if fixed.is_some() {
         return false;
     }
+    if node.kind == crate::tree::WidgetKind::Spacer {
+        // A spacer follows its stack's main axis: horizontal inside an HStack,
+        // vertical inside a VStack. Letting it expand across the other axis
+        // makes every HStack containing a spacer grow vertically, which in
+        // turn stretches sibling buttons and header/footer rows.
+        let tag = tree
+            .parent(id)
+            .and_then(|parent| tree.node(parent).tag.as_deref());
+        return match (tag, axis) {
+            (Some("HStack"), Axis::Hor) | (Some("VStack"), Axis::Vert) => true,
+            (Some("HStack"), Axis::Vert) | (Some("VStack"), Axis::Hor) => false,
+            _ => declared == Policy::Expanding,
+        };
+    }
     let children = visible_children(tree, id);
     if children.is_empty() {
         return declared == Policy::Expanding;

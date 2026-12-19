@@ -832,6 +832,31 @@ impl<S: 'static> View for Declarative<S> {
             };
             (self.build)(&mut ui);
         }
+        // Hidden conditional panels are skipped by the layout, but their native
+        // descendants are parented to the window rather than to the hidden
+        // container. Collapse those descendants on mount too, the same way a
+        // later condition update does, so hidden pages cannot appear at their
+        // default geometry before the first transition.
+        let hidden_conditions: Vec<crate::tree::EltId> = tree
+            .conditions()
+            .into_iter()
+            .filter(|(_, info)| !(self.conditions[info.id].eval)())
+            .map(|(id, _)| id)
+            .collect();
+        for id in hidden_conditions {
+            for descendant in tree.descendants(id) {
+                tree.set_prop(
+                    descendant,
+                    PropKind::Geometry,
+                    PropValue::Rect(crate::types::Rect {
+                        x: 0,
+                        y: 0,
+                        width: 0,
+                        height: 0,
+                    }),
+                );
+            }
+        }
         // `model=` sends its first value at mount, exactly like a literal prop;
         // the update pass then only sends later changes. The mounted tree
         // already reflects current state, so initial dirty bits/journal entries

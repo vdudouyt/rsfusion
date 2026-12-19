@@ -237,12 +237,15 @@ impl Qt5Backend {
             quitting: false,
         };
         unsafe { backend.init_qt() };
-        if !backend.main_window.is_null() {
+        if !backend.central.is_null() {
+            // Post wake events to the central widget: its resize filter is also
+            // the hook that drains the mpsc queue while a QDialog::exec nested
+            // loop is running (where `run_event_loop` is not being pumped).
             *backend
                 .wake_state
                 .window
                 .lock()
-                .expect("qt wake mutex poisoned") = Some(backend.main_window as usize);
+                .expect("qt wake mutex poisoned") = Some(backend.central as usize);
         }
         backend
     }
@@ -627,6 +630,15 @@ impl Qt5Backend {
                 let self_ptr: *mut Qt5Backend = self;
                 let Some(f) = (unsafe {
                     make_event_filter(move |watched, event_type, _event| {
+                        if event_type == QEVENT_USER as u16 {
+                            let backend = &mut *self_ptr;
+                            if backend.wake_state.pending.swap(false, Ordering::SeqCst) {
+                                if let Some(rid) = backend.root_id {
+                                    backend.fire_event(rid, Event::Tick);
+                                }
+                            }
+                            return false;
+                        }
                         if event_type != QT_EVENT_RESIZE {
                             return false;
                         }
@@ -1262,6 +1274,9 @@ impl Qt5Backend {
                     );
                 }
                 apply_widget_colors(widget, fg, bg);
+                if widget_kind == WidgetKind::Hyperlink {
+                    self.update_hyperlink(id, widget);
+                }
             }
             (PropKind::Selection, PropValue::Selection(rows)) => {
                 if widget_kind == WidgetKind::Table {
@@ -1751,7 +1766,7 @@ unsafe fn apply_widget_colors(w: *mut c_void, fg: crate::types::Color, bg: crate
     use std::mem::MaybeUninit;
     let mut pal = MaybeUninit::<QPalette>::uninit();
     QPalette_initDefault(pal.as_mut_ptr());
-    set_palette_role(pal.as_mut_ptr(), fg, &[6, 0, 8]); // Text, WindowText, ButtonText
+    set_palette_role(pal.as_mut_ptr(), fg, &[6, 0, 8, 14]); // Text, WindowText, ButtonText, Link
     set_palette_role(pal.as_mut_ptr(), bg, &[9, 10, 1]); // Base, Window, Button
     QWidget_setPalette(w, pal.as_ptr());
     QPalette_destroy(pal.as_mut_ptr());
@@ -2957,11 +2972,25 @@ impl Qt5Backend {
             .filter(|href| !href.is_empty())
             .map(String::as_str)
             .unwrap_or("#");
-        let markup = format!(
-            "<a href=\"{}\">{}</a>",
-            html_escape(target),
-            html_escape(&text)
-        );
+        let color = self
+            .colors
+            .get(&id)
+            .map(|(fg, _)| *fg)
+            .filter(|fg| *fg != Color::Inherit)
+            .map(hyperlink_css_color);
+        let markup = match color {
+            Some(color) => format!(
+                "<a href=\"{}\" style=\"color:{}\">{}</a>",
+                html_escape(target),
+                color,
+                html_escape(&text)
+            ),
+            None => format!(
+                "<a href=\"{}\">{}</a>",
+                html_escape(target),
+                html_escape(&text)
+            ),
+        };
         let qs = QString::from_str(&markup);
         QLabel_setText(widget as *mut QLabel, &qs);
     }
@@ -3042,6 +3071,17 @@ mod tests {
 }
 
 /// Escape the five characters that would otherwise be read as rich-text markup.
+fn hyperlink_css_color(color: Color) -> String {
+    match color {
+        Color::Inherit | Color::Black => "#000000".into(),
+        Color::White => "#ffffff".into(),
+        Color::Red => "#ff0000".into(),
+        Color::Green => "#00ff00".into(),
+        Color::Blue => "#0000ff".into(),
+        Color::Custom(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+    }
+}
+
 fn html_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {

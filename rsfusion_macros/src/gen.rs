@@ -325,7 +325,7 @@ impl Ctx {
                 // the view rather than a node in this tree.
                 if matches!(
                     child.name.as_str(),
-                    "Shortcut" | "MenuBar" | "ToolBar" | "TrayIcon" | "mpsc" | "Icons"
+                    "Shortcut" | "MenuBar" | "ContextMenu" | "ToolBar" | "TrayIcon" | "mpsc" | "Icons"
                 ) {
                     continue;
                 }
@@ -722,8 +722,14 @@ impl Ctx {
             "onrowdoubleclick" => callback(expr, "on_row_double_click", value),
             "onrowrightclick" => callback(expr, "on_row_right_click", value),
             "onheaderclick" => callback(expr, "on_header_click", value),
+            "contextmenu" => {
+                let value = menu_id_literal(value, "contextmenu", tag)?;
+                let value = LitStr::new(&value, Span::call_site());
+                Ok(quote!(#expr.contextmenu(#value)))
+            }
             "rowmenu" => {
-                let value = LitStr::new(value, Span::call_site());
+                let value = menu_id_literal(value, "rowmenu", tag)?;
+                let value = LitStr::new(&value, Span::call_site());
                 Ok(quote!(#expr.rowmenu(#value)))
             }
             "href" => {
@@ -1136,7 +1142,25 @@ fn looks_like_hex_color(value: &str) -> bool {
 }
 
 fn is_custom_element_attr(key: &str) -> bool {
-    is_layout_attr(key) || matches!(key, "id" | "if")
+    is_layout_attr(key) || matches!(key, "id" | "if" | "contextmenu")
+}
+
+fn menu_id_literal(value: &str, attr: &str, tag: &str) -> Result<String, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{attr} on <{tag}> must not be empty"));
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err(format!(
+            "{attr} on <{tag}> must not contain whitespace: `{value}`"
+        ));
+    }
+    if trimmed.contains("{{") {
+        return Err(format!(
+            "{attr} on <{tag}> must be a literal menu id"
+        ));
+    }
+    Ok(trimmed.to_string())
 }
 
 fn is_layout_attr(key: &str) -> bool {

@@ -49,9 +49,20 @@ pub(super) unsafe fn create(
     connect_cell_double_clicked(table, move |row, _col| {
         (&mut *self_ptr).fire_event(id, Event::RowDoubleClicked(row as usize));
     });
-    connect_custom_context_menu(table as *mut c_void, move |_x, y| {
+    connect_custom_context_menu(table as *mut c_void, move |x, y| {
+        if (*self_ptr).suppress_echo {
+            return;
+        }
         let row = QTableView_rowAt(table as *const c_void, y);
-        (&mut *self_ptr).fire_event(id, Event::RowRightClicked(row as usize));
+        let row = (row >= 0).then_some(row as usize);
+        (&mut *self_ptr).fire_event(
+            id,
+            Event::ContextMenuRequest {
+                row,
+                x: Some(x),
+                y: Some(y),
+            },
+        );
     });
     // Header click for sorting
     let header = QTableView_horizontalHeader(table);

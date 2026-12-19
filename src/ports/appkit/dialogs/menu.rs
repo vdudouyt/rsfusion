@@ -80,16 +80,27 @@ pub(super) fn show(backend: &AppKitBackend, items: &[MenuItem]) -> Option<usize>
         menu.addItem(&native);
     }
 
+    // Parent the popup to the current top window: the main window normally,
+    // or the innermost modal dialog while one is open (the same top-of-stack
+    // rule shortcuts use). The event uses that window's number and view so a
+    // dialog's menu stays above the modal dialog instead of the main window.
+    let (window, view) = backend
+        .window_stack
+        .last()
+        .and_then(|id| backend.windows.get(id))
+        .map(|entry| (entry.window.clone(), entry.content.clone()))
+        .unwrap_or_else(|| (backend.main_window.clone(), backend.main_content.clone()));
+
     // A context-menu event at the current mouse position is what the class
     // method expects; it uses the event's location to place the popup.
     let screen = NSEvent::mouseLocation();
-    let window_point = backend.main_window.convertPointFromScreen(screen);
+    let window_point = window.convertPointFromScreen(screen);
     let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
         NSEventType::RightMouseDown,
         window_point,
         NSEventModifierFlags::empty(),
         0.0,
-        backend.main_window.windowNumber(),
+        window.windowNumber(),
         None,
         0,
         1,
@@ -99,6 +110,6 @@ pub(super) fn show(backend: &AppKitBackend, items: &[MenuItem]) -> Option<usize>
         return None;
     };
 
-    NSMenu::popUpContextMenu_withEvent_forView(&menu, &event, &backend.main_content);
+    NSMenu::popUpContextMenu_withEvent_forView(&menu, &event, &view);
     chosen.get()
 }

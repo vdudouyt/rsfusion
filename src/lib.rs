@@ -47,7 +47,9 @@ pub use input::{InputEvent, InputModifiers, KeyEvent, MouseButton};
 pub use core::{Callback, Children, EventCallback, EventQueue, RowCallback, Scalar, Widget, WidgetInstance};
 pub use dialog::DialogOutcome;
 pub use dialog::{current_window_handle, dialog, dialog_accept, dialog_cancel, run_dialog};
-pub use menu::{show_context_menu, Menu, MenuBarEntry, MenuItem};
+pub use menu::{
+    filter_menu_items, show_context_menu, Menu, MenuBarEntry, MenuContext, MenuItem, MenuWhen,
+};
 pub use mpsc::{channel, Receiver, Sender, Waker};
 pub use ports::MsgBoxKind;
 pub use progressdialog::ProgressDialog;

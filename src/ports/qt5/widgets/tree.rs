@@ -50,9 +50,15 @@ pub(super) unsafe fn create(
         }
         let point = QPoint { x, y };
         let item = TreeWidget_itemAt(tree, &point);
-        if let Some(row) = tree_top_level_row(tree, item) {
-            (&mut *self_ptr).fire_event(id, Event::RowRightClicked(row));
-        }
+        let row = tree_top_level_row(tree, item);
+        (&mut *self_ptr).fire_event(
+            id,
+            Event::ContextMenuRequest {
+                row,
+                x: Some(x),
+                y: Some(y),
+            },
+        );
     });
 
     // A tree's columns can be clicked for sorting the same way a table's can.

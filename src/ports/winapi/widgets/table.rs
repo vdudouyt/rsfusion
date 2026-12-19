@@ -674,7 +674,7 @@ fn column_at(id: EltId, hwnd: HWND, x: i32) -> Option<usize> {
     })
 }
 
-fn select_and_fire(backend: &mut Win32Backend, id: EltId, hwnd: HWND, row: usize, kind: u8) {
+fn select_row(backend: &mut Win32Backend, id: EltId, hwnd: HWND, row: usize) {
     let no_selection =
         TABLES.with(|t| t.borrow().get(&id).map(|s| s.no_selection).unwrap_or(false));
     if !no_selection {
@@ -686,11 +686,6 @@ fn select_and_fire(backend: &mut Win32Backend, id: EltId, hwnd: HWND, row: usize
         backend.fire_event(id, Event::SelectionChanged(vec![row]));
     }
     invalidate(hwnd);
-    match kind {
-        0 => backend.fire_event(id, Event::RowClicked(row)),
-        1 => backend.fire_event(id, Event::RowDoubleClicked(row)),
-        _ => backend.fire_event(id, Event::RowRightClicked(row)),
-    }
 }
 
 pub(crate) fn on_message(
@@ -758,13 +753,32 @@ pub(crate) fn on_message(
                 }
                 return LRESULT(0);
             }
-            if let Some((row, _)) = row_at(backend, id, hwnd, y) {
-                let kind = match msg {
-                    WM_LBUTTONDBLCLK => 1,
-                    WM_RBUTTONUP => 2,
-                    _ => 0,
+            let hit_row = row_at(backend, id, hwnd, y).map(|(row, _)| row);
+            let logical_x = support::physical_to_logical(x, scale);
+            let logical_y = support::physical_to_logical(y, scale);
+            if msg == WM_RBUTTONUP {
+                // Selection changes immediately; the runner invokes the
+                // existing row-right-click callback and opens the context menu
+                // from this single unified event with the same row/context.
+                if let Some(row) = hit_row {
+                    select_row(backend, id, hwnd, row);
+                }
+                backend.fire_event(
+                    id,
+                    Event::ContextMenuRequest {
+                        row: hit_row,
+                        x: Some(logical_x),
+                        y: Some(logical_y),
+                    },
+                );
+            } else if let Some(row) = hit_row {
+                select_row(backend, id, hwnd, row);
+                let event = if msg == WM_LBUTTONDBLCLK {
+                    Event::RowDoubleClicked(row)
+                } else {
+                    Event::RowClicked(row)
                 };
-                select_and_fire(backend, id, hwnd, row, kind);
+                backend.fire_event(id, event);
             }
             LRESULT(0)
         }

@@ -34,7 +34,7 @@ use crate::core::attr::ToPropValue;
 use crate::core::collection::{Collection, Delta};
 use crate::core::scalar::{sync_selection, ApplyPropChange, FromPropValue, Scalar, SyncModel};
 use crate::core::view::View;
-use crate::menu::MenuBarEntry;
+use crate::menu::{Menu, MenuBarEntry, MenuContext};
 use crate::mpsc::{Receiver, Waker};
 use crate::repeat::{mount_children, RepeatEntry};
 use crate::shortcut::{Key, Modifiers, Shortcut};
@@ -458,6 +458,11 @@ pub struct Declarative<S: 'static> {
     /// Handlers for individual native menu actions, keyed by their action name.
     /// The derive macro fills this from `<MenuItem onpressed="#method">`.
     action_handlers: Vec<(String, Box<dyn Fn(&mut S)>)>,
+    /// Handlers for typed `<ContextMenu>` actions, which receive the trigger
+    /// context (row/coordinates) instead of a nullary callback.
+    context_action_handlers: Vec<(String, Box<dyn Fn(&mut S, MenuContext)>)>,
+    /// Root-level `<ContextMenu>` definitions registered by the view macro.
+    context_menus: Vec<Menu>,
     /// Dispatches an unclaimed native menu action by name. The derive macro wires
     /// this to the controller's own `handle_menu_action` only when an item has
     /// a plain `onpressed="name"`.
@@ -484,6 +489,8 @@ impl<S: 'static> Declarative<S> {
             tool_bar: None,
             tray_icon: None,
             action_handlers: Vec::new(),
+            context_action_handlers: Vec::new(),
+            context_menus: Vec::new(),
             menu_action: None,
             externals: ExternalFields::default(),
             config: None,
@@ -563,6 +570,19 @@ impl<S: 'static> Declarative<S> {
         self
     }
 
+    /// Replace the view's context-menu definitions (normally called by the
+    /// view macro from root-level `<ContextMenu>` elements).
+    pub fn context_menus(mut self, menus: Vec<Menu>) -> Self {
+        self.context_menus = menus;
+        self
+    }
+
+    /// Register one context-menu definition programmatically.
+    pub fn context_menu(mut self, menu: Menu) -> Self {
+        self.context_menus.push(menu);
+        self
+    }
+
     /// The native toolbar read from `<ToolBar>` at macro expansion.
     pub fn with_tool_bar(mut self, config: ToolBarConfig) -> Self {
         self.tool_bar = Some(config);
@@ -586,6 +606,19 @@ impl<S: 'static> Declarative<S> {
         handler: impl Fn(&mut S) + 'static,
     ) -> Self {
         self.action_handlers.push((action.into(), Box::new(handler)));
+        self
+    }
+
+    /// Route a context-menu action to a handler receiving the trigger
+    /// [`MenuContext`]. This is what `<ContextMenu>`'s
+    /// `<MenuItem onpressed="#method">` lowers to.
+    pub fn on_context_action(
+        mut self,
+        action: impl Into<String>,
+        handler: impl Fn(&mut S, MenuContext) + 'static,
+    ) -> Self {
+        self.context_action_handlers
+            .push((action.into(), Box::new(handler)));
         self
     }
 
@@ -683,6 +716,8 @@ impl<S: 'static> Declarative<S> {
             tool_bar,
             tray_icon,
             action_handlers,
+            context_action_handlers,
+            context_menus,
             menu_action,
             externals,
             config,
@@ -701,6 +736,8 @@ impl<S: 'static> Declarative<S> {
         drop(tool_bar);
         drop(tray_icon);
         drop(action_handlers);
+        drop(context_action_handlers);
+        drop(context_menus);
         drop(menu_action);
         drop(externals);
         drop(config);
@@ -868,6 +905,10 @@ impl<S: 'static> View for Declarative<S> {
         }
     }
 
+    fn menus(&self) -> Vec<Menu> {
+        self.context_menus.clone()
+    }
+
     fn menu_bar(&self) -> Vec<MenuBarEntry> {
         self.menu_bar.clone()
     }
@@ -892,6 +933,18 @@ impl<S: 'static> View for Declarative<S> {
         if let Some(handler) = &self.menu_action {
             handler(&mut self.state.borrow_mut(), action);
         }
+    }
+
+    fn handle_context_menu_action(&mut self, action: &str, context: MenuContext) -> bool {
+        if let Some((_, handler)) = self
+            .context_action_handlers
+            .iter()
+            .find(|(name, _)| name == action)
+        {
+            handler(&mut self.state.borrow_mut(), context);
+            return true;
+        }
+        false
     }
 
     fn drain_messages(&mut self) -> bool {
@@ -1798,7 +1851,14 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
         self
     }
 
-    /// `rowmenu="…"`: a menu shown when a table row is right-clicked.
+    /// `contextmenu="…"`: attach a root-level `<ContextMenu>` definition id to
+    /// any visual element.
+    pub fn contextmenu(self, menu: impl Into<String>) -> Self {
+        self.ui.tree.set_contextmenu(self.id, menu.into());
+        self
+    }
+
+    /// Legacy alias for [`contextmenu`](Self::contextmenu).
     pub fn rowmenu(self, menu: impl Into<String>) -> Self {
         self.ui.tree.set_rowmenu(self.id, menu.into());
         self

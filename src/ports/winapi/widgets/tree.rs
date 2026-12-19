@@ -590,15 +590,12 @@ fn column_at(id: EltId, hwnd: HWND, x: i32) -> Option<usize> {
     })
 }
 
-fn select_node(backend: &mut Win32Backend, id: EltId, hwnd: HWND, node: usize, kind: u8) {
+fn select_node(backend: &mut Win32Backend, id: EltId, hwnd: HWND, node: usize) -> Option<usize> {
     let top = TREES.with(|t| {
         t.borrow()
             .get(&id)
             .and_then(|s| s.nodes.get(node).map(|n| n.top))
-    });
-    let Some(top) = top else {
-        return;
-    };
+    })?;
     let no_selection = TREES.with(|t| t.borrow().get(&id).map(|s| s.no_selection).unwrap_or(false));
     if !no_selection {
         TREES.with(|t| {
@@ -610,11 +607,7 @@ fn select_node(backend: &mut Win32Backend, id: EltId, hwnd: HWND, node: usize, k
         backend.fire_event(id, Event::SelectionChanged(vec![top]));
     }
     invalidate(hwnd);
-    match kind {
-        0 => backend.fire_event(id, Event::RowClicked(top)),
-        1 => backend.fire_event(id, Event::RowDoubleClicked(top)),
-        _ => backend.fire_event(id, Event::RowRightClicked(top)),
-    }
+    Some(top)
 }
 
 pub(crate) fn on_message(
@@ -680,7 +673,25 @@ pub(crate) fn on_message(
                 }
                 return LRESULT(0);
             }
-            if let Some((_pos, node, _top, _rh)) = visible_row_at(id, hwnd, y) {
+            let hit = visible_row_at(id, hwnd, y);
+            let logical_x = support::physical_to_logical(x, scale);
+            let logical_y = support::physical_to_logical(y, scale);
+            if msg == WM_RBUTTONUP {
+                // Selection changes immediately; the runner invokes the
+                // existing row-right-click callback and opens the context menu
+                // from this single unified event with the same row/context.
+                let row = hit.and_then(|(_pos, node, _top, _rh)| {
+                    select_node(backend, id, hwnd, node)
+                });
+                backend.fire_event(
+                    id,
+                    Event::ContextMenuRequest {
+                        row,
+                        x: Some(logical_x),
+                        y: Some(logical_y),
+                    },
+                );
+            } else if let Some((_pos, node, _top, _rh)) = hit {
                 let depth = TREES.with(|t| {
                     t.borrow()
                         .get(&id)
@@ -688,7 +699,7 @@ pub(crate) fn on_message(
                         .unwrap_or(0)
                 });
                 let indent = support::logical_to_physical(depth as i32 * 16, scale);
-                if x < indent + support::logical_to_physical(20, scale) && msg != WM_RBUTTONUP {
+                if x < indent + support::logical_to_physical(20, scale) {
                     let has_children = TREES.with(|t| {
                         t.borrow()
                             .get(&id)
@@ -707,12 +718,14 @@ pub(crate) fn on_message(
                         return LRESULT(0);
                     }
                 }
-                let kind = match msg {
-                    WM_LBUTTONDBLCLK => 1,
-                    WM_RBUTTONUP => 2,
-                    _ => 0,
-                };
-                select_node(backend, id, hwnd, node, kind);
+                if let Some(top) = select_node(backend, id, hwnd, node) {
+                    let event = if msg == WM_LBUTTONDBLCLK {
+                        Event::RowDoubleClicked(top)
+                    } else {
+                        Event::RowClicked(top)
+                    };
+                    backend.fire_event(id, event);
+                }
             }
             LRESULT(0)
         }
@@ -755,7 +768,9 @@ pub(crate) fn on_message(
             } else {
                 return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
             };
-            select_node(backend, id, hwnd, vis[next_pos], 0);
+            if let Some(top) = select_node(backend, id, hwnd, vis[next_pos]) {
+                backend.fire_event(id, Event::RowClicked(top));
+            }
             LRESULT(0)
         }
         WM_SETFOCUS | WM_KILLFOCUS => {

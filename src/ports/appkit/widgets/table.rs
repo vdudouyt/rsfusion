@@ -280,13 +280,23 @@ define_class!(
 
         #[unsafe(method(rightMouseDown:))]
         fn right_mouse_down(&self, event: &NSEvent) {
-            let row = self.row_at(event);
-            if row >= 0 {
-                let id = self.ivars().id;
-                self.ivars()
-                    .with(|backend, _| backend.fire_event(id, Event::RowRightClicked(row as usize)));
-            }
+            let point = self.convertPoint_fromView(event.locationInWindow(), None);
+            let row = usize::try_from(self.rowAtPoint(point)).ok();
             let _: () = unsafe { msg_send![super(self), rightMouseDown: event] };
+            let id = self.ivars().id;
+            self.ivars().with(|backend, _| {
+                if backend.is_echoing() {
+                    return;
+                }
+                backend.fire_event(
+                    id,
+                    Event::ContextMenuRequest {
+                        row,
+                        x: Some(point.x.round() as i32),
+                        y: Some(point.y.round() as i32),
+                    },
+                );
+            });
         }
     }
 

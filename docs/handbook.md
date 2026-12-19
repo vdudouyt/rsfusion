@@ -1133,6 +1133,68 @@ One leaf action in a menu, toolbar or tray menu.
 | `tooltip` | `string` | Hover help for toolbar/tray entries. |
 | `shortcut` | `string` | Display/activation shortcut text, for example `Ctrl+O`. |
 | `checked` | `bool` | Make the entry checkable with this initial state. |
+| `when` | `row` \| `empty` | Context-menu filter (only valid inside `<ContextMenu>`): show only on a row hit or on empty area. |
+
+## ContextMenu
+
+A root-level `<ContextMenu id="…">` defines a reusable popup menu. It must be a
+direct child of the view root (not nested in a layout container or compound
+widget), and its children are a flat list of `<MenuItem>` and `<Separator>`
+entries; `<MenuItem>` inside `<ContextMenu>` accepts only `label`, `onpressed`,
+and `when`. Nested `<Menu>` elements and the
+`icon`/`shortcut`/`tooltip`/`checked` metadata attributes are rejected inside
+`<ContextMenu>` because native context popups do not render them consistently.
+Attach a definition to any visual element with the generic `contextmenu="id"`
+attribute (tables and trees are the built-in triggers today):
+
+```xml
+<Table model="rows" contextmenu="session_menu">
+    <Column name="Name"/>
+</Table>
+
+<ContextMenu id="session_menu">
+    <MenuItem label="Create session" onpressed="#create_session"/>
+    <MenuItem label="Delete session" onpressed="#delete_session" when="row"/>
+    <MenuItem label="New project" onpressed="#new_project" when="empty"/>
+</ContextMenu>
+```
+
+A `#method` action in a `<ContextMenu>` is wired to a controller method that
+receives a [`MenuContext`](crate::menu::MenuContext):
+
+```rust,ignore
+fn create_session(&mut self, ctx: rsfusion::menu::MenuContext) {
+    // ctx.row is Some(index) on a table/tree row, None on empty area.
+}
+```
+
+`MenuContext` carries `row: Option<usize>` plus optional `x`/`y` pointer hints.
+Those coordinates are backend-specific and not normalized across ports: Qt
+reports widget-relative coordinates from `customContextMenuRequested`, Win32
+reports logical client-area coordinates, AppKit reports view-local points rounded
+to integers, and other backends may omit them. Use `row` for portable context
+selection and treat `x`/`y` only as hints. Items with `when="row"` appear only
+when `row` is `Some`; items with `when="empty"` appear only when `row` is `None`.
+Hidden items are removed before the popup is shown, and separators are collapsed
+so no leading, trailing or doubled separator remains. Plain `onpressed="name"`
+context actions fall back to `handle_menu_action(name)`.
+
+Context-menu ids and `contextmenu` references are trimmed of surrounding
+whitespace; empty ids, interior whitespace, and `{{ … }}` interpolation are
+compile-time errors. An element may set either `contextmenu` or the legacy
+`rowmenu` alias, not both. The legacy `rowmenu="id"` attribute on
+`<Table>`/`<Tree>` remains accepted as a compatibility alias for `contextmenu`
+and shares the same row/coordinate context.
+
+Tables and trees emit one unified `Event::ContextMenuRequest { row, x, y }` per
+right-click. When `row` is `Some(index)`, the runner first invokes the existing
+`onrowrightclick` callback with that index and then opens the node's context
+menu with the same `MenuContext`. If the callback removes the widget (for
+example by clearing the collection behind an enclosing repeat), the stale menu
+is skipped safely instead of panicking. Empty-area right-clicks send
+`row: None` and skip the row callback. `Event::RowRightClicked` remains available
+for direct callers and still invokes the row callback, but ports no longer emit a
+separate row event.
 
 ## ProgressBar
 
@@ -1352,7 +1414,8 @@ the collection changes, exactly like any other repeat.
 | `scrollbar` | `bool` | Show the vertical scrollbar. |
 | `rowheight` | `int` | Default row height in pixels. |
 | `fgcolor`, `bgcolor` | `color` | Colour overrides. |
-| `rowmenu` | `string` (literal) | Id of a menu to show on a row right-click. |
+| `contextmenu` | `string` (literal) | Id of a root-level `<ContextMenu>` definition to show on right-click. |
+| `rowmenu` | `string` (literal) | Legacy alias for `contextmenu`. |
 
 ```xml
 <Table selection="picked" onrowclick="#row_clicked">
@@ -1541,7 +1604,8 @@ recent row at depth `n`.
 | `showgrid` | `bool` | Draw grid lines. |
 | `rowheight` | `int` | Default row height in pixels. |
 | `fgcolor`, `bgcolor` | `color` | Colour overrides. |
-| `rowmenu` | `string` (literal) | Id of a context menu for row right-clicks. |
+| `contextmenu` | `string` (literal) | Id of a root-level `<ContextMenu>` definition to show on right-click. |
+| `rowmenu` | `string` (literal) | Legacy alias for `contextmenu`. |
 
 ```xml
 <Tree model="rows" selection="picked" onrowclick="#row_clicked">
@@ -1552,6 +1616,7 @@ recent row at depth `n`.
 
 The `<Column>` child is declared exactly as under `<Table>`.
 
-> `rowmenu=` on `<Table>` and `<Tree>` names a menu by id. The menu definition
-> itself is supplied by the application; the XML frontend does not synthesize
-> context menus from it.
+> `contextmenu=` (or the legacy `rowmenu=` spelling) on `<Table>` and `<Tree>`
+> names a root-level `<ContextMenu id="…">` definition. Right-click works both on
+> a row and on empty/outside-row area; the action receives the triggering row in
+> `MenuContext`.

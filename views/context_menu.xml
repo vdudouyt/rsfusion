@@ -1,0 +1,23 @@
+<MainWindow title="Context menu" width="420" height="260">
+    <VStack spacing="4">
+        <Text>{{ status }}</Text>
+        <Table model="rows" contextmenu="session_menu" onrowrightclick="#row_right_clicked">
+            <Column name="Name"/>
+        </Table>
+        <Tree model="tree_rows" contextmenu=" project_menu ">
+            <Column name="Name"/>
+        </Tree>
+    </VStack>
+    <ContextMenu id="session_menu">
+        <MenuItem label="Create session" onpressed="#create_session"/>
+        <Separator/>
+        <MenuItem label="Delete session" onpressed="#delete_session" when="row"/>
+        <Separator/>
+        <MenuItem label="Create project" onpressed="#create_project" when="empty"/>
+        <Separator/>
+        <MenuItem label="Always" onpressed="always_action"/>
+    </ContextMenu>
+    <ContextMenu id=" project_menu ">
+        <MenuItem label="Create project" onpressed="#create_project"/>
+    </ContextMenu>
+</MainWindow>

@@ -1,4 +1,4 @@
-use crate::menu::{Menu, MenuBarEntry};
+use crate::menu::{Menu, MenuBarEntry, MenuContext};
 use crate::mpsc::Waker;
 use crate::shortcut::Shortcut;
 use crate::toolbar::ToolBarConfig;
@@ -28,6 +28,12 @@ pub trait View {
     /// Fallback for native menu actions left as a plain `<MenuItem onpressed="name">`.
     /// The argument is that action name.
     fn handle_menu_action(&mut self, _action: &str) {}
+    /// Dispatch a context-menu action registered with `<ContextMenu>` and a
+    /// typed handler receiving [`MenuContext`]. Returns `true` when handled;
+    /// otherwise the runner falls back to [`handle_menu_action`](Self::handle_menu_action).
+    fn handle_context_menu_action(&mut self, _action: &str, _context: MenuContext) -> bool {
+        false
+    }
     fn handle_shortcut(&mut self, _action: &str) {}
     /// `oninit=` — runs once, after the window is on screen and before the
     /// event loop starts, so it can open a dialog over a window that exists.

@@ -170,63 +170,7 @@ pub fn run_with<V: IntoView + 'static, B: Backend + 'static>(view: V, mut backen
     // Set event handler BEFORE run_event_loop so dialog events work
     backend.set_event_handler(move |backend, id, event| {
         with_active(|view, tree| {
-            let _queue_guard = crate::core::event::enter_event_queue(tree.event_queue());
-            if matches!(event, Event::Tick) {
-                if view.drain_messages() || tree.has_pending_events() {
-                    // Through `flush_view`, not a bare update pass: a message may have
-                    // changed a bound `width=`, and a layout attribute only takes
-                    // effect once the layout runs again.
-                    flush_view(view, tree, backend);
-                }
-                return;
-            }
-
-            let is_right_click = matches!(event, Event::RowRightClicked(_));
-
-            let result = crate::panic_guard::catch_handler(|| {
-                handle_event(view, tree, id, event);
-            });
-
-            if let Err(e) = result {
-                backend.msgbox(crate::ports::MsgBoxKind::Error, "Unhandled error", &e);
-            }
-
-            // Drained before `flush_view`, not after: a write-back from here marks a
-            // model field dirty, and the pass that pushes it is the one below.
-            for update in backend.pull_updates() {
-                apply_outbound(view, tree, update);
-            }
-
-            flush_view(view, tree, backend);
-
-            // Check for rowmenu (context menu on right-click)
-            if is_right_click {
-                if let Some(rm) = tree.node(id).rowmenu.as_deref() {
-                    let menus = view.menus();
-                    for (i, menu) in menus.iter().enumerate() {
-                        if menu.id == rm {
-                            crate::menu::request_context_menu(i);
-                            break;
-                        }
-                    }
-                }
-            }
-
-            // Check for pending context menu
-            let pending_menu = crate::menu::take_pending_context_menu();
-            if let Some(menu_idx) = pending_menu {
-                let menus = view.menus();
-                if let Some(menu) = menus.get(menu_idx) {
-                    let selected = backend.show_context_menu(&menu.items);
-                    if let Some(idx) = selected {
-                        if let Some(action) = &menu.items[idx].action {
-                            view.handle_menu_action(action);
-                        }
-                        run_update_pass(view, tree);
-                        backend.push_updates(tree.pull_updates());
-                    }
-                }
-            }
+            dispatch_event(view, tree, backend, id, event);
         });
     });
 
@@ -293,6 +237,152 @@ pub fn run_with<V: IntoView + 'static, B: Backend + 'static>(view: V, mut backen
     // and the text-metrics resolver on normal return and during unwinding.
 }
 
+fn dispatch_event<B: Backend>(
+    view: &mut dyn ViewTrait,
+    tree: &mut WidgetTree,
+    backend: &mut B,
+    id: EltId,
+    event: Event,
+) {
+    let _queue_guard = crate::core::event::enter_event_queue(tree.event_queue());
+    if matches!(event, Event::Tick) {
+        if view.drain_messages() || tree.has_pending_events() {
+            flush_view(view, tree, backend);
+        }
+        return;
+    }
+
+    // A right-click context request is the single event that drives both the
+    // existing onrowrightclick callback (when a row was hit) and context-menu
+    // opening. Capture the menu definition before callbacks/flush run so the
+    // menu choice and row/coordinate context come from the same click, and
+    // ignore stale requests whose widget no longer exists.
+    let context_request = match &event {
+        Event::ContextMenuRequest { row, x, y } => {
+            if !tree.contains(id) {
+                return;
+            }
+            let node = tree.node(id);
+            Some((
+                crate::menu::MenuContext {
+                    row: *row,
+                    x: *x,
+                    y: *y,
+                },
+                node.contextmenu.clone().or_else(|| node.rowmenu.clone()),
+            ))
+        }
+        _ => None,
+    };
+
+    let handler_ok = match crate::panic_guard::catch_handler(|| {
+        handle_event(view, tree, id, event);
+    }) {
+        Ok(()) => true,
+        Err(e) => {
+            backend.msgbox(crate::ports::MsgBoxKind::Error, "Unhandled error", &e);
+            false
+        }
+    };
+
+    // Drained before `flush_view`, not after: a write-back from here marks a
+    // model field dirty, and the pass that pushes it is the one below.
+    for update in backend.pull_updates() {
+        apply_outbound(view, tree, update);
+    }
+
+    // Keep the popup, selected action and post-action flush in one guarded
+    // block: a panic in a context action must report through msgbox rather
+    // than unwinding out of a native event callback.
+    let flow = crate::panic_guard::catch_handler(|| {
+        flush_view(view, tree, backend);
+
+        if handler_ok {
+            if let Some((context, menu_id)) = context_request {
+                show_node_context_menu(view, tree, backend, id, menu_id, context);
+            }
+        }
+
+        // Compatibility for programmatic `request_context_menu(index)` calls.
+        if let Some(menu_index) = crate::menu::take_pending_context_menu() {
+            show_context_menu_index(
+                view,
+                tree,
+                backend,
+                menu_index,
+                crate::menu::MenuContext::default(),
+            );
+        }
+    });
+    if let Err(e) = flow {
+        backend.msgbox(crate::ports::MsgBoxKind::Error, "Unhandled error", &e);
+    }
+}
+
+fn show_node_context_menu<B: Backend>(
+    view: &mut dyn ViewTrait,
+    tree: &mut WidgetTree,
+    backend: &mut B,
+    id: EltId,
+    menu_id: Option<String>,
+    context: crate::menu::MenuContext,
+) -> bool {
+    // A row-right-click callback may have reset a collection or condition
+    // that removed this widget during the flush above. There is no node left
+    // to anchor a menu to; skip it instead of panicking on a stale EltId.
+    if !tree.contains(id) {
+        return false;
+    }
+    let Some(menu_id) = menu_id else {
+        return false;
+    };
+    let menus = view.menus();
+    let Some(menu) = menus.iter().find(|menu| menu.id == menu_id) else {
+        return false;
+    };
+    let items = crate::menu::filter_menu_items(&menu.items, &context);
+    show_context_menu_items(view, tree, backend, &items, context)
+}
+
+fn show_context_menu_index<B: Backend>(
+    view: &mut dyn ViewTrait,
+    tree: &mut WidgetTree,
+    backend: &mut B,
+    menu_index: usize,
+    context: crate::menu::MenuContext,
+) {
+    let menus = view.menus();
+    let Some(menu) = menus.get(menu_index) else {
+        return;
+    };
+    let items = crate::menu::filter_menu_items(&menu.items, &context);
+    show_context_menu_items(view, tree, backend, &items, context);
+}
+
+fn show_context_menu_items<B: Backend>(
+    view: &mut dyn ViewTrait,
+    tree: &mut WidgetTree,
+    backend: &mut B,
+    items: &[crate::menu::MenuItem],
+    context: crate::menu::MenuContext,
+) -> bool {
+    if items.is_empty() {
+        return false;
+    }
+    let selected = backend.show_context_menu(items);
+    if let Some(selected) = selected {
+        if let Some(action) = items.get(selected).and_then(|item| item.action.clone()) {
+            if !view.handle_context_menu_action(&action, context) {
+                view.handle_menu_action(&action);
+            }
+            // Context actions commonly mutate list/model fields; run the full
+            // update/layout/redraw flush so native widgets reflect them immediately.
+            flush_view(view, tree, backend);
+        }
+    }
+    true
+}
+
 fn handle_event(view: &mut dyn ViewTrait, tree: &mut WidgetTree, id: EltId, event: Event) {
     match event {
         Event::Clicked => {
@@ -344,9 +434,7 @@ fn handle_event(view: &mut dyn ViewTrait, tree: &mut WidgetTree, id: EltId, even
             }
         }
         Event::RowRightClicked(idx) => {
-            if let Some(h) = tree.node(id).row_right_click_callback.as_deref() {
-                h(idx);
-            }
+            invoke_row_right_click_callback(tree, id, idx);
         }
         Event::HeaderClicked(col) => {
             if let Some(h) = tree.node(id).header_click_callback.as_deref() {
@@ -366,6 +454,22 @@ fn handle_event(view: &mut dyn ViewTrait, tree: &mut WidgetTree, id: EltId, even
         Event::Input(input) => {
             dispatch_self_drawn_input(tree, id, input);
         }
+        Event::ContextMenuRequest { row, .. } => {
+            // One right-click drives both pieces of behavior: the existing
+            // row callback and the context popup dispatched by `dispatch_event`.
+            if let Some(row) = row {
+                invoke_row_right_click_callback(tree, id, row);
+            }
+        }
+    }
+}
+
+fn invoke_row_right_click_callback(tree: &mut WidgetTree, id: EltId, row: usize) {
+    if !tree.contains(id) {
+        return;
+    }
+    if let Some(h) = tree.node(id).row_right_click_callback.as_deref() {
+        h(row);
     }
 }
 
@@ -499,6 +603,19 @@ pub fn event_public(
 ) {
     let _queue_guard = crate::core::event::enter_event_queue(tree.event_queue());
     handle_event(view, tree, id, event);
+}
+
+/// Full backend-style event dispatch (handle, outbound writes, flush, context
+/// popup and action dispatch) for tests with a backend.
+#[doc(hidden)]
+pub fn dispatch_event_public<B: Backend>(
+    view: &mut dyn ViewTrait,
+    tree: &mut WidgetTree,
+    backend: &mut B,
+    id: EltId,
+    event: Event,
+) {
+    dispatch_event(view, tree, backend, id, event);
 }
 
 /// [`write_back`] for tests. `handle_event` is private and driven only from the

@@ -102,8 +102,14 @@ pub(crate) fn build_popup(backend: &mut Win32Backend, items: &[MenuItem]) -> (HM
     let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
         return (HMENU::default(), Vec::new());
     };
-    let mut ids = Vec::new();
-    for item in items {
+    // One slot per top-level item: separators and submenu placeholders get 0
+    // so a selected command still indexes the original items slice correctly.
+    let ids = crate::menu::popup_command_ids(items, || {
+        let id = backend.next_command_id;
+        backend.next_command_id += 1;
+        id
+    });
+    for (item, &id) in items.iter().zip(ids.iter()) {
         if item.separator {
             unsafe {
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -121,12 +127,8 @@ pub(crate) fn build_popup(backend: &mut Win32Backend, items: &[MenuItem]) -> (HM
                     PCWSTR(label.as_ptr()),
                 );
             }
-            ids.push(0);
             continue;
         }
-        let id = backend.next_command_id;
-        backend.next_command_id += 1;
-        ids.push(id);
         let label = support::wide(&label_with_shortcut(item));
         unsafe {
             let _ = AppendMenuW(menu, MF_STRING, id as usize, PCWSTR(label.as_ptr()));
@@ -135,6 +137,7 @@ pub(crate) fn build_popup(backend: &mut Win32Backend, items: &[MenuItem]) -> (HM
             }
         }
     }
+    debug_assert_eq!(ids.len(), items.len());
     (menu, ids)
 }
 
@@ -164,9 +167,6 @@ pub(crate) fn popup_at_cursor(
         .0 as u32;
         let _ = PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
-        if cmd == 0 {
-            return None;
-        }
-        ids.iter().position(|&id| id == cmd)
+        crate::menu::popup_command_index(&ids, cmd)
     }
 }

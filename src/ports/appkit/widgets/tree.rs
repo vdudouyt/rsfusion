@@ -295,9 +295,23 @@ define_class!(
 
         #[unsafe(method(rightMouseDown:))]
         fn right_mouse_down(&self, event: &NSEvent) {
-            let row = self.row_at_event(event);
+            let point = self.convertPoint_fromView(event.locationInWindow(), None);
+            let top = self.top_row(self.rowAtPoint(point));
             let _: () = unsafe { msg_send![super(self), rightMouseDown: event] };
-            self.fire_row_event(row, Event::RowRightClicked);
+            let id = self.ivars().id;
+            self.ivars().with(|backend, _| {
+                if backend.is_echoing() {
+                    return;
+                }
+                backend.fire_event(
+                    id,
+                    Event::ContextMenuRequest {
+                        row: top,
+                        x: Some(point.x.round() as i32),
+                        y: Some(point.y.round() as i32),
+                    },
+                );
+            });
         }
     }
 

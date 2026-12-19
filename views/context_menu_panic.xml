@@ -1,0 +1,8 @@
+<MainWindow title="Context menu panic" width="240" height="120">
+    <VStack spacing="4">
+        <Text contextmenu="boom_menu">x</Text>
+    </VStack>
+    <ContextMenu id="boom_menu">
+        <MenuItem label="Boom" onpressed="#boom"/>
+    </ContextMenu>
+</MainWindow>

@@ -12,6 +12,10 @@ pub struct DummyBackend {
     prop_store: HashMap<EltId, Vec<(PropKind, PropValue)>>,
     clipboard: Option<String>,
     running: bool,
+    context_menu_response: Option<usize>,
+    last_context_menu_items: Vec<MenuItem>,
+    context_menu_calls: usize,
+    last_msgbox: Option<(MsgBoxKind, String, String)>,
 }
 
 impl DummyBackend {
@@ -23,6 +27,10 @@ impl DummyBackend {
             prop_store: HashMap::new(),
             clipboard: None,
             running: false,
+            context_menu_response: None,
+            last_context_menu_items: Vec::new(),
+            context_menu_calls: 0,
+            last_msgbox: None,
         }
     }
 
@@ -57,6 +65,27 @@ impl DummyBackend {
         self.prop_store
             .get(&id)
             .and_then(|props| props.iter().find(|(k, _)| *k == kind).map(|(_, v)| v))
+    }
+
+    /// Configure the next `show_context_menu` call to choose `response` (or
+    /// cancel when `None`). Used by headless tests to exercise popup dispatch.
+    pub fn set_context_menu_response(&mut self, response: Option<usize>) {
+        self.context_menu_response = response;
+    }
+
+    /// The filtered items passed to the most recent `show_context_menu` call.
+    pub fn last_context_menu_items(&self) -> &[MenuItem] {
+        &self.last_context_menu_items
+    }
+
+    /// How many times `show_context_menu` has been invoked.
+    pub fn context_menu_calls(&self) -> usize {
+        self.context_menu_calls
+    }
+
+    /// The last message box shown through the headless backend.
+    pub fn last_msgbox(&self) -> Option<&(MsgBoxKind, String, String)> {
+        self.last_msgbox.as_ref()
     }
 }
 
@@ -152,6 +181,7 @@ impl Services for DummyBackend {
     }
 
     fn msgbox(&mut self, kind: MsgBoxKind, title: &str, msg: &str) {
+        self.last_msgbox = Some((kind, title.to_string(), msg.to_string()));
         println!("[msgbox {:?}] {}: {}", kind, title, msg);
     }
 
@@ -185,11 +215,15 @@ impl Services for DummyBackend {
     }
 
     fn show_context_menu(&mut self, items: &[MenuItem]) -> Option<usize> {
+        self.context_menu_calls += 1;
+        self.last_context_menu_items = items.to_vec();
         println!("[context_menu]");
         for (i, item) in items.iter().enumerate() {
             println!("  {}: {}", i, item.label);
         }
-        None
+        self.context_menu_response
+            .take()
+            .filter(|&index| index < items.len())
     }
 
     fn color_dialog(&mut self, _initial: crate::types::Color) -> Option<crate::types::Color> {

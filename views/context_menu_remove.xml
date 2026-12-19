@@ -1,0 +1,11 @@
+<MainWindow title="Context menu removal" width="320" height="200">
+    <VStack spacing="4">
+        <Table repeat="item in items" model="rows" contextmenu="session_menu" onrowrightclick="#remove_all">
+            <Column name="Name"/>
+        </Table>
+        <Text>{{ status }}</Text>
+    </VStack>
+    <ContextMenu id="session_menu">
+        <MenuItem label="Open" onpressed="#open"/>
+    </ContextMenu>
+</MainWindow>

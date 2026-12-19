@@ -51,6 +51,7 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
     let (file, contents) = read_view(&path)?;
     let document = xml::parse(&contents)?;
     validate_structural_attrs(&document)?;
+    validate_context_menu_placement(&document, true)?;
     if children_slot_count(&document) > 0 {
         return Err("<Children/> is only valid in a compound widget template".to_string());
     }
@@ -63,11 +64,16 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
     let root = ctx.element(&document)?;
     let shortcuts = shortcut_regs(&document)?;
     let mut action_handlers = ActionHandlerRegs::default();
+    let mut context_action_handlers = ContextActionHandlerRegs::default();
     let mut needs_menu_fallback = false;
     let menu_bar = menu_bar_regs(&document, &mut action_handlers, &mut needs_menu_fallback)?;
     let tool_bar = tool_bar_regs(&document, &mut action_handlers, &mut needs_menu_fallback)?;
     let tray_icon = tray_icon_regs(&document, &mut action_handlers, &mut needs_menu_fallback)?;
+    let (context_menus, context_menu_ids) =
+        context_menu_regs(&document, &mut context_action_handlers, &mut needs_menu_fallback)?;
+    validate_context_menu_attrs(&document, Some(&context_menu_ids))?;
     let action_handlers = action_handlers.finish();
+    let context_action_handlers = context_action_handlers.finish();
     let action_handler = if needs_menu_fallback {
         quote!(.on_menu_action(Self::handle_menu_action))
     } else {
@@ -132,7 +138,9 @@ fn expand_view(input: DeriveInput) -> Result<proc_macro2::TokenStream, String> {
                 #menu_bar
                 #tool_bar
                 #tray_icon
+                #context_menus
                 #action_handlers
+                #context_action_handlers
                 #action_handler
                 #(#mpscs)*
             }
@@ -218,6 +226,8 @@ fn expand_widget(input: DeriveInput) -> Result<proc_macro2::TokenStream, String>
     let (file, contents) = read_view(&path)?;
     let document = xml::parse(&contents)?;
     validate_structural_attrs(&document)?;
+    validate_context_menu_placement(&document, false)?;
+    validate_context_menu_attrs(&document, None)?;
     let children_slots = children_slot_count(&document);
     if children_slots > 1 {
         return Err("a compound widget template may contain at most one <Children/>".to_string());
@@ -719,7 +729,7 @@ fn attr_string(attr: &Attribute, wanted: &str) -> Result<Option<String>, String>
 /// is needed.
 fn menu_bar_regs(
     document: &xml::Element,
-    handlers: &mut ActionHandlerRegs,
+    handlers: &mut dyn MenuActionSink,
     needs_fallback: &mut bool,
 ) -> Result<proc_macro2::TokenStream, String> {
     let Some(bar) = document
@@ -737,7 +747,12 @@ fn menu_bar_regs(
             .or_else(|| menu.attr("title"))
             .ok_or_else(|| "<Menu> inside <MenuBar> needs a label".to_string())?;
         let label = LitStr::new(label, Span::call_site());
-        let items = menu_items_regs(&menu.children, handlers, needs_fallback)?;
+        let items = menu_items_regs(
+            &menu.children,
+            handlers,
+            needs_fallback,
+            MenuMode::Standard,
+        )?;
         menus.push(quote!(
             rsfusion::menu::MenuBarEntry::new(#label, vec![#(#items),*])
         ));
@@ -756,7 +771,11 @@ struct ActionHandlerRegs {
     seen: BTreeMap<String, String>,
 }
 
-impl ActionHandlerRegs {
+trait MenuActionSink {
+    fn add(&mut self, action: &str, method: &Ident) -> Result<(), String>;
+}
+
+impl MenuActionSink for ActionHandlerRegs {
     fn add(&mut self, action: &str, method: &Ident) -> Result<(), String> {
         let method_name = method.to_string();
         if let Some(existing) = self.seen.get(action) {
@@ -772,24 +791,98 @@ impl ActionHandlerRegs {
         self.regs.push(quote!(.on_action(#action, Self::#method)));
         Ok(())
     }
+}
 
+impl ActionHandlerRegs {
     fn finish(self) -> proc_macro2::TokenStream {
         let regs = self.regs;
         quote!(#(#regs)*)
     }
 }
 
+/// The `.on_context_action(action, method)` calls collected from `<ContextMenu>`
+/// leaves. Context actions receive the triggering `MenuContext`.
+#[derive(Default)]
+struct ContextActionHandlerRegs {
+    regs: Vec<proc_macro2::TokenStream>,
+    seen: BTreeMap<String, String>,
+}
+
+impl MenuActionSink for ContextActionHandlerRegs {
+    fn add(&mut self, action: &str, method: &Ident) -> Result<(), String> {
+        let method_name = method.to_string();
+        if let Some(existing) = self.seen.get(action) {
+            if existing != &method_name {
+                return Err(format!(
+                    "context menu action `{action}` is wired to both `#{existing}` and `#{method_name}`"
+                ));
+            }
+            return Ok(());
+        }
+        self.seen.insert(action.to_string(), method_name);
+        let action = LitStr::new(action, Span::call_site());
+        self.regs
+            .push(quote!(.on_context_action(#action, Self::#method)));
+        Ok(())
+    }
+}
+
+impl ContextActionHandlerRegs {
+    fn finish(self) -> proc_macro2::TokenStream {
+        let regs = self.regs;
+        quote!(#(#regs)*)
+    }
+}
+
+fn menu_when_regs(value: Option<&str>, tag: &str) -> Result<Option<proc_macro2::TokenStream>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    match value.trim() {
+        "row" => Ok(Some(quote!(rsfusion::menu::MenuWhen::Row))),
+        "empty" => Ok(Some(quote!(rsfusion::menu::MenuWhen::Empty))),
+        "always" => Ok(Some(quote!(rsfusion::menu::MenuWhen::Always))),
+        other => Err(format!(
+            "invalid `when` value `{other}` on <{tag}>; expected `row` or `empty`"
+        )),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MenuMode {
+    /// MenuBar / ToolBar / TrayIcon: full metadata and nested menus.
+    Standard,
+    /// ContextMenu: flat label/onpressed/when entries only, because native
+    /// context popups do not render nested menus or item metadata consistently.
+    Context,
+}
+
 /// One menu level: `<MenuItem>`, `<Separator>`, or a nested `<Menu>`.
 fn menu_items_regs(
     children: &[xml::Element],
-    handlers: &mut ActionHandlerRegs,
+    handlers: &mut dyn MenuActionSink,
     needs_fallback: &mut bool,
+    mode: MenuMode,
 ) -> Result<Vec<proc_macro2::TokenStream>, String> {
     let mut items = Vec::new();
     for item in children {
         match item.name.as_str() {
             "Separator" => items.push(quote!(rsfusion::menu::MenuItem::separator())),
             "MenuItem" => {
+                if mode == MenuMode::Context {
+                    for attr in ["icon", "tooltip", "shortcut", "checked"] {
+                        if item.attr(attr).is_some() {
+                            return Err(format!(
+                                "attribute `{attr}` is not supported on <MenuItem> inside <ContextMenu>"
+                            ));
+                        }
+                    }
+                } else if item.attr("when").is_some() {
+                    return Err(
+                        "attribute `when` is only valid on <MenuItem> inside <ContextMenu>"
+                            .to_string(),
+                    );
+                }
                 let text = item
                     .attr("label")
                     .ok_or_else(|| "<MenuItem> needs a label".to_string())?;
@@ -812,31 +905,52 @@ fn menu_items_regs(
                 }
                 let action = LitStr::new(&action, Span::call_site());
                 let mut expr = quote!(rsfusion::menu::MenuItem::new(#text, #action));
-                if let Some(icon) = item.attr("icon") {
-                    let icon = LitStr::new(icon, Span::call_site());
-                    expr = quote!(#expr.icon(#icon));
-                }
-                if let Some(tooltip) = item.attr("tooltip") {
-                    let tooltip = LitStr::new(tooltip, Span::call_site());
-                    expr = quote!(#expr.tooltip(#tooltip));
-                }
-                if let Some(shortcut) = item.attr("shortcut") {
-                    let shortcut = LitStr::new(shortcut, Span::call_site());
-                    expr = quote!(#expr.shortcut(#shortcut));
-                }
-                if let Some(checked) = item.attr("checked") {
-                    let checked = bool_from_xml(checked);
-                    expr = quote!(#expr.checked(#checked));
+                if mode == MenuMode::Standard {
+                    if let Some(icon) = item.attr("icon") {
+                        let icon = LitStr::new(icon, Span::call_site());
+                        expr = quote!(#expr.icon(#icon));
+                    }
+                    if let Some(tooltip) = item.attr("tooltip") {
+                        let tooltip = LitStr::new(tooltip, Span::call_site());
+                        expr = quote!(#expr.tooltip(#tooltip));
+                    }
+                    if let Some(shortcut) = item.attr("shortcut") {
+                        let shortcut = LitStr::new(shortcut, Span::call_site());
+                        expr = quote!(#expr.shortcut(#shortcut));
+                    }
+                    if let Some(checked) = item.attr("checked") {
+                        let checked = bool_from_xml(checked);
+                        expr = quote!(#expr.checked(#checked));
+                    }
+                } else if let Some(when) = menu_when_regs(item.attr("when"), "MenuItem")? {
+                    expr = quote!(#expr.when(#when));
                 }
                 items.push(expr);
             }
             "Menu" => {
+                if mode == MenuMode::Context {
+                    return Err(
+                        "nested <Menu> is not supported inside <ContextMenu>; use flat <MenuItem> and <Separator> children"
+                            .to_string(),
+                    );
+                }
+                if item.attr("when").is_some() {
+                    return Err(
+                        "attribute `when` is only valid on <MenuItem> inside <ContextMenu>"
+                            .to_string(),
+                    );
+                }
                 let text = item
                     .attr("label")
                     .or_else(|| item.attr("title"))
                     .ok_or_else(|| "<Menu> needs a label".to_string())?;
                 let text = LitStr::new(text, Span::call_site());
-                let nested = menu_items_regs(&item.children, handlers, needs_fallback)?;
+                let nested = menu_items_regs(
+                    &item.children,
+                    handlers,
+                    needs_fallback,
+                    MenuMode::Standard,
+                )?;
                 let mut expr = quote!(
                     rsfusion::menu::MenuItem::submenu(#text, vec![#(#nested),*])
                 );
@@ -855,8 +969,16 @@ fn menu_items_regs(
                 items.push(expr);
             }
             other => {
+                let where_ = match mode {
+                    MenuMode::Standard => "<Menu>",
+                    MenuMode::Context => "<ContextMenu>",
+                };
+                let expected = match mode {
+                    MenuMode::Standard => "<MenuItem>, <Separator> or <Menu>",
+                    MenuMode::Context => "<MenuItem> or <Separator>",
+                };
                 return Err(format!(
-                    "unexpected child <{other}> inside <Menu>; expected <MenuItem>, <Separator> or <Menu>"
+                    "unexpected child <{other}> inside {where_}; expected {expected}"
                 ))
             }
         }
@@ -864,11 +986,145 @@ fn menu_items_regs(
     Ok(items)
 }
 
+/// Trim and validate a context-menu id or reference. Leading/trailing
+/// whitespace is normalized away; the remaining id must be non-empty, contain
+/// no interior whitespace, and be a literal (not a `{{ … }}` binding).
+fn normalize_menu_id(raw: &str, site: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{site} must not be empty"));
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err(format!(
+            "{site} `{raw}` must not contain whitespace"
+        ));
+    }
+    if trimmed.contains("{{") {
+        return Err(format!("{site} must be a literal menu id"));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Root-level `<ContextMenu id="…">` definitions. Their `<MenuItem>` leaves
+/// register typed context handlers (receiving `MenuContext`) or fall back to
+/// `handle_menu_action` for plain action names.
+fn context_menu_regs(
+    document: &xml::Element,
+    handlers: &mut ContextActionHandlerRegs,
+    needs_fallback: &mut bool,
+) -> Result<(proc_macro2::TokenStream, BTreeSet<String>), String> {
+    let mut menus = Vec::new();
+    let mut ids = BTreeSet::new();
+    for menu in document
+        .children
+        .iter()
+        .filter(|element| element.name == "ContextMenu")
+    {
+        let raw = menu
+            .attr("id")
+            .ok_or_else(|| "<ContextMenu> needs an id".to_string())?;
+        let id = normalize_menu_id(raw, "<ContextMenu id>")?;
+        if !ids.insert(id.clone()) {
+            return Err(format!("duplicate <ContextMenu id=\"{id}\">"));
+        }
+        let items = menu_items_regs(
+            &menu.children,
+            handlers,
+            needs_fallback,
+            MenuMode::Context,
+        )?;
+        let id = LitStr::new(&id, Span::call_site());
+        menus.push(quote!(
+            rsfusion::menu::Menu::new(#id, vec![#(#items),*])
+        ));
+    }
+    let regs = if menus.is_empty() {
+        quote!()
+    } else {
+        quote!(.context_menus(vec![#(#menus),*]))
+    };
+    Ok((regs, ids))
+}
+
+/// ContextMenu definitions are only valid as direct children of the view root;
+/// compound widget templates cannot register view menus at all.
+fn validate_context_menu_placement(
+    document: &xml::Element,
+    allow_root_children: bool,
+) -> Result<(), String> {
+    if document.name == "ContextMenu" {
+        return Err(
+            "<ContextMenu> must be a direct child of the view root, not the root element"
+                .to_string(),
+        );
+    }
+    for child in &document.children {
+        if child.name == "ContextMenu" && !allow_root_children {
+            return Err(
+                "<ContextMenu> is only supported as a direct child of a #[derive(View)] root"
+                    .to_string(),
+            );
+        }
+        reject_nested_context_menu(child)?;
+    }
+    Ok(())
+}
+
+fn reject_nested_context_menu(element: &xml::Element) -> Result<(), String> {
+    for child in &element.children {
+        if child.name == "ContextMenu" {
+            return Err(format!(
+                "<ContextMenu> must be a direct child of the view root, not inside <{}>",
+                element.name
+            ));
+        }
+        reject_nested_context_menu(child)?;
+    }
+    Ok(())
+}
+
+/// Validate `contextmenu`/`rowmenu` syntax on every element, and when `ids` is
+/// supplied also check that `contextmenu` references an actual root definition.
+/// Legacy `rowmenu` references remain permissive about definition presence to
+/// keep existing templates that used the old attribute working.
+fn validate_context_menu_attrs(
+    element: &xml::Element,
+    ids: Option<&BTreeSet<String>>,
+) -> Result<(), String> {
+    let context = element.attr("contextmenu");
+    let row = element.attr("rowmenu");
+    if context.is_some() && row.is_some() {
+        return Err(format!(
+            "<{}> cannot set both `contextmenu` and `rowmenu`",
+            element.name
+        ));
+    }
+    if let Some(raw) = context {
+        let site = format!("contextmenu on <{}>", element.name);
+        let menu_id = normalize_menu_id(raw, &site)?;
+        if let Some(ids) = ids {
+            if !ids.contains(&menu_id) {
+                return Err(format!(
+                    "unknown context menu `{menu_id}` on <{}>; define <ContextMenu id=\"{menu_id}\"> at the root",
+                    element.name
+                ));
+            }
+        }
+    } else if let Some(raw) = row {
+        let site = format!("rowmenu on <{}>", element.name);
+        let _ = normalize_menu_id(raw, &site)?;
+    }
+    for child in &element.children {
+        validate_context_menu_attrs(child, ids)?;
+    }
+    Ok(())
+}
+
 /// `<ToolBar label="…"><MenuItem …/></ToolBar>` at the root of a view. Like the
 /// menu bar, it configures the backend rather than creating a node.
 fn tool_bar_regs(
     document: &xml::Element,
-    handlers: &mut ActionHandlerRegs,
+    handlers: &mut dyn MenuActionSink,
     needs_fallback: &mut bool,
 ) -> Result<proc_macro2::TokenStream, String> {
     let Some(bar) = document
@@ -884,7 +1140,7 @@ fn tool_bar_regs(
         .or_else(|| bar.attr("title"))
         .unwrap_or("Toolbar");
     let label = LitStr::new(label, Span::call_site());
-    let items = menu_items_regs(&bar.children, handlers, needs_fallback)?;
+    let items = menu_items_regs(&bar.children, handlers, needs_fallback, MenuMode::Standard)?;
 
     let mut config = quote!(rsfusion::toolbar::ToolBarConfig::new(#label, vec![#(#items),*]));
     if let Some(icon) = bar.attr("icon") {
@@ -904,7 +1160,7 @@ fn tool_bar_regs(
 /// `<TrayIcon icon="…" tooltip="…"><MenuItem …/></TrayIcon>` at the root.
 fn tray_icon_regs(
     document: &xml::Element,
-    handlers: &mut ActionHandlerRegs,
+    handlers: &mut dyn MenuActionSink,
     needs_fallback: &mut bool,
 ) -> Result<proc_macro2::TokenStream, String> {
     let Some(tray) = document
@@ -919,7 +1175,7 @@ fn tray_icon_regs(
     let tooltip = tray.attr("tooltip").unwrap_or("");
     let icon = LitStr::new(icon, Span::call_site());
     let tooltip = LitStr::new(tooltip, Span::call_site());
-    let items = menu_items_regs(&tray.children, handlers, needs_fallback)?;
+    let items = menu_items_regs(&tray.children, handlers, needs_fallback, MenuMode::Standard)?;
     let mut config = quote!(
         rsfusion::tray::TrayIconConfig::new(#icon, #tooltip, vec![#(#items),*])
     );
@@ -1089,8 +1345,17 @@ fn validate_structural_attrs(element: &xml::Element) -> Result<(), String> {
         "mpsc" => Some(&["name", "onmessage"]),
         "Shortcut" => Some(&["key", "mods", "onpressed"]),
         "MenuBar" => Some(&[]),
-        "Menu" => Some(&["label", "title", "icon", "tooltip", "shortcut"]),
-        "MenuItem" => Some(&["label", "onpressed", "icon", "tooltip", "shortcut", "checked"]),
+        "ContextMenu" => Some(&["id"]),
+        "Menu" => Some(&["label", "title", "icon", "tooltip", "shortcut", "when"]),
+        "MenuItem" => Some(&[
+            "label",
+            "onpressed",
+            "icon",
+            "tooltip",
+            "shortcut",
+            "checked",
+            "when",
+        ]),
         "Separator" => Some(&[]),
         "ToolBar" => Some(&["label", "title", "icon", "position", "hidden"]),
         "TrayIcon" => Some(&["icon", "tooltip", "visible"]),
@@ -1190,6 +1455,195 @@ mod tests {
             tokens.contains("__rsf_bind_event_onaction"),
             "no-draw/no-path derive branch must still emit event setters: {tokens}"
         );
+    }
+
+    #[test]
+    fn context_menu_definitions_parse_actions_and_filters() {
+        let document = xml::parse(
+            r##"<MainWindow>
+                <ContextMenu id="session_menu">
+                    <MenuItem label="Create" onpressed="#create_session"/>
+                    <Separator/>
+                    <MenuItem label="Delete" onpressed="#delete_session" when="row"/>
+                    <MenuItem label="Fallback" onpressed="plain_action"/>
+                </ContextMenu>
+            </MainWindow>"##,
+        )
+        .expect("parse xml");
+        let mut handlers = ContextActionHandlerRegs::default();
+        let mut needs_fallback = false;
+        let (regs, ids) =
+            context_menu_regs(&document, &mut handlers, &mut needs_fallback).unwrap();
+        assert!(ids.contains("session_menu"));
+        assert!(handlers.seen.contains_key("create_session"));
+        assert!(handlers.seen.contains_key("delete_session"));
+        assert!(needs_fallback);
+        let text = regs.to_string();
+        assert!(text.contains("context_menus"), "{text}");
+        assert!(text.contains("MenuWhen"), "{text}");
+        let joined = handlers.finish().to_string();
+        assert!(joined.contains("on_context_action"), "{joined}");
+        assert!(joined.contains("create_session"), "{joined}");
+        assert!(joined.contains("delete_session"), "{joined}");
+    }
+
+    #[test]
+    fn context_menu_definition_errors_are_clear() {
+        let missing_id = xml::parse(
+            r##"<MainWindow><ContextMenu><MenuItem label="A" onpressed="#a"/></ContextMenu></MainWindow>"##,
+        )
+        .unwrap();
+        let mut handlers = ContextActionHandlerRegs::default();
+        let mut fallback = false;
+        assert!(context_menu_regs(&missing_id, &mut handlers, &mut fallback)
+            .unwrap_err()
+            .contains("<ContextMenu> needs an id"));
+
+        let duplicate = xml::parse(
+            r##"<MainWindow><ContextMenu id="m"/><ContextMenu id="m"/></MainWindow>"##,
+        )
+        .unwrap();
+        let mut handlers = ContextActionHandlerRegs::default();
+        let mut fallback = false;
+        assert!(context_menu_regs(&duplicate, &mut handlers, &mut fallback)
+            .unwrap_err()
+            .contains("duplicate <ContextMenu id=\"m\">"));
+
+        let bad_when = xml::parse(
+            r##"<MainWindow><ContextMenu id="m"><MenuItem label="A" onpressed="#a" when="some"/></ContextMenu></MainWindow>"##,
+        )
+        .unwrap();
+        let mut handlers = ContextActionHandlerRegs::default();
+        let mut fallback = false;
+        assert!(context_menu_regs(&bad_when, &mut handlers, &mut fallback)
+            .unwrap_err()
+            .contains("invalid `when` value `some`"));
+
+        let missing_ref = xml::parse(
+            r##"<MainWindow><Table contextmenu="missing"/></MainWindow>"##,
+        )
+        .unwrap();
+        let err =
+            validate_context_menu_attrs(&missing_ref, Some(&BTreeSet::new())).unwrap_err();
+        assert!(err.contains("unknown context menu `missing`"), "{err}");
+    }
+
+    #[test]
+    fn context_menu_contract_rejects_nested_menus_and_metadata() {
+        let nested = xml::parse(
+            r##"<MainWindow><ContextMenu id="m"><Menu label="More"><MenuItem label="A" onpressed="#a"/></Menu></ContextMenu></MainWindow>"##,
+        )
+        .unwrap();
+        let mut handlers = ContextActionHandlerRegs::default();
+        let mut fallback = false;
+        let err = context_menu_regs(&nested, &mut handlers, &mut fallback).unwrap_err();
+        assert!(err.contains("nested <Menu> is not supported inside <ContextMenu>"), "{err}");
+
+        for attr in ["icon", "tooltip", "shortcut", "checked"] {
+            let source = format!(
+                r##"<MainWindow><ContextMenu id="m"><MenuItem label="A" onpressed="#a" {attr}="x"/></ContextMenu></MainWindow>"##
+            );
+            let document = xml::parse(&source).unwrap();
+            let mut handlers = ContextActionHandlerRegs::default();
+            let mut fallback = false;
+            let err = context_menu_regs(&document, &mut handlers, &mut fallback).unwrap_err();
+            assert!(
+                err.contains(&format!(
+                    "attribute `{attr}` is not supported on <MenuItem> inside <ContextMenu>"
+                )),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_is_rejected_outside_context_menus() {
+        let document = xml::parse(
+            r##"<MainWindow><MenuBar><Menu label="File"><MenuItem label="Open" onpressed="#open" when="row"/></Menu></MenuBar></MainWindow>"##,
+        )
+        .unwrap();
+        let mut handlers = ActionHandlerRegs::default();
+        let mut fallback = false;
+        let err = menu_bar_regs(&document, &mut handlers, &mut fallback).unwrap_err();
+        assert!(
+            err.contains("attribute `when` is only valid on <MenuItem> inside <ContextMenu>"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn context_menu_ids_and_refs_normalize_and_validate_whitespace() {
+        let document = xml::parse(
+            r##"<MainWindow><ContextMenu id=" session_menu "><MenuItem label="A" onpressed="#a"/></ContextMenu></MainWindow>"##,
+        )
+        .unwrap();
+        let mut handlers = ContextActionHandlerRegs::default();
+        let mut fallback = false;
+        let (regs, ids) = context_menu_regs(&document, &mut handlers, &mut fallback).unwrap();
+        assert!(ids.contains("session_menu"));
+        assert!(!ids.contains(" session_menu "));
+        assert!(regs.to_string().contains("\"session_menu\""));
+
+        let with_ref = xml::parse(
+            r##"<MainWindow><Text contextmenu=" session_menu ">x</Text><ContextMenu id="session_menu"/></MainWindow>"##,
+        )
+        .unwrap();
+        assert_eq!(
+            validate_context_menu_attrs(&with_ref, Some(&ids)),
+            Ok(())
+        );
+
+        let interior = xml::parse(
+            r##"<MainWindow><ContextMenu id="session menu"/></MainWindow>"##,
+        )
+        .unwrap();
+        let mut handlers = ContextActionHandlerRegs::default();
+        let mut fallback = false;
+        let err = context_menu_regs(&interior, &mut handlers, &mut fallback).unwrap_err();
+        assert!(err.contains("must not contain whitespace"), "{err}");
+
+        let empty = xml::parse(
+            r##"<MainWindow><ContextMenu id="   "/></MainWindow>"##,
+        )
+        .unwrap();
+        let mut handlers = ContextActionHandlerRegs::default();
+        let mut fallback = false;
+        let err = context_menu_regs(&empty, &mut handlers, &mut fallback).unwrap_err();
+        assert!(err.contains("must not be empty"), "{err}");
+
+        let both = xml::parse(
+            r##"<MainWindow><Text contextmenu="m" rowmenu="m">x</Text></MainWindow>"##,
+        )
+        .unwrap();
+        let err = validate_context_menu_attrs(&both, Some(&BTreeSet::new())).unwrap_err();
+        assert!(err.contains("cannot set both `contextmenu` and `rowmenu`"), "{err}");
+    }
+
+    #[test]
+    fn context_menu_definitions_must_be_root_children() {
+        let direct = xml::parse(
+            r##"<MainWindow><VStack/><ContextMenu id="m"/></MainWindow>"##,
+        )
+        .unwrap();
+        assert_eq!(validate_context_menu_placement(&direct, true), Ok(()));
+
+        let nested = xml::parse(
+            r##"<MainWindow><VStack><ContextMenu id="m"/></VStack></MainWindow>"##,
+        )
+        .unwrap();
+        let err = validate_context_menu_placement(&nested, true).unwrap_err();
+        assert!(err.contains("must be a direct child of the view root"), "{err}");
+
+        let root = xml::parse(r##"<ContextMenu id="m"/>"##).unwrap();
+        let err = validate_context_menu_placement(&root, true).unwrap_err();
+        assert!(err.contains("must be a direct child of the view root"), "{err}");
+
+        let compound = xml::parse(
+            r##"<VStack><ContextMenu id="m"/></VStack>"##,
+        )
+        .unwrap();
+        let err = validate_context_menu_placement(&compound, false).unwrap_err();
+        assert!(err.contains("only supported as a direct child"), "{err}");
     }
 
     #[test]

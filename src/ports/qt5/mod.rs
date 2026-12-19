@@ -2377,10 +2377,17 @@ impl Services for Qt5Backend {
     }
 
     fn show_context_menu(&mut self, items: &[MenuItem]) -> Option<usize> {
+        // Parent to the active top window: the main window normally, or the
+        // innermost modal dialog while one is on the stack (same rule as
+        // shortcut installation and native dialogs).
+        let parent = match self.window_stack.last() {
+            Some(entry) if entry.widget as *mut c_void != self.central => entry.widget,
+            _ => self.main_window as *mut QWidget,
+        };
         unsafe {
             let menu_layout = layout_for::<QMenu>();
             let menu = std::alloc::alloc_zeroed(menu_layout) as *mut QMenu;
-            QMenu_init(menu, self.main_window as *mut QWidget);
+            QMenu_init(menu, parent);
 
             let mut action_ptrs: Vec<*mut QAction> = Vec::with_capacity(items.len());
             for item in items {

@@ -168,6 +168,9 @@ pub struct Node {
     pub row_dbl_click_callback: Option<Box<dyn Fn(usize)>>,
     pub row_right_click_callback: Option<Box<dyn Fn(usize)>>,
     pub header_click_callback: Option<Box<dyn Fn(usize)>>,
+    /// Context-menu definition id attached to a visual element.
+    pub contextmenu: Option<String>,
+    /// Legacy alias of [`contextmenu`](Self::contextmenu), kept in sync.
     pub rowmenu: Option<String>,
     pub condition: Option<ConditionInfo>,
     pub custom_instance: Option<Box<dyn crate::core::widget::WidgetInstance>>,
@@ -211,6 +214,7 @@ impl Node {
             row_dbl_click_callback: None,
             row_right_click_callback: None,
             header_click_callback: None,
+            contextmenu: None,
             rowmenu: None,
             condition: None,
             custom_instance: None,
@@ -289,6 +293,17 @@ pub enum Event {
     /// Keyboard, text-input or pointer input aimed at a focused self-drawn
     /// widget.
     Input(crate::input::InputEvent),
+    /// The unified right-click event from a table/tree visual widget. `row` is
+    /// `Some` for a row hit and `None` for empty/outside-row area. On a row hit
+    /// the runner first invokes the existing `onrowrightclick` callback and
+    /// then opens the node's context menu with the same `MenuContext`.
+    /// `x`/`y` are optional backend/port-specific hints, not normalized across
+    /// ports.
+    ContextMenuRequest {
+        row: Option<usize>,
+        x: Option<i32>,
+        y: Option<i32>,
+    },
 }
 
 pub struct WidgetTree {
@@ -675,10 +690,19 @@ impl WidgetTree {
         }
     }
 
-    pub fn set_rowmenu(&mut self, id: EltId, menu_id: String) {
+    /// Attach a context-menu definition id to any visual element.
+    pub fn set_contextmenu(&mut self, id: EltId, menu_id: String) {
         if let Some(node) = self.arena.get_mut(id.0) {
-            node.get_mut().rowmenu = Some(menu_id);
+            let node = node.get_mut();
+            node.contextmenu = Some(menu_id.clone());
+            // Keep the legacy field in sync as a compatibility alias.
+            node.rowmenu = Some(menu_id);
         }
+    }
+
+    /// Compatibility spelling for [`set_contextmenu`](Self::set_contextmenu).
+    pub fn set_rowmenu(&mut self, id: EltId, menu_id: String) {
+        self.set_contextmenu(id, menu_id);
     }
 
     pub fn set_condition(&mut self, id: EltId, cond: ConditionInfo) {
@@ -750,8 +774,14 @@ impl WidgetTree {
 
     /// Whether `id` still names a live node. A repeat uses this to drop entries
     /// whose containers were removed by an enclosing repeat.
+    ///
+    /// `Arena::get` ignores removed tombstones and stamps, so check both; a
+    /// freed slot can stay in the arena or be reused by a later node.
     pub fn contains(&self, id: EltId) -> bool {
-        self.arena.get(id.0).is_some()
+        self.arena
+            .get(id.0)
+            .is_some_and(|node| !node.is_removed())
+            && self.arena.get(id.0).is_some_and(|_| !id.0.is_removed(&self.arena))
     }
 
     /// Remove `id` and its whole subtree, telling the backend to destroy each

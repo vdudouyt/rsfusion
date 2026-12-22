@@ -9,10 +9,15 @@
 //!
 //! Threading and lifecycle: UIKit is main-thread-only. [`run`] stores the view
 //! runner in a thread-local, lets a small Rust `UIApplicationDelegate` finish
-//! launch, and then dispatches the runner onto the main queue. The runner owns
-//! `IosBackend` on its stack while `run_event_loop` pumps the main run loop;
-//! `quit()` and the snapshot timer stop it cleanly through `CFRunLoopStop`, and
-//! the keyboard notification observer is removed in `IosBackend::drop`.
+//! launch, and then schedules the runner as a one-shot CoreFoundation timer
+//! callout on the main run loop once `UIApplicationMain` is running its main
+//! loop. The callout must not be a libdispatch main-queue block: the serial
+//! main queue cannot drain another block while that block is executing, which
+//! would starve snapshot timers, cross-thread wakes, and deferred UIKit jobs
+//! during nested run-loop spins. The runner owns `IosBackend` on its stack
+//! while `run_event_loop` pumps the main run loop in nested slices; `quit()`
+//! and the snapshot timer stop it cleanly through `CFRunLoopStop`, and the
+//! keyboard notification observer is removed in `IosBackend::drop`.
 //! Native callbacks carry a raw backend pointer that is always cleared before
 //! the backend or its widget goes away, and every callback body catches panics
 //! so they never unwind into Objective-C.
@@ -54,7 +59,8 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{ClassType, MainThreadMarker, Message};
 use objc2_core_foundation::{
-    kCFRunLoopDefaultMode, CFRunLoop, CFRunLoopRunResult, CGFloat, CGPoint, CGRect, CGSize,
+    kCFRunLoopCommonModes, kCFRunLoopDefaultMode, CFAbsoluteTimeGetCurrent, CFRunLoop,
+    CFRunLoopRunResult, CFRunLoopTimer, CFRunLoopTimerContext, CGFloat, CGPoint, CGRect, CGSize,
 };
 use objc2_foundation::{NSData, NSNotificationCenter, NSString, NSTemporaryDirectory, NSURL};
 use objc2_ui_kit::{
@@ -324,9 +330,9 @@ pub struct IosBackend {
 /// Launch the rsfusion runner with the UIKit backend.
 ///
 /// Must be called on the main thread (every example's `main` is). The view is
-/// held until `application:didFinishLaunchingWithOptions:` schedules it on the
-/// main queue, after which `IosBackend::new()` runs with a live
-/// `UIApplication`.
+/// held until `application:didFinishLaunchingWithOptions:` schedules it as a
+/// main-run-loop timer callout, after which `IosBackend::new()` runs with a
+/// live `UIApplication`.
 pub fn run<V: crate::runner::IntoView + 'static>(view: V) {
     let Some(mtm) = MainThreadMarker::new() else {
         panic!("rsfusion: iOS run() must be called on the main thread");
@@ -342,26 +348,74 @@ pub fn run<V: crate::runner::IntoView + 'static>(view: V) {
 }
 
 /// Called from the application delegate once UIKit has finished launching.
+///
+/// The runner is scheduled as an immediate one-shot `CFRunLoopTimer` callout on
+/// the main run loop rather than a libdispatch main-queue block. Once
+/// `application:didFinishLaunchingWithOptions:` returns, `UIApplicationMain`
+/// enters its main run loop; the timer fires there and calls `run_with`, whose
+/// nested `run_event_loop` slices can then freely drain the main dispatch queue
+/// (snapshot timers, mpsc wakes, deferred UIKit jobs) and UIKit event sources.
 fn dispatch_pending_run() {
     let pending = PENDING_RUN.with(|slot| slot.borrow_mut().take());
     let Some(run) = pending else {
         return;
     };
+    let Some(run_loop) = CFRunLoop::main() else {
+        eprintln!("rsfusion: iOS main run loop is unavailable");
+        std::process::exit(1);
+    };
+
     let boxed: Box<Box<dyn FnOnce()>> = Box::new(run);
     let context = Box::into_raw(boxed) as *mut c_void;
-    // SAFETY: `_dispatch_main_q` is the process-wide main queue symbol and
-    // `context` is a valid heap allocation reclaimed by `start_trampoline`.
-    let queue = unsafe { &_dispatch_main_q as *const c_void as *mut c_void };
-    unsafe { dispatch_async_f(queue, context, start_trampoline) };
+    let mut timer_context = CFRunLoopTimerContext {
+        version: 0,
+        info: context,
+        retain: None,
+        release: None,
+        copyDescription: None,
+    };
+    // `interval == 0.0` makes this a one-shot timer. Firing in the past (now)
+    // runs it on the first timer pass after `UIApplicationMain` starts its loop.
+    let timer = unsafe {
+        CFRunLoopTimer::new(
+            None,
+            CFAbsoluteTimeGetCurrent(),
+            0.0,
+            0,
+            0,
+            Some(start_trampoline),
+            &mut timer_context,
+        )
+    };
+    let Some(timer) = timer else {
+        // SAFETY: timer creation failed, so neither CoreFoundation nor the
+        // callout owns `context`; reclaim the boxed runner exactly once here.
+        drop(unsafe { Box::from_raw(context as *mut Box<dyn FnOnce()>) });
+        eprintln!("rsfusion: failed to create the iOS startup run-loop timer");
+        std::process::exit(1);
+    };
+
+    // SAFETY: both are immutable CoreFoundation mode constants for the main
+    // thread's run loop. Adding to common modes covers UIKit's tracking/main
+    // modes, while default mode covers a loop running its ordinary mode.
+    unsafe {
+        run_loop.add_timer(Some(&timer), kCFRunLoopCommonModes);
+        run_loop.add_timer(Some(&timer), kCFRunLoopDefaultMode);
+    }
+    // The run loop retains scheduled timers, so dropping `timer` after adding
+    // it is safe. Wake a main loop that may already be waiting.
+    drop(timer);
+    run_loop.wake_up();
 }
 
-/// Runs the stored runner closure on the main queue. The guard prevents a panic
-/// from unwinding across the C callback boundary; the process exits after the
-/// event loop returns (or after a panic has been reported).
-extern "C" fn start_trampoline(context: *mut c_void) {
+/// Runs the stored runner closure from the main run loop's timer phase. The
+/// guard prevents a panic from unwinding across the C callback boundary; the
+/// process exits after the event loop returns (or after a panic is reported).
+unsafe extern "C-unwind" fn start_trampoline(_timer: *mut CFRunLoopTimer, context: *mut c_void) {
     let result = crate::panic_guard::guard(|| {
-        // SAFETY: `context` came from `Box::into_raw` in `dispatch_pending_run`
-        // and hasn't been reclaimed yet.
+        // SAFETY: `context` came from `Box::into_raw` in `dispatch_pending_run`;
+        // the one-shot timer fires at most once, so this reclaims it exactly
+        // once and never double-frees.
         let run = unsafe { Box::from_raw(context as *mut Box<dyn FnOnce()>) };
         (*run)();
     });
@@ -674,8 +728,8 @@ struct SnapshotRequest {
 }
 
 /// Takes the capture and stops the run loop, so `run_event_loop` returns and
-/// `start_trampoline` exits the process. A panic in the capture still stops the
-/// loop cleanly.
+/// the startup timer callout exits the process. A panic in the capture still
+/// stops the loop cleanly.
 extern "C" fn snapshot_trampoline(context: *mut c_void) {
     // SAFETY: `context` came from `Box::into_raw` in `run_event_loop` and this
     // is the one callback that reclaims it. Reclaiming does not run Rust code
@@ -1724,10 +1778,16 @@ impl IosBackend {
     fn request_stop(&mut self) {
         self.quitting = true;
         QUIT_REQUESTED.with(|flag| flag.set(true));
+        // Stop the currently active main-loop invocation so a nested
+        // `run_in_mode` slice wakes immediately instead of waiting out its
+        // timeout. Also wake the main loop in case the stop request arrived
+        // while it was waiting.
+        if let Some(run_loop) = CFRunLoop::current() {
+            run_loop.stop();
+        }
         if let Some(run_loop) = CFRunLoop::main() {
             run_loop.stop();
-        } else if let Some(run_loop) = CFRunLoop::current() {
-            run_loop.stop();
+            run_loop.wake_up();
         }
     }
 }
@@ -2376,19 +2436,22 @@ impl Backend for IosBackend {
                 }
             });
         }
-        // Run the main run loop in short slices so the backend stays
-        // responsive even if CFRunLoopRun() would return early with no sources,
-        // while CFRunLoopStop() from `quit()` / the snapshot timer wakes a
-        // waiting slice immediately.
-        // SAFETY: `kCFRunLoopDefaultMode` is an immutable CoreFoundation
-        // constant referring to the current (main) run loop's default mode.
+        // Run the main run loop in nested, short slices so dispatch main-queue
+        // work (snapshot `dispatch_after`, cross-thread wakes, deferred UIKit
+        // callbacks) and UIKit event sources keep running. `kCFRunLoopCommonModes`
+        // is a pseudo-mode that CFRunLoopRunInMode rejects, but the default mode
+        // is one of the common modes, so sources registered for common modes are
+        // serviced here too. `CFRunLoopStop()` from `quit()` / the snapshot timer
+        // wakes a waiting slice immediately.
+        // SAFETY: `kCFRunLoopDefaultMode` is an immutable CoreFoundation mode
+        // constant for the current (main) run loop.
         let mode = unsafe { kCFRunLoopDefaultMode };
         while !self.quitting && !quit_requested() {
             let result = {
                 let _scope = CallbackScope::enter();
                 CFRunLoop::run_in_mode(mode, 0.25, false)
             };
-            if result == CFRunLoopRunResult::Finished {
+            if result == CFRunLoopRunResult::Finished && !self.quitting && !quit_requested() {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }

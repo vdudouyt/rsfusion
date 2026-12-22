@@ -76,6 +76,7 @@ impl WidgetKind {
             | WidgetKind::Image
             | WidgetKind::VLine
             | WidgetKind::Container
+            | WidgetKind::Splitter
             | WidgetKind::ScrollBar => Policy::Minimum,
             _ => Policy::Expanding,
         }

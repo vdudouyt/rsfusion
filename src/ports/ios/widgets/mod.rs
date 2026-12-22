@@ -169,8 +169,8 @@ pub(super) fn reapply_text_field_selection(backend: &IosBackend, id: EltId, fiel
 }
 
 /// Refresh a Text label's wrapping after its text changed in place.
-pub(super) fn refresh_text(view: &UIView) {
-    text::refresh(view);
+pub(super) fn refresh_text(id: EltId, view: &UIView) {
+    text::refresh(id, view);
 }
 
 /// Place a widget whose frame is owned by a parent (a table cell, a splitter
@@ -183,7 +183,7 @@ pub(super) fn set_widget_frame(backend: &IosBackend, id: EltId, view: &UIView, f
         // cell so an explicit `bgcolor=` fills it; UILabel already centres its
         // text vertically, matching the AppKit/Qt cell-widget frames.
         Some(WidgetKind::Text) => {
-            text::configure_frame(view, frame);
+            text::configure_frame(id, view, frame);
             view.setFrame(frame);
         }
         Some(WidgetKind::TextField | WidgetKind::ComboBox) => {
@@ -263,6 +263,7 @@ pub(super) fn forget_widget(backend: &mut IosBackend, id: EltId) {
     scroll_bar::forget(id);
     button::forget(id);
     text_area::forget_placeholder(id);
+    text::forget(id);
     self_drawn::forget(id);
 }
 
@@ -337,6 +338,7 @@ pub(super) fn clear_side_tables() {
     scroll_bar::clear();
     button::clear();
     text_area::clear_placeholders();
+    text::clear();
     self_drawn::clear();
     splitter::clear();
 }

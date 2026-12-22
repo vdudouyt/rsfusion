@@ -83,7 +83,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 thread_local! {
     /// The view runner waiting for UIKit to finish launching.
@@ -217,6 +217,24 @@ impl MainLoopWake {
         self.source.signal();
         self.run_loop.wake_up();
     }
+
+    fn detach(&self) {
+        let mode = unsafe { kCFRunLoopCommonModes };
+        if let Some(run_loop) = CFRunLoop::main() {
+            run_loop.remove_source(Some(&self.source), mode);
+        }
+        self.source.invalidate();
+    }
+}
+
+impl Drop for MainLoopWake {
+    fn drop(&mut self) {
+        // Normally `WakeState::detach_source` drops this on the main thread
+        // after taking it out of the mutex. The fallback keeps the source from
+        // outliving its owner (and from staying attached to the run loop) if a
+        // panic path ever releases it without an explicit detach.
+        self.detach();
+    }
 }
 
 /// The cross-thread half of `wake()`.
@@ -252,15 +270,9 @@ impl WakeState {
             };
             slot.take()
         };
-        if let Some(wake) = wake {
-            let mode = unsafe { kCFRunLoopCommonModes };
-            if let Some(run_loop) = CFRunLoop::main() {
-                run_loop.remove_source(Some(&wake.source), mode);
-            }
-            wake.source.invalidate();
-            // `wake` is dropped here, on the main thread, after the source is
-            // no longer reachable from the run loop.
-        }
+        // `MainLoopWake::drop` removes and invalidates the source and then
+        // releases both CoreFoundation references here, on the main thread.
+        drop(wake);
     }
 }
 
@@ -1639,7 +1651,7 @@ impl IosBackend {
                             if !unchanged || label.text().is_none() {
                                 label.setText(Some(&support::ns_string(text)));
                             }
-                            widgets::refresh_text(&view);
+                            widgets::refresh_text(id, &view);
                         }
                     }
                     _ => {}
@@ -2286,15 +2298,20 @@ impl Drop for IosBackend {
 
 impl IosBackend {
     fn drop_inner(&mut self) {
+        // Detach the cross-thread wake source first, on the main thread.
+        // Dropping `event_handler` or native views below can panic; doing this
+        // first guarantees no live run-loop source can still reference the
+        // backend's `WakeState` or keep CoreFoundation objects alive after an
+        // interrupted teardown.
+        self.wake_state.detach_source();
         // No callback or queued main-run-loop callout may reach the backend
         // after this point.
-        self.event_handler = None;
         self.alive.store(false, Ordering::SeqCst);
         match self.wake_state.backend.lock() {
             Ok(mut slot) => *slot = 0,
             Err(poisoned) => *poisoned.into_inner() = 0,
         }
-        self.wake_state.detach_source();
+        self.event_handler = None;
         let own_ptr = self as *mut IosBackend as usize;
         ACTIVE_BACKEND.with(|slot| {
             let mut slot = slot.borrow_mut();
@@ -2903,13 +2920,15 @@ impl Backend for IosBackend {
                 eprintln!("rsfusion: failed to schedule the stress main-run-loop timer");
             }
             // Exercise the cross-thread wake path while the main loop runs.
+            // Keep signaling until teardown clears `alive`, so the backend is
+            // dropped while a worker may still be posting a wake; the worker
+            // owns an `Arc<WakeState>` and never touches the backend pointer.
+            // The deadline bounds the thread if the loop cannot be stopped.
             let waker = self.waker();
             let alive = Arc::clone(&self.alive);
             std::thread::spawn(move || {
-                for _ in 0..200 {
-                    if !alive.load(Ordering::SeqCst) {
-                        break;
-                    }
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while alive.load(Ordering::SeqCst) && Instant::now() < deadline {
                     waker.wake();
                     std::thread::sleep(Duration::from_millis(1));
                 }
@@ -2981,8 +3000,9 @@ fn snapshot_path() -> Option<PathBuf> {
 
 /// Optional lifecycle stress mode (`--rsfusion-ios-stress` or a non-empty
 /// `RSFUSION_IOS_STRESS` environment variable): wakes the backend from a worker
-/// thread for a short burst and then stops the loop, exercising queued wake
-/// source signals and teardown without changing normal runs.
+/// thread until the stress timer stops the loop and teardown clears `alive`,
+/// exercising queued wake source signals and concurrent teardown without
+/// changing normal runs.
 fn stress_mode() -> bool {
     if std::env::args()
         .skip(1)

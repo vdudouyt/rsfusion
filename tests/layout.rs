@@ -539,10 +539,77 @@ fn mobile_layout_splitter_fills_available_space_for_fixed_panes() {
     assert_eq!(
         (r[&splitter].width, r[&splitter].height),
         (320, 480),
-        "a splitter shares its fixed-size panes across the whole viewport"
+        "a splitter fills the mobile viewport"
     );
-    assert!(r[&left].x + r[&left].width <= r[&right].x);
-    assert!(r[&right].x + r[&right].width <= 320);
+    assert_eq!(r[&left].x, 0);
+    assert_eq!(r[&right].x, r[&left].x + r[&left].width + SPACING);
+    assert_eq!(
+        r[&left].width + r[&right].width + SPACING,
+        r[&splitter].width,
+        "the panes share the splitter's full width"
+    );
+    assert!(r[&left].width > 4 * 7 + 4, "left pane grows past its text");
+    assert!(
+        r[&right].width > 5 * 7 + 4,
+        "right pane grows past its text"
+    );
+    assert!(r[&left].width > 0 && r[&right].width > 0);
+}
+
+#[test]
+fn desktop_splitter_keeps_its_minimum_width_policy() {
+    let mut f = Fixture::new();
+    let root = f.container(None, "HStack");
+    let splitter = f.tree.add_node(WidgetKind::Splitter, Some(root));
+    f.tree.set_tag(splitter, "Splitter".to_string());
+    f.tree
+        .set_prop(splitter, PropKind::Orientation, PropValue::Bool(true));
+    f.leaf(splitter, WidgetKind::Text, "Left");
+    f.leaf(splitter, WidgetKind::Text, "Right");
+    let table = f.leaf(root, WidgetKind::Table, "");
+
+    assert_eq!(f.tree.node(splitter).hor_policy, Policy::Minimum);
+    let _ = f.layout(root, 500, 100);
+    let (splitter_w, _) = natural_size(&f.tree, splitter, 0, &f.backend);
+    let r = f.layout(root, 500, 100);
+
+    assert_eq!(
+        r[&splitter].width, splitter_w,
+        "on desktop a splitter stays at its natural width next to an expanding sibling"
+    );
+    assert_eq!(r[&table].x, splitter_w + SPACING);
+    assert_eq!(
+        r[&table].x + r[&table].width,
+        500,
+        "the expanding sibling takes the surplus"
+    );
+}
+
+#[test]
+fn mobile_minimum_size_clamps_self_drawn_and_leaf_hints_to_natural_size() {
+    let mut f = Fixture::new();
+    f.backend.set_mobile_layout(true);
+    let root = f.container(None, "VStack");
+    let icon = f.self_drawn(root, (16, 12));
+    let short = f.leaf(root, WidgetKind::Text, "x");
+    let _ = f.layout(root, 320, 480);
+
+    assert_eq!(natural_size(&f.tree, icon, 0, &f.backend), (16, 12));
+    assert_eq!(
+        minimum_size(&f.tree, icon, 0, &f.backend),
+        (16, 12),
+        "a small SelfDrawn widget's floor is its own drawn size, not a generic MinSizeHint"
+    );
+    assert_eq!(natural_size(&f.tree, short, 0, &f.backend), (11, 20));
+    assert_eq!(
+        minimum_size(&f.tree, short, 0, &f.backend),
+        (11, 20),
+        "MinSizeHint may not exceed a leaf's natural size"
+    );
+    assert_eq!(
+        minimum_size(&f.tree, root, 0, &f.backend),
+        (16, 12 + SPACING + 20)
+    );
 }
 
 // ── Table columns ─────────────────────────────────────────────────────────

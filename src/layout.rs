@@ -132,7 +132,9 @@ fn natural_size_cached(
             .iter()
             .map(|&c| measure_cached(tree, c, cache, backend))
             .collect();
-        let (_, col_expanding) = expanding_tracks(tree, &children, &cells, n_rows, n_cols);
+        let mobile_shrink = backend.layout_shrinks_unexpanded_tracks();
+        let (_, col_expanding) =
+            expanding_tracks(tree, &children, &cells, n_rows, n_cols, mobile_shrink);
         let (col_natural, row_natural) =
             natural_tracks(&cells, &sizes, &col_expanding, n_rows, n_cols);
         let spacing = spacing_of(node);
@@ -165,8 +167,23 @@ fn minimum_size_cached(
         if mobile_shrink {
             // Mobile backends expose the usable shrink floor of each widget
             // through MinSizeHint. A declared fixed size still wins; otherwise
-            // the queried hint is the floor for the natural size.
-            let (hint_w, hint_h) = backend.query(id, QueryKind::MinSizeHint);
+            // the queried hint is a floor below the natural size. A SelfDrawn
+            // leaf's hint is its own drawn size: native backends have no view
+            // measurement for it and would otherwise report a generic floor
+            // larger than a small icon/canvas.
+            let natural = leaf_size_cached(tree, id, cache, backend);
+            let (source_w, source_h) = match node.self_drawn.as_ref() {
+                Some(drawn) => {
+                    let (w, h) = drawn.size();
+                    (w.max(0), h.max(0))
+                }
+                None => {
+                    let (w, h) = backend.query(id, QueryKind::MinSizeHint);
+                    (w.max(0), h.max(0))
+                }
+            };
+            let hint_w = source_w.min(natural.0.max(0));
+            let hint_h = source_h.min(natural.1.max(0));
             let width = match node.fixed_width {
                 Some(fixed) => fixed.max(0),
                 None => node.min_width.unwrap_or(0).max(hint_w).max(0),
@@ -182,19 +199,20 @@ fn minimum_size_cached(
     } else {
         let cells = cell_placements(tree, id, &children);
         let (n_rows, n_cols) = grid_extent(&cells);
-        let (_, col_expanding) = expanding_tracks(tree, &children, &cells, n_rows, n_cols);
+        let (_, col_expanding) =
+            expanding_tracks(tree, &children, &cells, n_rows, n_cols, mobile_shrink);
 
         let mut child_min: Vec<(i32, i32)> = Vec::with_capacity(children.len());
         for &child in &children {
             let (mw, mh) = minimum_size_cached(tree, child, 0, cache, backend);
             let (nw, nh) = measure_cached(tree, child, cache, backend);
             child_min.push((
-                if mobile_shrink || expands(tree, child, Axis::Hor) {
+                if mobile_shrink || expands(tree, child, Axis::Hor, mobile_shrink) {
                     mw
                 } else {
                     nw
                 },
-                if mobile_shrink || expands(tree, child, Axis::Vert) {
+                if mobile_shrink || expands(tree, child, Axis::Vert, mobile_shrink) {
                     mh
                 } else {
                     nh
@@ -285,7 +303,7 @@ enum Axis {
 /// the axis the way `QWidget::setFixedWidth` does, and a container takes whatever
 /// its children take (`QLayout::expandingDirections`) rather than a policy of its
 /// own. Only a leaf falls back to the default its `WidgetKind` carries.
-fn expands(tree: &WidgetTree, id: EltId, axis: Axis) -> bool {
+fn expands(tree: &WidgetTree, id: EltId, axis: Axis, mobile: bool) -> bool {
     let node = tree.node(id);
     let (declared, explicit, fixed) = match axis {
         Axis::Hor => (node.hor_policy, node.hor_policy_explicit, node.fixed_width),
@@ -315,18 +333,19 @@ fn expands(tree: &WidgetTree, id: EltId, axis: Axis) -> bool {
             _ => declared == Policy::Expanding,
         };
     }
-    if node.kind == crate::tree::WidgetKind::Splitter {
-        // A splitter fills its container even when its panes are fixed-size
-        // labels, so the panes have room to share instead of collapsing onto
-        // their natural size. An explicit `hstretch`/`vstretch` or fixed size
-        // still wins.
-        return declared == Policy::Expanding;
+    if node.kind == crate::tree::WidgetKind::Splitter && mobile {
+        // Mobile splitters fill the available viewport on both axes so their
+        // panes can share the whole area even when the panes themselves are
+        // fixed-size/minimum widgets. Desktop keeps the historical policy
+        // defaults and child-derived expansion. An explicit size policy or
+        // fixed size still wins.
+        return true;
     }
     let children = visible_children(tree, id);
     if children.is_empty() {
         return declared == Policy::Expanding;
     }
-    children.iter().any(|&c| expands(tree, c, axis))
+    children.iter().any(|&c| expands(tree, c, axis, mobile))
 }
 
 /// Which columns and rows take the surplus: a track expands if a child sitting in
@@ -339,15 +358,16 @@ fn expanding_tracks(
     cells: &[(usize, usize, usize)],
     n_rows: usize,
     n_cols: usize,
+    mobile: bool,
 ) -> (Vec<bool>, Vec<bool>) {
     let mut col_expanding = vec![false; n_cols];
     for (i, &(_, col, colspan)) in cells.iter().enumerate() {
-        if colspan == 1 && expands(tree, children[i], Axis::Hor) {
+        if colspan == 1 && expands(tree, children[i], Axis::Hor, mobile) {
             col_expanding[col] = true;
         }
     }
     for (i, &(_, col, colspan)) in cells.iter().enumerate() {
-        if colspan > 1 && expands(tree, children[i], Axis::Hor) {
+        if colspan > 1 && expands(tree, children[i], Axis::Hor, mobile) {
             let span_end = (col + colspan).min(n_cols);
             if !col_expanding[col..span_end].iter().any(|&e| e) {
                 for c in col..span_end {
@@ -360,7 +380,7 @@ fn expanding_tracks(
     // Rows never span, so one pass covers them.
     let mut row_expanding = vec![false; n_rows];
     for (i, &(row, _, _)) in cells.iter().enumerate() {
-        if expands(tree, children[i], Axis::Vert) {
+        if expands(tree, children[i], Axis::Vert, mobile) {
             row_expanding[row] = true;
         }
     }
@@ -654,9 +674,19 @@ fn layout_node(
         .map(|&c| measure_cached(tree, c, cache, backend))
         .collect();
 
+    let mobile_shrink = backend.layout_shrinks_unexpanded_tracks();
     // Who wants the surplus is settled before anything is sized: the naturals of a
     // spanning child depend on it.
-    let (row_expanding, col_expanding) = expanding_tracks(tree, &children, &cells, n_rows, n_cols);
+    let (mut row_expanding, mut col_expanding) =
+        expanding_tracks(tree, &children, &cells, n_rows, n_cols, mobile_shrink);
+    if mobile_shrink && tree.node(id).kind == crate::tree::WidgetKind::Splitter {
+        // On mobile a splitter's panes share the whole filled splitter, even
+        // when their own policies are Minimum; otherwise the layout rectangles
+        // handed to the native splitter would only cover their natural text
+        // widths.
+        row_expanding.fill(true);
+        col_expanding.fill(true);
+    }
     let (col_natural, row_natural) =
         natural_tracks(&cells, &size_hints, &col_expanding, n_rows, n_cols);
 
@@ -670,7 +700,6 @@ fn layout_node(
     //
     // Desktop floors keep non-expanding children at their natural size; mobile
     // backends let them shrink toward their queried MinSizeHint instead.
-    let mobile_shrink = backend.layout_shrinks_unexpanded_tracks();
     let share_surplus = backend.layout_shares_surplus_without_expanding();
     let col_spacing = spacing * (n_cols as i32 - 1).max(0);
     let col_total: i32 = col_natural.iter().sum();
@@ -690,12 +719,12 @@ fn layout_node(
                 let (mw, mh) = minimum_size_cached(tree, c, 0, cache, backend);
                 let (nw, nh) = size_hints[i];
                 (
-                    if mobile_shrink || expands(tree, c, Axis::Hor) {
+                    if mobile_shrink || expands(tree, c, Axis::Hor, mobile_shrink) {
                         mw
                     } else {
                         nw
                     },
-                    if mobile_shrink || expands(tree, c, Axis::Vert) {
+                    if mobile_shrink || expands(tree, c, Axis::Vert, mobile_shrink) {
                         mh
                     } else {
                         nh

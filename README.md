@@ -83,3 +83,8 @@ iOS/mobile differences:
   gesture on its dividers and clips pane content to each pane.
 * Compact stacks keep their natural size on the phone viewport while expanding
   widgets (tables, text areas, splitters, spacers) fill the available space.
+
+The iOS dependency set enables objc2's `disable-encoding-assertions` feature
+(see `Cargo.toml`): UIKit resolves some optional `UITextInputTraits` methods
+dynamically, so objc2's debug selector encoding check rejects valid sends to
+`UITextField`/`UITextView`.

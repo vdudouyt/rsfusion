@@ -582,9 +582,20 @@ impl IosBackend {
         {
             self.window_of.insert(id, window);
         }
+
+        // Splitters own their pane subviews; reparent direct logical children
+        // the same way the AppKit port does.
+        if let Some(parent) = parent {
+            if self.kinds.get(&parent) == Some(&WidgetKind::Splitter) {
+                widgets::adopt_splitter_child(self, parent, id);
+            }
+        }
     }
 
     fn destroy_widget(&mut self, id: EltId) {
+        // Let a splitter give a destroyed pane's space back while both views
+        // are still reachable through `widgets`.
+        widgets::forget_splitter_widget(self, id);
         // Detach callbacks before tearing the view down: a late native action
         // must not re-enter a backend whose widget is gone.
         if let Some(objects) = self.targets.remove(&id) {
@@ -605,6 +616,7 @@ impl IosBackend {
             self.window_stack.retain(|&entry| entry != id);
         }
         if let Some(view) = self.widgets.remove(&id) {
+            widgets::detach_view(&view);
             view.removeFromSuperview();
         }
         self.kinds.remove(&id);
@@ -639,6 +651,20 @@ impl IosBackend {
                 _ => {}
             }
             return;
+        }
+
+        // A split view's panes are sized by the splitter, not by the layout:
+        // their window-absolute rectangles become shares and are consumed.
+        if let (PropKind::Geometry, PropValue::Rect(_)) = (&prop, &value) {
+            widgets::refresh_splitter_frames(self);
+        }
+        if let (PropKind::Geometry, PropValue::Rect(rect)) = (&prop, &value) {
+            if widgets::layout_splitter_pane(self, id, *rect) {
+                return;
+            }
+        }
+        if let (PropKind::Visible, PropValue::Bool(visible)) = (&prop, &value) {
+            widgets::set_splitter_pane_visible(self, id, *visible);
         }
 
         if widgets::apply(self, id, &view, prop, &value) {
@@ -862,11 +888,15 @@ impl Drop for IosBackend {
             Ok(mut slot) => *slot = 0,
             Err(poisoned) => *poisoned.into_inner() = 0,
         }
-        // Detach every callback object before its storage goes away.
+        // Detach every callback object and native view pointer before its
+        // storage goes away.
         for objects in self.targets.values() {
             for object in objects {
                 object.detach_backend();
             }
+        }
+        for view in self.widgets.values() {
+            widgets::detach_view(view);
         }
         widgets::clear_side_tables();
         self.root_controller.clear_backend();
@@ -887,6 +917,7 @@ impl Default for IosBackend {
 
 impl Services for IosBackend {
     fn push_updates(&mut self, updates: Vec<InboundUpdate>) {
+        widgets::refresh_splitter_frames(self);
         for update in updates {
             match update {
                 InboundUpdate::Create { id, parent, kind } => {
@@ -904,6 +935,7 @@ impl Services for IosBackend {
                 InboundUpdate::SetShortcuts { .. } => {}
             }
         }
+        widgets::refresh_splitter_frames(self);
     }
 
     fn pull_updates(&mut self) -> Vec<OutboundUpdate> {

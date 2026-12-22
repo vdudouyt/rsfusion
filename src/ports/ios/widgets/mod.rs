@@ -18,10 +18,13 @@ mod list_box;
 mod placeholder;
 mod progress_bar;
 mod radio_button;
+mod rich_text_area;
 mod scroll_bar;
+mod self_drawn;
 mod slider;
 mod spacer;
 mod spin_box;
+mod splitter;
 mod tab_bar;
 mod text;
 mod text_area;
@@ -78,13 +81,12 @@ pub(super) fn create(
         WidgetKind::DatePicker => date_picker::create(backend, id, parent),
         WidgetKind::TimePicker => time_picker::create(backend, id, parent),
         WidgetKind::ScrollBar => scroll_bar::create(backend, id, parent),
+        WidgetKind::SelfDrawn => self_drawn::create(backend, id, parent),
+        WidgetKind::Splitter => splitter::create(backend, id, parent),
+        WidgetKind::RichTextArea => rich_text_area::create(backend, id, parent),
         // Placeholders until their native UIKit implementations land:
-        // Table, SelfDrawn, Splitter, Tree, RichTextArea.
-        WidgetKind::Table
-        | WidgetKind::SelfDrawn
-        | WidgetKind::Splitter
-        | WidgetKind::Tree
-        | WidgetKind::RichTextArea => placeholder::create(backend, id, parent),
+        // Table, Tree.
+        WidgetKind::Table | WidgetKind::Tree => placeholder::create(backend, id, parent),
     }
 }
 
@@ -119,9 +121,41 @@ pub(super) fn apply(
         Some(WidgetKind::DatePicker) => date_picker::apply(backend, id, view, prop, value),
         Some(WidgetKind::TimePicker) => time_picker::apply(backend, id, view, prop, value),
         Some(WidgetKind::ScrollBar) => scroll_bar::apply(backend, id, view, prop, value),
+        Some(WidgetKind::SelfDrawn) => self_drawn::apply(backend, id, view, prop, value),
+        Some(WidgetKind::Splitter) => splitter::apply(backend, id, view, prop, value),
+        Some(WidgetKind::RichTextArea) => rich_text_area::apply(backend, id, view, prop, value),
         // Placeholders and Window nodes fall through to the shared handler.
         Some(_) | None => false,
     }
+}
+
+/// Move a child whose logical parent is a splitter into the splitter view.
+pub(super) fn adopt_splitter_child(backend: &mut IosBackend, splitter: EltId, child: EltId) {
+    splitter::adopt(backend, splitter, child);
+}
+
+/// Drop splitter bookkeeping on destroy (and let remaining panes refill space).
+pub(super) fn forget_splitter_widget(backend: &IosBackend, id: EltId) {
+    splitter::forget(backend, id);
+}
+
+/// A pane's `Visible` changed: hide/show it without giving up its share.
+pub(super) fn set_splitter_pane_visible(backend: &IosBackend, id: EltId, visible: bool) -> bool {
+    splitter::set_pane_visible(backend, id, visible)
+}
+
+/// Re-apply splitter layouts after geometry changes.
+pub(super) fn refresh_splitter_frames(backend: &IosBackend) {
+    splitter::refresh_frames(backend);
+}
+
+/// Consume a pane's window-absolute `Geometry` into its splitter's shares.
+pub(super) fn layout_splitter_pane(
+    backend: &IosBackend,
+    id: EltId,
+    rect: crate::types::Rect,
+) -> bool {
+    splitter::layout_pane(backend, id, rect)
 }
 
 /// Re-assert a text field's stored selection when editing begins.
@@ -140,6 +174,12 @@ pub(super) fn forget_widget(id: EltId) {
     spin_box::forget(id);
     double_spin_box::forget(id);
     scroll_bar::forget(id);
+    self_drawn::forget(id);
+}
+
+/// Detach native views whose callback ivars point back at the backend.
+pub(super) fn detach_view(view: &UIView) {
+    self_drawn::detach(view);
 }
 
 /// Clear every widget side table when the backend shuts down.
@@ -153,6 +193,8 @@ pub(super) fn clear_side_tables() {
     spin_box::clear();
     double_spin_box::clear();
     scroll_bar::clear();
+    self_drawn::clear();
+    splitter::clear();
 }
 
 /// Widget-specific measurement; returning `None` lets the backend fall back to
@@ -190,6 +232,9 @@ pub(super) fn query(
         Some(WidgetKind::DatePicker) => date_picker::query(backend, id, view, what),
         Some(WidgetKind::TimePicker) => time_picker::query(backend, id, view, what),
         Some(WidgetKind::ScrollBar) => scroll_bar::query(backend, id, view, what),
+        Some(WidgetKind::RichTextArea) => rich_text_area::query(backend, id, view, what),
+        Some(WidgetKind::Splitter) => splitter::query(backend, id, view, what),
+        Some(WidgetKind::SelfDrawn) => self_drawn::query(backend, id, view, what),
         _ => None,
     }
 }

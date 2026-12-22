@@ -1,0 +1,187 @@
+//! Window chrome for the iOS port: toolbar, keyboard shortcuts and documented
+//! no-ops for the menu bar and tray icon.
+//!
+//! iOS has no application menu bar and no system tray, so [`menu_bar`] and
+//! [`tray`] accept their declarations without creating any native object or
+//! pretending that a second window exists. The toolbar is a native `UIToolbar`
+//! attached inside the root view controller's view, above or below the
+//! safe-area content view; [`tool_bar`] owns its items and action targets.
+//!
+//! All native targets are retained here because UIKit's target references are
+//! unretained. [`shutdown`] detaches their backend pointers and removes the
+//! toolbar view before the backend storage goes away.
+
+pub(super) mod menu_bar;
+pub(super) mod shortcuts;
+pub(super) mod tool_bar;
+pub(super) mod tray;
+
+use std::cell::{Cell, RefCell};
+
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2_foundation::{NSObject, NSObjectProtocol};
+use objc2_ui_kit::{UIToolbar, UIView};
+
+use super::support;
+use super::IosBackend;
+use crate::tree::{EltId, Event};
+
+/// Vertical placement of the native toolbar. `left`/`right` fall back to the
+/// top edge; see [`tool_bar::install`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ToolbarPosition {
+    Top,
+    Bottom,
+}
+
+/// Height of the toolbar inside the safe area, in points.
+pub(super) const TOOLBAR_HEIGHT: f64 = 44.0;
+
+struct ToolbarState {
+    bar: Retained<UIToolbar>,
+    position: ToolbarPosition,
+    targets: Vec<Retained<ActionTarget>>,
+}
+
+thread_local! {
+    /// The single main-window toolbar. There is one root view per app run,
+    /// like the AppKit port's toolbar table.
+    static TOOLBAR: RefCell<Option<ToolbarState>> = const { RefCell::new(None) };
+    /// Targets removed while a replacement toolbar was installed are retired
+    /// here instead of dropped immediately: a `fire:` callback may still be on
+    /// the stack (for example while reinstalling the chrome from an action).
+    static RETIRED_TARGETS: RefCell<Vec<Retained<ActionTarget>>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// The target of a toolbar button. The action string is opaque and fires
+/// `Event::MenuAction` on the view root, matching the menu bar in the other
+/// ports.
+pub(super) struct ActionIvars {
+    backend: Cell<usize>,
+    root: EltId,
+    action: String,
+}
+
+define_class!(
+    /// `fire:` target shared by every toolbar item.
+    // SAFETY: NSObject has no subclassing requirements, the class has no
+    // `Drop`, and UIKit invokes the action on the main thread only.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = ActionIvars]
+    pub(super) struct ActionTarget;
+
+    impl ActionTarget {
+        #[unsafe(method(fire:))]
+        fn fire(&self, _sender: &AnyObject) {
+            support::guard_callback(|| {
+                let backend = self.ivars().backend.get();
+                if backend == 0 {
+                    return;
+                }
+                let root = self.ivars().root;
+                let action = self.ivars().action.clone();
+                // SAFETY: the pointer is installed on the main thread and
+                // cleared in `shutdown`/`clear_toolbar` before the backend is
+                // dropped; UIKit targets run on the main thread only.
+                let backend = unsafe { &mut *(backend as *mut IosBackend) };
+                backend.fire_event(root, Event::MenuAction(action));
+            });
+        }
+    }
+
+    unsafe impl NSObjectProtocol for ActionTarget {}
+);
+
+impl ActionTarget {
+    pub(super) fn new(
+        mtm: MainThreadMarker,
+        backend: *mut IosBackend,
+        root: EltId,
+        action: String,
+    ) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(ActionIvars {
+            backend: Cell::new(backend as usize),
+            root,
+            action,
+        });
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn clear_backend(&self) {
+        self.ivars().backend.set(0);
+    }
+}
+
+/// The space the toolbar reserves on the top or bottom of the main content
+/// view, or `None` when no toolbar is installed.
+pub(super) fn toolbar_layout() -> Option<(bool, f64)> {
+    TOOLBAR.with(|toolbar| {
+        toolbar
+            .borrow()
+            .as_ref()
+            .map(|state| (state.position == ToolbarPosition::Top, TOOLBAR_HEIGHT))
+    })
+}
+
+/// Position the installed toolbar inside `root_view`'s safe area.
+pub(super) fn layout_toolbar(root_view: &UIView) {
+    TOOLBAR.with(|toolbar| {
+        let toolbar = toolbar.borrow();
+        let Some(state) = toolbar.as_ref() else {
+            return;
+        };
+        let bounds = root_view.bounds();
+        let insets = root_view.safeAreaInsets();
+        let x = insets.left;
+        let width = (bounds.size.width - insets.left - insets.right).max(0.0);
+        let y = match state.position {
+            ToolbarPosition::Top => insets.top,
+            ToolbarPosition::Bottom => bounds.size.height - insets.bottom - TOOLBAR_HEIGHT,
+        };
+        state.bar.setFrame(objc2_core_foundation::CGRect::new(
+            objc2_core_foundation::CGPoint::new(x, y),
+            objc2_core_foundation::CGSize::new(width, TOOLBAR_HEIGHT),
+        ));
+    });
+}
+
+/// Install (or replace) the main window toolbar.
+pub(super) fn store_toolbar(
+    root_view: &UIView,
+    bar: Retained<UIToolbar>,
+    position: ToolbarPosition,
+    targets: Vec<Retained<ActionTarget>>,
+) {
+    clear_toolbar();
+    root_view.addSubview(&bar);
+    TOOLBAR.with(|toolbar| {
+        *toolbar.borrow_mut() = Some(ToolbarState {
+            bar,
+            position,
+            targets,
+        });
+    });
+}
+
+/// Remove the toolbar and detach its action targets. Safe to call repeatedly.
+pub(super) fn clear_toolbar() {
+    let previous = TOOLBAR.with(|toolbar| toolbar.borrow_mut().take());
+    if let Some(state) = previous {
+        for target in state.targets {
+            target.clear_backend();
+            RETIRED_TARGETS.with(|retired| retired.borrow_mut().push(target));
+        }
+        state.bar.removeFromSuperview();
+    }
+}
+
+/// Tear down all chrome owned by the backend.
+pub(super) fn shutdown() {
+    clear_toolbar();
+    shortcuts::clear();
+    RETIRED_TARGETS.with(|retired| retired.borrow_mut().clear());
+}

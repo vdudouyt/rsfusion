@@ -17,6 +17,8 @@
 //! Retina: geometry is in points, matching both the layout pass and UIKit, so
 //! nothing here scales coordinates.
 
+mod chrome;
+mod dialogs;
 mod support;
 mod targets;
 mod widgets;
@@ -33,8 +35,9 @@ use objc2_foundation::{NSData, NSString, NSURL};
 use objc2_ui_kit::{
     NSObjectUIAccessibility, UIApplication, UIButton, UIButtonConfiguration, UIButtonType, UIColor,
     UIControl, UIControlContentHorizontalAlignment, UIControlState, UIGraphicsImageRenderer,
-    UIGraphicsImageRendererContext, UILabel, UIPasteboard, UIScreen, UITextField, UITextView,
-    UITraitCollection, UIUserInterfaceStyle, UIView, UIViewController, UIWindow,
+    UIGraphicsImageRendererContext, UIKeyModifierFlags, UILabel, UIPasteboard, UIScreen,
+    UITextField, UITextView, UITraitCollection, UIUserInterfaceStyle, UIView, UIViewController,
+    UIWindow,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -77,12 +80,49 @@ struct WakeState {
     backend: Mutex<usize>,
 }
 
-/// One open window: the native window, its content view and whether it has been
-/// put on screen yet. Before that the layout falls back to the declared size.
+/// One open window: the root or dialog content view, its modal controller for
+/// dialog windows and whether it has been put on screen yet.
 struct WindowEntry {
-    window: Retained<UIWindow>,
     content: Retained<UIView>,
+    controller: Option<Retained<targets::DialogViewController>>,
     on_screen: bool,
+    /// Declared content size of a dialog window (also the preferred size of
+    /// its form sheet). The main window uses the safe-area content view instead.
+    size: (i32, i32),
+}
+
+/// One running `exec_modal` loop. Nested dialogs push onto this stack.
+struct ModalState {
+    window: EltId,
+    controller: Retained<targets::DialogViewController>,
+    done: bool,
+    accepted: bool,
+}
+
+/// Apply a dialog's declared content size and choose a presentation style:
+/// small dialogs use a form sheet, while dialogs nearly as large as the screen
+/// present full screen. `preferredContentSize` lets iPad/compact presentations
+/// size themselves while the content view always keeps the rsfusion layout
+/// size.
+#[allow(deprecated)]
+fn configure_dialog_content(
+    controller: &targets::DialogViewController,
+    content: &UIView,
+    size: (i32, i32),
+    mtm: MainThreadMarker,
+) {
+    let width = size.0.max(1) as CGFloat;
+    let height = size.1.max(1) as CGFloat;
+    content.setFrame(CGRect::new(CGPoint::ZERO, CGSize::new(width, height)));
+    let vc: &UIViewController = controller.as_super();
+    vc.setPreferredContentSize(CGSize::new(width, height));
+    let screen = UIScreen::mainScreen(mtm).bounds();
+    let full_screen = width >= screen.size.width * 0.9 || height >= screen.size.height * 0.9;
+    vc.setModalPresentationStyle(if full_screen {
+        objc2_ui_kit::UIModalPresentationStyle::FullScreen
+    } else {
+        objc2_ui_kit::UIModalPresentationStyle::FormSheet
+    });
 }
 
 pub struct IosBackend {
@@ -93,9 +133,19 @@ pub struct IosBackend {
     main_registered: bool,
     windows: HashMap<EltId, WindowEntry>,
     /// Window nodes from the main window outwards. New widgets are parented to
-    /// the top entry. Dialog windows are stubs for now; `exec_modal` is not yet
-    /// implemented.
+    /// the top entry; dialog windows sit above the main window and run their
+    /// own modal controller in `exec_modal`.
     window_stack: Vec<EltId>,
+    /// Nested modal dialog loops currently executing.
+    modals: Vec<ModalState>,
+    /// Widget-scoped shortcut bindings keyed by target node.
+    widget_shortcuts: HashMap<EltId, Vec<crate::shortcut::Shortcut>>,
+    /// Window-scoped shortcut bindings keyed by window node.
+    window_shortcuts: HashMap<EltId, (EltId, Vec<crate::shortcut::Shortcut>)>,
+    /// Unique hardware key-command specs, indexed by `UIKeyCommand.propertyList`.
+    key_command_specs: Vec<(crate::shortcut::Key, crate::shortcut::Modifiers)>,
+    /// The widget currently holding keyboard focus for widget shortcuts.
+    focused_widget: Option<EltId>,
     widgets: HashMap<EltId, Retained<UIView>>,
     kinds: HashMap<EltId, WidgetKind>,
     /// Last text sent to each widget, kept for future text controls and to
@@ -392,6 +442,11 @@ impl IosBackend {
             main_registered: false,
             windows: HashMap::new(),
             window_stack: Vec::new(),
+            modals: Vec::new(),
+            widget_shortcuts: HashMap::new(),
+            window_shortcuts: HashMap::new(),
+            key_command_specs: Vec::new(),
+            focused_widget: None,
             widgets: HashMap::new(),
             kinds: HashMap::new(),
             texts: HashMap::new(),
@@ -488,18 +543,27 @@ impl IosBackend {
         let Some(view) = self.widgets.get(&id).cloned() else {
             return;
         };
+        self.focused_widget = Some(id);
         let responder = self.focus_target(&view);
         let _ = responder.becomeFirstResponder();
+    }
+
+    pub(crate) fn set_focused_widget(&mut self, id: Option<EltId>) {
+        self.focused_widget = id;
     }
 
     fn view_window_on_screen(&self, view: &UIView) -> bool {
         let Some(window) = view.window() else {
             return false;
         };
-        let ptr = Retained::as_ptr(&window) as usize;
-        self.windows
-            .values()
-            .any(|entry| entry.on_screen && Retained::as_ptr(&entry.window) as usize == ptr)
+        if Retained::as_ptr(&window) as usize != Retained::as_ptr(&self.main_window) as usize {
+            return false;
+        }
+        self.windows.values().any(|entry| {
+            entry.on_screen
+                && (Retained::as_ptr(&entry.content) as usize == view as *const UIView as usize
+                    || view.isDescendantOfView(&entry.content))
+        })
     }
 
     fn apply_pending_focus(&mut self) {
@@ -518,44 +582,44 @@ impl IosBackend {
             .map(|entry| entry.content.clone())
     }
 
-    #[allow(deprecated)]
     fn create_window(&mut self, id: EltId) {
         if self.main_registered {
-            // Dialog window stub: a hidden UIWindow with its own content view.
-            // `exec_modal` does not present it yet.
-            let bounds = UIScreen::mainScreen(self.mtm).bounds();
-            let controller = UIViewController::new(self.mtm);
-            let root_view = controller
-                .view()
-                .expect("UIViewController creates a default view");
+            let mtm = self.mtm;
+            let controller = targets::DialogViewController::new(mtm, self as *mut IosBackend);
+            let vc: &UIViewController = controller.as_super();
+            let root_view = vc.view().expect("UIViewController creates a default view");
             root_view.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
-            let content = UIView::initWithFrame(self.mtm.alloc::<UIView>(), bounds);
+            let content = UIView::initWithFrame(
+                mtm.alloc::<UIView>(),
+                CGRect::new(CGPoint::ZERO, CGSize::new(320.0, 200.0)),
+            );
             content.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+            content.setAutoresizingMask(objc2_ui_kit::UIViewAutoresizing::None);
             root_view.addSubview(&content);
-            // SAFETY: UIWindow is main-thread-only and we hold `self.mtm`.
-            #[allow(deprecated)]
-            let window = UIWindow::initWithFrame(self.mtm.alloc::<UIWindow>(), bounds);
-            window.setRootViewController(Some(&controller));
+            configure_dialog_content(&controller, &content, (320, 200), mtm);
             self.windows.insert(
                 id,
                 WindowEntry {
-                    window,
                     content: content.clone(),
+                    controller: Some(controller),
                     on_screen: false,
+                    size: (320, 200),
                 },
             );
             self.window_stack.push(id);
             self.kinds.insert(id, WidgetKind::Window);
             self.widgets.insert(id, content);
             self.window_of.insert(id, id);
+            chrome::shortcuts::refresh(self);
         } else {
             self.main_registered = true;
             self.windows.insert(
                 id,
                 WindowEntry {
-                    window: self.main_window.clone(),
                     content: self.main_content.clone(),
+                    controller: None,
                     on_screen: false,
+                    size: (0, 0),
                 },
             );
             self.window_stack.push(id);
@@ -608,12 +672,27 @@ impl IosBackend {
         let was_window = self.kinds.get(&id) == Some(&WidgetKind::Window);
         if was_window {
             if let Some(entry) = self.windows.remove(&id) {
-                entry.window.setHidden(true);
-                if entry.window.rootViewController().is_some() {
-                    entry.window.setRootViewController(None);
+                if let Some(controller) = entry.controller {
+                    for modal in &mut self.modals {
+                        if modal.window == id && !modal.done {
+                            modal.done = true;
+                            modal.accepted = false;
+                        }
+                    }
+                    let vc: &UIViewController = controller.as_super();
+                    if vc.presentingViewController().is_some() {
+                        vc.dismissViewControllerAnimated_completion(false, None);
+                    }
+                    controller.clear_backend();
+                    controller.set_key_commands(Vec::new());
                 }
             }
             self.window_stack.retain(|&entry| entry != id);
+            self.window_shortcuts.remove(&id);
+        }
+        let had_widget_shortcuts = self.widget_shortcuts.remove(&id).is_some();
+        if self.focused_widget == Some(id) {
+            self.focused_widget = None;
         }
         if let Some(view) = self.widgets.remove(&id) {
             widgets::detach_view(&view);
@@ -627,6 +706,9 @@ impl IosBackend {
             self.pending_focus = None;
         }
         widgets::forget_widget(self, id);
+        if was_window || had_widget_shortcuts {
+            chrome::shortcuts::refresh(self);
+        }
     }
 
     fn apply_prop(&mut self, id: EltId, prop: PropKind, value: PropValue) {
@@ -643,11 +725,30 @@ impl IosBackend {
                     if self.window_stack.first() == Some(&id) {
                         self.root_controller
                             .setTitle(Some(&support::ns_string(title)));
+                    } else if let Some(entry) = self.windows.get(&id) {
+                        if let Some(controller) = &entry.controller {
+                            controller
+                                .as_super()
+                                .setTitle(Some(&support::ns_string(title)));
+                        }
                     }
                 }
-                // The main window fills the screen; Geometry/MinimumSize are
-                // satisfied by the safe-area content view instead.
-                (PropKind::Geometry, _) | (PropKind::MinimumSize, _) => {}
+                (PropKind::Geometry, PropValue::Rect(rect)) => {
+                    if self.window_stack.first() != Some(&id) {
+                        let mtm = self.mtm;
+                        let size = (rect.width.max(1), rect.height.max(1));
+                        let configured = self.windows.get_mut(&id).map(|entry| {
+                            entry.size = size;
+                            (entry.content.clone(), entry.controller.clone())
+                        });
+                        if let Some((content, Some(controller))) = configured {
+                            configure_dialog_content(&controller, &content, size, mtm);
+                        }
+                    }
+                }
+                // The main window fills the screen; MinimumSize is satisfied
+                // by the safe-area content view / modal sheet constraints.
+                (PropKind::MinimumSize, _) => {}
                 _ => {}
             }
             return;
@@ -777,6 +878,9 @@ impl IosBackend {
                         if self.pending_focus == Some(id) {
                             self.pending_focus = None;
                         }
+                        if self.focused_widget == Some(id) {
+                            self.focused_widget = None;
+                        }
                         let responder = self.focus_target(&view);
                         if responder.isFirstResponder() {
                             let _ = responder.resignFirstResponder();
@@ -795,15 +899,25 @@ impl IosBackend {
         let bounds = root_view.bounds();
         let insets = root_view.safeAreaInsets();
         let width = (bounds.size.width - insets.left - insets.right).max(0.0);
-        let height = (bounds.size.height - insets.top - insets.bottom).max(0.0);
+        let mut top_inset = insets.top;
+        let mut bottom_inset = insets.bottom;
+        if let Some((is_top, toolbar_height)) = chrome::toolbar_layout() {
+            if is_top {
+                top_inset += toolbar_height;
+            } else {
+                bottom_inset += toolbar_height;
+            }
+        }
+        let height = (bounds.size.height - top_inset - bottom_inset).max(0.0);
         self.main_content.setFrame(CGRect::new(
-            CGPoint::new(insets.left, insets.top),
+            CGPoint::new(insets.left, top_inset),
             CGSize::new(width, height),
         ));
+        chrome::layout_toolbar(&root_view);
         (width.round() as i32, height.round() as i32)
     }
 
-    fn refresh_content_layout(&mut self, notify: bool) {
+    pub(crate) fn refresh_content_layout(&mut self, notify: bool) {
         let size = self.layout_content_view();
         if self.content_size_cache == Some(size) {
             return;
@@ -823,6 +937,45 @@ impl IosBackend {
             return;
         }
         self.refresh_content_layout(true);
+    }
+
+    /// `traitCollectionDidChange:` — refresh the theme snapshot and trigger a
+    /// layout/redraw pass so self-drawn widgets pick up light/dark changes.
+    pub(crate) fn on_trait_collection_change(&mut self) {
+        self.root_controller
+            .view()
+            .map(|view| view.setBackgroundColor(Some(&UIColor::systemBackgroundColor())));
+        self.main_content
+            .setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+        let _ = crate::theme::current();
+        if let Some(root) = self.window_stack.last().copied().or(self.root_id) {
+            self.fire_event(root, Event::Resized);
+        }
+    }
+
+    /// The innermost presented view controller, or `None` when the root view
+    /// is not in a window yet.
+    pub(crate) fn top_presenter(&self) -> Option<Retained<UIViewController>> {
+        let root_view = self.root_controller.viewIfLoaded()?;
+        if root_view.window().is_none() {
+            return None;
+        }
+        let mut top: Retained<UIViewController> = self.root_controller.clone().into_super();
+        while let Some(presented) = top.presentedViewController() {
+            top = presented;
+        }
+        if top.viewIfLoaded().and_then(|view| view.window()).is_none() {
+            return None;
+        }
+        Some(top)
+    }
+
+    pub(crate) fn main_content_view(&self) -> Retained<UIView> {
+        self.main_content.clone()
+    }
+
+    pub(crate) fn on_key_command(&mut self, token: usize, flags: UIKeyModifierFlags) {
+        chrome::shortcuts::handle_key_command(self, token, flags);
     }
 
     fn on_wake(&mut self) {
@@ -888,6 +1041,10 @@ impl Drop for IosBackend {
             Ok(mut slot) => *slot = 0,
             Err(poisoned) => *poisoned.into_inner() = 0,
         }
+        // Remove modeless progress overlays and native chrome while the window
+        // hierarchy is still valid, and detach their targets.
+        dialogs::close_progress_dialogs();
+        chrome::shutdown();
         // Detach every callback object and native view pointer before its
         // storage goes away.
         for objects in self.targets.values() {
@@ -900,11 +1057,22 @@ impl Drop for IosBackend {
         }
         widgets::clear_side_tables();
         self.root_controller.clear_backend();
+        self.root_controller.set_key_commands(Vec::new());
         for entry in self.windows.values() {
-            entry.window.setHidden(true);
-            if entry.window.rootViewController().is_some() {
-                entry.window.setRootViewController(None);
+            if let Some(controller) = &entry.controller {
+                controller.clear_backend();
+                controller.set_key_commands(Vec::new());
+                if controller.as_super().presentingViewController().is_some() {
+                    controller
+                        .as_super()
+                        .dismissViewControllerAnimated_completion(false, None);
+                }
             }
+        }
+        self.modals.clear();
+        self.main_window.setHidden(true);
+        if self.main_window.rootViewController().is_some() {
+            self.main_window.setRootViewController(None);
         }
     }
 }
@@ -937,7 +1105,14 @@ impl Services for IosBackend {
                     row,
                     column,
                 } => widgets::set_table_cell(self, table, child, row, column),
-                InboundUpdate::SetShortcuts { .. } => {}
+                InboundUpdate::SetShortcuts { id, shortcuts } => {
+                    if shortcuts.is_empty() {
+                        self.widget_shortcuts.remove(&id);
+                    } else {
+                        self.widget_shortcuts.insert(id, shortcuts);
+                    }
+                    chrome::shortcuts::refresh(self);
+                }
             }
         }
         widgets::refresh_splitter_frames(self);
@@ -969,26 +1144,23 @@ impl Services for IosBackend {
     }
 
     fn msgbox(&mut self, kind: MsgBoxKind, title: &str, msg: &str) {
-        // UIAlertController presentation lands in a later pass; log safely so
-        // errors are still visible in the simulator console.
-        eprintln!("rsfusion: ios msgbox {kind:?}: {title}: {msg}");
+        dialogs::msgbox(self, kind, title, msg);
     }
 
     fn confirm(&mut self, title: &str, msg: &str) -> bool {
-        eprintln!("rsfusion: ios confirm (defaulting to cancel): {title}: {msg}");
-        false
+        dialogs::confirm(self, title, msg)
     }
 
-    fn open_file_dialog(&mut self, _title: &str, _filter: &str) -> Option<PathBuf> {
-        None
+    fn open_file_dialog(&mut self, title: &str, filter: &str) -> Option<PathBuf> {
+        dialogs::open_file(self, title, filter)
     }
 
-    fn save_file_dialog(&mut self, _title: &str, _filter: &str) -> Option<PathBuf> {
-        None
+    fn save_file_dialog(&mut self, title: &str, filter: &str) -> Option<PathBuf> {
+        dialogs::save_file(self, title, filter)
     }
 
-    fn pick_directory_dialog(&mut self, _title: &str) -> Option<PathBuf> {
-        None
+    fn pick_directory_dialog(&mut self, title: &str) -> Option<PathBuf> {
+        dialogs::pick_directory(self, title)
     }
 
     fn set_clipboard_text(&mut self, text: &str) {
@@ -1004,82 +1176,84 @@ impl Services for IosBackend {
         unsafe { pasteboard.string() }.map(|text| text.to_string())
     }
 
-    fn show_context_menu(&mut self, _items: &[MenuItem]) -> Option<usize> {
-        None
+    fn show_context_menu(&mut self, items: &[MenuItem]) -> Option<usize> {
+        dialogs::show_context_menu(self, items)
     }
 
-    fn color_dialog(&mut self, _initial: Color) -> Option<Color> {
-        None
+    fn color_dialog(&mut self, initial: Color) -> Option<Color> {
+        dialogs::color_dialog(self, initial)
     }
 
-    fn font_dialog(&mut self, _initial: Font) -> Option<Font> {
-        None
+    fn font_dialog(&mut self, initial: Font) -> Option<Font> {
+        dialogs::font_dialog(self, initial)
     }
 
     fn input_text(
         &mut self,
-        _title: &str,
-        _label: &str,
-        _initial: &str,
-        _password: bool,
+        title: &str,
+        label: &str,
+        initial: &str,
+        password: bool,
     ) -> Option<String> {
-        None
+        dialogs::input_text(self, title, label, initial, password)
     }
 
     fn input_int(
         &mut self,
-        _title: &str,
-        _label: &str,
-        _initial: i64,
-        _min: i64,
-        _max: i64,
-        _step: i64,
+        title: &str,
+        label: &str,
+        initial: i64,
+        min: i64,
+        max: i64,
+        step: i64,
     ) -> Option<i64> {
-        None
+        dialogs::input_int(self, title, label, initial, min, max, step)
     }
 
     fn input_double(
         &mut self,
-        _title: &str,
-        _label: &str,
-        _initial: f64,
-        _min: f64,
-        _max: f64,
-        _decimals: i32,
+        title: &str,
+        label: &str,
+        initial: f64,
+        min: f64,
+        max: f64,
+        decimals: i32,
     ) -> Option<f64> {
-        None
+        dialogs::input_double(self, title, label, initial, min, max, decimals)
     }
 
     fn input_item(
         &mut self,
-        _title: &str,
-        _label: &str,
-        _items: &[String],
-        _current: usize,
-        _editable: bool,
+        title: &str,
+        label: &str,
+        items: &[String],
+        current: usize,
+        editable: bool,
     ) -> Option<usize> {
-        None
+        dialogs::input_item(self, title, label, items, current, editable)
     }
 
     fn progress_dialog_open(
         &mut self,
-        _title: &str,
-        _label: &str,
-        _min: i64,
-        _max: i64,
-        _cancelable: bool,
+        title: &str,
+        label: &str,
+        min: i64,
+        max: i64,
+        cancelable: bool,
     ) -> u64 {
-        0
+        dialogs::progress_open(self, title, label, min, max, cancelable)
     }
 
-    fn progress_dialog_set_value(&mut self, _id: u64, _value: i64, _label: &str) {}
-
-    fn progress_dialog_cancelled(&self, _id: u64) -> bool {
-        false
+    fn progress_dialog_set_value(&mut self, id: u64, value: i64, label: &str) {
+        dialogs::progress_set_value(id, value, label);
     }
 
-    fn progress_dialog_close(&mut self, _id: u64) -> bool {
-        false
+    fn progress_dialog_cancelled(&self, id: u64) -> bool {
+        dialogs::progress_cancelled(id)
+    }
+
+    fn progress_dialog_close(&mut self, id: u64) -> bool {
+        dialogs::progress_close(id)
     }
 
     fn window_handle(&self) -> WindowHandle {
@@ -1165,26 +1339,122 @@ impl Services for IosBackend {
         })
     }
 
-    fn exec_modal(&mut self, _id: EltId) -> bool {
+    fn exec_modal(&mut self, id: EltId) -> bool {
         if in_snapshot_mode() {
             eprintln!("rsfusion: snapshot: exec_modal skipped");
-        } else {
-            eprintln!("rsfusion: ios: modal windows are not implemented yet");
+            return false;
         }
-        false
+        let mtm = self.mtm;
+        let configured = self.windows.get_mut(&id).and_then(|entry| {
+            let controller = entry.controller.clone()?;
+            entry.on_screen = true;
+            Some((entry.content.clone(), controller, entry.size))
+        });
+        let Some((content, controller, size)) = configured else {
+            return false;
+        };
+        configure_dialog_content(&controller, &content, size, mtm);
+        if controller.as_super().presentingViewController().is_some() {
+            if let Some(entry) = self.windows.get_mut(&id) {
+                entry.on_screen = false;
+            }
+            return false;
+        }
+        let Some(presenter) = self.top_presenter() else {
+            if let Some(entry) = self.windows.get_mut(&id) {
+                entry.on_screen = false;
+            }
+            return false;
+        };
+        controller.as_super().setModalInPresentation(true);
+        presenter.presentViewController_animated_completion(controller.as_super(), true, None);
+        self.modals.push(ModalState {
+            window: id,
+            controller: controller.clone(),
+            done: false,
+            accepted: false,
+        });
+        if controller
+            .as_super()
+            .viewIfLoaded()
+            .and_then(|view| view.window())
+            .is_some()
+        {
+            self.apply_pending_focus();
+        }
+
+        let mut tick = 0u32;
+        loop {
+            let done = self
+                .modals
+                .iter()
+                .rev()
+                .find(|modal| modal.window == id)
+                .map_or(true, |modal| modal.done);
+            if done || !self.windows.contains_key(&id) {
+                break;
+            }
+            dialogs::modal_slice(tick);
+            tick = tick.wrapping_add(1);
+            if self.pending_focus.is_some() {
+                let attached = controller
+                    .as_super()
+                    .viewIfLoaded()
+                    .and_then(|view| view.window())
+                    .is_some();
+                if attached {
+                    self.apply_pending_focus();
+                }
+            }
+        }
+
+        let state = self
+            .modals
+            .iter()
+            .rposition(|modal| modal.window == id)
+            .map(|position| self.modals.remove(position));
+        let accepted = state.as_ref().is_some_and(|modal| modal.accepted);
+        if let Some(entry) = self.windows.get_mut(&id) {
+            entry.on_screen = false;
+        }
+        dialogs::dismiss_controller(controller.as_super(), &presenter);
+        accepted
     }
 
-    fn end_modal(&mut self, _accept: bool) {}
+    fn end_modal(&mut self, accept: bool) {
+        let Some(modal) = self.modals.last_mut() else {
+            return;
+        };
+        if modal.done {
+            return;
+        }
+        modal.done = true;
+        modal.accepted = accept;
+        let controller = modal.controller.clone();
+        let vc: &UIViewController = controller.as_super();
+        if vc.presentingViewController().is_some() {
+            vc.dismissViewControllerAnimated_completion(false, None);
+        }
+    }
 
-    fn install_shortcuts(&mut self, _root: EltId, _shortcuts: &[crate::shortcut::Shortcut]) {}
+    fn install_shortcuts(&mut self, root: EltId, shortcuts: &[crate::shortcut::Shortcut]) {
+        chrome::shortcuts::install(self, root, shortcuts);
+    }
 
-    fn install_menu_bar(&mut self, _root: EltId, _entries: &[crate::menu::MenuBarEntry]) {}
+    fn install_menu_bar(&mut self, root: EltId, entries: &[crate::menu::MenuBarEntry]) {
+        chrome::menu_bar::install(self, root, entries);
+    }
 
-    fn install_tool_bar(&mut self, _root: EltId, _config: &crate::toolbar::ToolBarConfig) {}
+    fn install_tool_bar(&mut self, root: EltId, config: &crate::toolbar::ToolBarConfig) {
+        chrome::tool_bar::install(self, root, config);
+    }
 
-    fn install_tray_icon(&mut self, _root: EltId, _config: &crate::tray::TrayIconConfig) {}
+    fn install_tray_icon(&mut self, root: EltId, config: &crate::tray::TrayIconConfig) {
+        chrome::tray::install(self, root, config);
+    }
 
     fn quit(&mut self) {
+        dialogs::close_progress_dialogs();
         self.quitting = true;
         if let Some(run_loop) = CFRunLoop::main() {
             run_loop.stop();
@@ -1201,6 +1471,11 @@ impl Backend for IosBackend {
         // rest in its final stack slot, so its address is stable for the run.
         let ptr = self as *mut Self;
         self.root_controller.set_backend(ptr);
+        for entry in self.windows.values() {
+            if let Some(controller) = &entry.controller {
+                controller.set_backend(ptr);
+            }
+        }
         for objects in self.targets.values() {
             for object in objects {
                 object.attach_backend(ptr);

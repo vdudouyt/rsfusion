@@ -4,15 +4,16 @@
 //! All callbacks are main-thread-only. Every callback body is wrapped in
 //! [`support::guard_callback`] so a Rust panic can never unwind into Objective-C.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
-use objc2_foundation::{NSDictionary, NSObject, NSObjectProtocol};
+use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSObject, NSObjectProtocol};
 use objc2_ui_kit::{
-    UIApplication, UIApplicationDelegate, UIApplicationLaunchOptionsKey, UIScrollViewDelegate,
-    UISlider, UISwitch, UITextField, UITextView, UITextViewDelegate, UIViewController,
+    UIApplication, UIApplicationDelegate, UIApplicationLaunchOptionsKey, UIKeyCommand,
+    UIScrollViewDelegate, UISlider, UISwitch, UITextField, UITextView, UITextViewDelegate,
+    UITraitCollection, UIViewController,
 };
 
 use super::{support, IosBackend};
@@ -172,6 +173,7 @@ define_class!(
             support::guard_callback(|| {
                 self.ivars().context.with(|backend| {
                     if let Some(id) = backend.id_of_target(object) {
+                        backend.set_focused_widget(Some(id));
                         super::widgets::reapply_text_field_selection(backend, id, sender);
                     }
                 });
@@ -361,6 +363,18 @@ define_class!(
                 });
             });
         }
+
+        #[unsafe(method(textViewDidBeginEditing:))]
+        fn text_view_began_editing(&self, _text_view: &UITextView) {
+            let object = self as *const Self as usize;
+            support::guard_callback(|| {
+                self.ivars().context.with(|backend| {
+                    if let Some(id) = backend.id_of_target(object) {
+                        backend.set_focused_widget(Some(id));
+                    }
+                });
+            });
+        }
     }
 
     unsafe impl NSObjectProtocol for TextAreaDelegate {}
@@ -387,14 +401,33 @@ impl TextAreaDelegate {
 
 impl_backend_callback!(TextAreaDelegate);
 
+/// Dispatch a UIKeyCommand action to the backend. The command carries the
+/// index of its binding in `propertyList`, so one fixed selector serves every
+/// dynamic shortcut without generating selectors at runtime.
+fn dispatch_key_command(sender: &UIKeyCommand, context: &CallbackContext) {
+    support::guard_callback(|| {
+        let Some(property) = sender.propertyList() else {
+            return;
+        };
+        let Some(number) = property.downcast_ref::<NSNumber>() else {
+            return;
+        };
+        let token = number.unsignedLongLongValue() as usize;
+        let flags = sender.modifierFlags();
+        context.with(|backend| backend.on_key_command(token, flags));
+    });
+}
+
 pub(super) struct ControllerIvars {
     context: CallbackContext,
+    commands: RefCell<Vec<Retained<UIKeyCommand>>>,
 }
 
 define_class!(
     /// Root view controller: tracks safe-area layout changes and reports them to
     /// the backend so the content view stays inside the safe area and rotations
-    /// re-run the layout.
+    /// re-run the layout. It is also the responder that owns hardware keyboard
+    /// commands for the main window.
     // SAFETY: UIViewController is main-thread-only, the class has no `Drop`, and
     // the callback context is cleared before the backend is dropped.
     #[unsafe(super(UIViewController))]
@@ -409,6 +442,24 @@ define_class!(
                 self.ivars().context.with(|backend| backend.on_layout_change());
             });
         }
+
+        #[unsafe(method(traitCollectionDidChange:))]
+        fn trait_collection_did_change(&self, _previous: Option<&UITraitCollection>) {
+            support::guard_callback(|| {
+                self.ivars().context.with(|backend| backend.on_trait_collection_change());
+            });
+        }
+
+        #[unsafe(method_id(keyCommands))]
+        fn key_commands(&self) -> Retained<NSArray<UIKeyCommand>> {
+            let commands = self.ivars().commands.borrow();
+            NSArray::from_retained_slice(&commands)
+        }
+
+        #[unsafe(method(triggerKeyCommand:))]
+        fn trigger_key_command(&self, sender: &UIKeyCommand) {
+            dispatch_key_command(sender, &self.ivars().context);
+        }
     }
 
     unsafe impl NSObjectProtocol for RootViewController {}
@@ -418,6 +469,7 @@ impl RootViewController {
     pub(super) fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = mtm.alloc::<Self>().set_ivars(ControllerIvars {
             context: CallbackContext::null(),
+            commands: RefCell::new(Vec::new()),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -428,6 +480,74 @@ impl RootViewController {
 
     pub(super) fn clear_backend(&self) {
         self.ivars().context.clear();
+    }
+
+    pub(super) fn set_key_commands(&self, commands: Vec<Retained<UIKeyCommand>>) {
+        *self.ivars().commands.borrow_mut() = commands;
+    }
+}
+
+pub(super) struct DialogControllerIvars {
+    context: CallbackContext,
+    commands: RefCell<Vec<Retained<UIKeyCommand>>>,
+}
+
+define_class!(
+    /// Modal dialog view controller. It hosts the dialog's rsfusion content
+    /// view and owns the same hardware-keyboard command set as the root
+    /// controller, because UIKit builds the responder chain of a presented
+    /// controller independently of the presenting one.
+    // SAFETY: UIViewController is main-thread-only, the class has no `Drop`, and
+    // the callback context is cleared before the backend or dialog is dropped.
+    #[unsafe(super(UIViewController))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = DialogControllerIvars]
+    pub(super) struct DialogViewController;
+
+    impl DialogViewController {
+        #[unsafe(method(traitCollectionDidChange:))]
+        fn trait_collection_did_change(&self, _previous: Option<&UITraitCollection>) {
+            support::guard_callback(|| {
+                self.ivars()
+                    .context
+                    .with(|backend| backend.on_trait_collection_change());
+            });
+        }
+
+        #[unsafe(method_id(keyCommands))]
+        fn key_commands(&self) -> Retained<NSArray<UIKeyCommand>> {
+            let commands = self.ivars().commands.borrow();
+            NSArray::from_retained_slice(&commands)
+        }
+
+        #[unsafe(method(triggerKeyCommand:))]
+        fn trigger_key_command(&self, sender: &UIKeyCommand) {
+            dispatch_key_command(sender, &self.ivars().context);
+        }
+    }
+
+    unsafe impl NSObjectProtocol for DialogViewController {}
+);
+
+impl DialogViewController {
+    pub(super) fn new(mtm: MainThreadMarker, backend: *mut IosBackend) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(DialogControllerIvars {
+            context: CallbackContext::new(backend),
+            commands: RefCell::new(Vec::new()),
+        });
+        unsafe { msg_send![super(this), init] }
+    }
+
+    pub(super) fn set_backend(&self, backend: *mut IosBackend) {
+        self.ivars().context.set(backend);
+    }
+
+    pub(super) fn clear_backend(&self) {
+        self.ivars().context.clear();
+    }
+
+    pub(super) fn set_key_commands(&self, commands: Vec<Retained<UIKeyCommand>>) {
+        *self.ivars().commands.borrow_mut() = commands;
     }
 }
 

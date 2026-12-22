@@ -46,9 +46,14 @@ fn add_action(
     alert.addAction(&action);
 }
 
-fn present(backend: &mut IosBackend, alert: &UIAlertController, presenter: &UIViewController) {
+fn present(
+    backend: &mut IosBackend,
+    alert: &UIAlertController,
+    presenter: &UIViewController,
+    done: Rc<Cell<bool>>,
+) {
     let _ = backend;
-    presenter.presentViewController_animated_completion(alert.as_super(), true, None);
+    super::common::present_and_wait(presenter, alert.as_super(), done);
 }
 
 pub(super) fn msgbox(backend: &mut IosBackend, kind: MsgBoxKind, title: &str, msg: &str) {
@@ -68,8 +73,7 @@ pub(super) fn msgbox(backend: &mut IosBackend, kind: MsgBoxKind, title: &str, ms
     let done = Rc::new(Cell::new(false));
     let ok = action_block(Rc::clone(&done), || {});
     add_action(&alert, "OK", UIAlertActionStyle::Default, &ok);
-    present(backend, &alert, &presenter);
-    super::common::spin_until(&done);
+    present(backend, &alert, &presenter, Rc::clone(&done));
     super::common::dismiss_controller(alert.as_super(), &presenter);
 }
 
@@ -91,8 +95,7 @@ pub(super) fn confirm(backend: &mut IosBackend, title: &str, msg: &str) -> bool 
     let cancel = action_block(Rc::clone(&done), || {});
     add_action(&alert, "OK", UIAlertActionStyle::Default, &ok);
     add_action(&alert, "Cancel", UIAlertActionStyle::Cancel, &cancel);
-    present(backend, &alert, &presenter);
-    super::common::spin_until(&done);
+    present(backend, &alert, &presenter, Rc::clone(&done));
     super::common::dismiss_controller(alert.as_super(), &presenter);
     accepted.get()
 }
@@ -148,8 +151,7 @@ pub(super) fn text(
     let cancel = action_block(Rc::clone(&done), || {});
     add_action(&alert, "OK", UIAlertActionStyle::Default, &ok);
     add_action(&alert, "Cancel", UIAlertActionStyle::Cancel, &cancel);
-    present(backend, &alert, &presenter);
-    super::common::spin_until(&done);
+    present(backend, &alert, &presenter, Rc::clone(&done));
     super::common::dismiss_controller(alert.as_super(), &presenter);
     let value = result.borrow_mut().take();
     value
@@ -192,8 +194,7 @@ pub(super) fn int(
     let cancel = action_block(Rc::clone(&done), || {});
     add_action(&alert, "OK", UIAlertActionStyle::Default, &ok);
     add_action(&alert, "Cancel", UIAlertActionStyle::Cancel, &cancel);
-    present(backend, &alert, &presenter);
-    super::common::spin_until(&done);
+    present(backend, &alert, &presenter, Rc::clone(&done));
     super::common::dismiss_controller(alert.as_super(), &presenter);
     result.get()
 }
@@ -240,8 +241,7 @@ pub(super) fn double(
     let cancel = action_block(Rc::clone(&done), || {});
     add_action(&alert, "OK", UIAlertActionStyle::Default, &ok);
     add_action(&alert, "Cancel", UIAlertActionStyle::Cancel, &cancel);
-    present(backend, &alert, &presenter);
-    super::common::spin_until(&done);
+    present(backend, &alert, &presenter, Rc::clone(&done));
     super::common::dismiss_controller(alert.as_super(), &presenter);
     result.get()
 }
@@ -288,8 +288,7 @@ pub(super) fn item(
         let cancel = action_block(Rc::clone(&done), || {});
         add_action(&alert, "OK", UIAlertActionStyle::Default, &ok);
         add_action(&alert, "Cancel", UIAlertActionStyle::Cancel, &cancel);
-        present(backend, &alert, &presenter);
-        super::common::spin_until(&done);
+        present(backend, &alert, &presenter, Rc::clone(&done));
         super::common::dismiss_controller(alert.as_super(), &presenter);
         return result.get();
     }
@@ -322,8 +321,7 @@ pub(super) fn item(
     let cancel = action_block(Rc::clone(&done), || {});
     add_action(&alert, "Cancel", UIAlertActionStyle::Cancel, &cancel);
     handlers.push(cancel);
-    present(backend, &alert, &presenter);
-    super::common::spin_until(&done);
+    present(backend, &alert, &presenter, Rc::clone(&done));
     super::common::dismiss_controller(alert.as_super(), &presenter);
     let chosen = result.get();
     // Keep the handlers alive until after the spin loop; UIKit copies them,

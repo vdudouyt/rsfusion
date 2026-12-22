@@ -3,9 +3,17 @@
 //! iOS is sandboxed: a picker hands back a security-scoped URL that is usually
 //! only valid while access is held. Every picked file/directory is copied into
 //! the app's temporary directory while the security scope is active and the
-//! stable local `PathBuf` is returned. Save/export creates a temporary file
-//! first (the picker requires an existing URL), exports it, and returns a
-//! stable local copy named after the chosen destination.
+//! stable local `PathBuf` is returned.
+//!
+//! `save_file_dialog` contract deviation: iOS has no `NSSavePanel` that returns
+//! a destination path the caller can write *after* the call. A
+//! `UIDocumentPickerViewController` export requires an existing file and copies
+//! a placeholder before the caller has data to write. Instead, this adapter
+//! returns a unique writable path in the app's Documents directory (falling
+//! back to the temporary directory when Documents is unavailable). The caller
+//! writes the file there; the app can later share/export that URL with
+//! `UIDocumentPickerViewController`. The requested extension is used for the
+//! suggested filename.
 //!
 //! Extension filters are parsed with the same `*.ext` tokenizer as the AppKit
 //! port. `UIDocumentPicker` takes UTIs rather than globs, so known groups are
@@ -16,13 +24,14 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{define_class, msg_send, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_foundation::{
-    NSArray, NSFileManager, NSObject, NSObjectProtocol, NSString, NSTemporaryDirectory, NSURL,
+    NSArray, NSFileManager, NSObject, NSObjectProtocol, NSSearchPathDirectory,
+    NSSearchPathDomainMask, NSSearchPathForDirectoriesInDomains, NSString, NSTemporaryDirectory,
+    NSURL,
 };
 #[allow(deprecated)]
 use objc2_ui_kit::UIDocumentPickerMode;
@@ -32,8 +41,6 @@ use objc2_ui_kit::{
 };
 
 use super::super::{support, IosBackend};
-
-static NEXT_FILE: AtomicU64 = AtomicU64::new(1);
 
 struct PickerDelegateIvars {
     url: Rc<RefCell<Option<Retained<NSURL>>>>,
@@ -54,6 +61,7 @@ define_class!(
     impl PickerDelegate {
         #[unsafe(method(documentPicker:didPickDocumentsAtURLs:))]
         fn did_pick(&self, _controller: &UIDocumentPickerViewController, urls: &NSArray<NSURL>) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let ivars = self.ivars();
                 if urls.count() > 0 {
@@ -65,12 +73,14 @@ define_class!(
 
         #[unsafe(method(documentPickerWasCancelled:))]
         fn cancelled(&self, _controller: &UIDocumentPickerViewController) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {});
             self.ivars().done.set(true);
         }
 
         #[unsafe(method(presentationControllerDidDismiss:))]
         fn did_dismiss(&self, _controller: &objc2_ui_kit::UIPresentationController) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {});
             self.ivars().done.set(true);
         }
@@ -112,50 +122,49 @@ pub(super) fn open(backend: &mut IosBackend, _title: &str, filter: &str) -> Opti
     Some(copied)
 }
 
-#[allow(deprecated)]
-pub(super) fn save(backend: &mut IosBackend, _title: &str, filter: &str) -> Option<PathBuf> {
-    let presenter = backend.top_presenter()?;
-    let mtm = backend.mtm();
+/// Return a unique writable sandbox path for the caller to write. iOS cannot
+/// hand back a future document-picker destination URL, so this deliberately
+/// avoids the misleading "export an empty placeholder" flow; see the module
+/// docs for the documented deviation.
+pub(super) fn save(backend: &mut IosBackend, title: &str, filter: &str) -> Option<PathBuf> {
+    let _ = backend;
     let extensions = parse_extensions(filter);
     let extension = extensions.first().map_or("dat", String::as_str);
-    let temp_dir = work_dir().join("export");
-    std::fs::create_dir_all(&temp_dir).ok()?;
-    let unique = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
-    let temp_path = temp_dir.join(format!(
-        "rsfusion-export-{}-{}.{}",
-        std::process::id(),
-        unique,
-        extension
-    ));
-    std::fs::write(&temp_path, b"").ok()?;
-    let temp_url = NSURL::fileURLWithPath(&support::ns_string(&temp_path.to_string_lossy()));
-    let urls = NSArray::from_retained_slice(&[temp_url]);
-    let picker =
-        UIDocumentPickerViewController::initForExportingURLs_asCopy(mtm.alloc(), &urls, true);
-    let Some(destination) = present(backend, &picker, &presenter) else {
-        let _ = std::fs::remove_file(&temp_path);
-        return None;
+    let stem = {
+        let cleaned: String = title
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let trimmed = cleaned.trim().trim_matches('.');
+        if trimmed.is_empty() {
+            "Untitled".to_string()
+        } else {
+            trimmed.to_string()
+        }
     };
-    let chosen_name = destination
-        .lastPathComponent()
-        .map(|name| name.to_string())
-        .filter(|name| !name.is_empty())
-        .or_else(|| {
-            temp_path
-                .file_name()
-                .map(|name| name.to_string_lossy().to_string())
-        })
-        .unwrap_or_else(|| "saved-file".to_string());
-    let export_dir = work_dir().join("exported");
-    std::fs::create_dir_all(&export_dir).ok()?;
-    let stable = unique_path(&export_dir, &chosen_name);
-    let copied = std::fs::copy(&temp_path, &stable).is_ok();
-    if copied {
-        let _ = std::fs::remove_file(&temp_path);
-        Some(stable)
-    } else {
-        Some(temp_path)
-    }
+    let filename = format!("{stem}.{extension}");
+    let directory = documents_dir().unwrap_or_else(work_dir);
+    std::fs::create_dir_all(&directory).ok()?;
+    Some(unique_path(&directory, &filename))
+}
+
+/// The app's Documents directory, the writable sandbox location exposed to the
+/// Files app when the app opts in.
+fn documents_dir() -> Option<PathBuf> {
+    let paths = NSSearchPathForDirectoriesInDomains(
+        NSSearchPathDirectory::DocumentDirectory,
+        NSSearchPathDomainMask::UserDomainMask,
+        true,
+    );
+    let first = paths.firstObject()?;
+    let path = first.to_string();
+    (!path.is_empty()).then(|| PathBuf::from(path))
 }
 
 #[allow(deprecated)]
@@ -188,11 +197,20 @@ fn present(
 ) -> Option<Retained<NSURL>> {
     let _ = backend;
     let mtm = MainThreadMarker::new()?;
+    if presenter
+        .viewIfLoaded()
+        .and_then(|view| view.window())
+        .is_none()
+        || presenter.presentedViewController().is_some()
+    {
+        return None;
+    }
     let url = Rc::new(RefCell::new(None));
     let done = Rc::new(Cell::new(false));
     let delegate = PickerDelegate::new(mtm, Rc::clone(&url), Rc::clone(&done));
     let delegate_ref = ProtocolObject::from_ref(&*delegate);
     picker.setDelegate(Some(delegate_ref));
+    picker.setModalInPresentation(true);
     // Once the presentation controller exists, also treat an interactive
     // swipe dismissal as cancellation so the nested loop cannot hang.
     // SAFETY: the delegate is retained on this stack frame for the whole
@@ -202,7 +220,10 @@ fn present(
             controller.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         }
     }
-    presenter.presentViewController_animated_completion(picker.as_super(), true, None);
+    {
+        let _busy = super::super::BackendBusyGuard::enter();
+        presenter.presentViewController_animated_completion(picker.as_super(), true, None);
+    }
     // SAFETY: same as above; the presentation controller may be created lazily
     // by `presentViewController:`.
     unsafe {
@@ -212,7 +233,7 @@ fn present(
             }
         }
     }
-    super::common::spin_until(&done);
+    super::common::spin_presented(picker.as_super(), &presenter, &done);
     picker.setDelegate(None);
     // SAFETY: clear the weak presentation delegate before dropping it.
     unsafe {

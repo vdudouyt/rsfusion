@@ -44,6 +44,7 @@ define_class!(
     impl ColorPickerCoordinator {
         #[unsafe(method(cancelTapped:))]
         fn cancel_tapped(&self, _sender: &objc2::runtime::AnyObject) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 *self.ivars().result.borrow_mut() = None;
             });
@@ -52,6 +53,7 @@ define_class!(
 
         #[unsafe(method(doneTapped:))]
         fn done_tapped(&self, _sender: &objc2::runtime::AnyObject) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let color = color_from_ui(&self.ivars().picker.selectedColor());
                 *self.ivars().result.borrow_mut() = Some(color);
@@ -66,6 +68,7 @@ define_class!(
             color: &UIColor,
             _continuously: bool,
         ) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 *self.ivars().last_color.borrow_mut() = Some(color_from_ui(color));
             });
@@ -73,6 +76,7 @@ define_class!(
 
         #[unsafe(method(colorPickerViewControllerDidFinish:))]
         fn did_finish(&self, controller: &UIColorPickerViewController) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let color = color_from_ui(&controller.selectedColor());
                 *self.ivars().result.borrow_mut() = Some(color);
@@ -155,8 +159,7 @@ pub(super) fn pick(backend: &mut IosBackend, initial: Color) -> Option<Color> {
     let nav = UINavigationController::initWithRootViewController(mtm.alloc(), &host);
     nav.setModalPresentationStyle(objc2_ui_kit::UIModalPresentationStyle::FormSheet);
     nav.setModalInPresentation(true);
-    presenter.presentViewController_animated_completion(nav.as_super(), true, None);
-    super::common::spin_until(&done);
+    super::common::present_and_wait(&presenter, nav.as_super(), Rc::clone(&done));
 
     picker.setDelegate(None);
     super::common::dismiss_controller(nav.as_super(), &presenter);

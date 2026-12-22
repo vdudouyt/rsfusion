@@ -4,9 +4,10 @@ use crate::tree::WidgetKind;
 use crate::types::{Color, QueryKind, Rect};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
+use objc2::Message;
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSNotification, NSString, NSValue};
-use objc2_ui_kit::{NSTextAlignment, UIColor, UIKeyboardFrameEndUserInfoKey, UIView};
+use objc2_ui_kit::{NSTextAlignment, UIColor, UIKeyboardFrameEndUserInfoKey, UIView, UIWindow};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 
@@ -104,11 +105,47 @@ pub(super) fn centered_frame(view: &UIView, rect: Rect) -> CGRect {
     frame
 }
 
+/// Retain an Objective-C receiver for the duration of a native callback.
+///
+/// UIKit's target/action and delegate references are often unretained. If a
+/// callback destroys its own widget (and the backend then drops the object), a
+/// local retain is what keeps `self` alive until the method frame returns.
+pub(super) fn retain_receiver<T: Message>(object: &T) -> Option<Retained<T>> {
+    // SAFETY: `object` is a live Objective-C object for the duration of this
+    // call; `Retained::retain` increments its retain count and returns an owned
+    // handle.
+    unsafe { Retained::retain(object as *const T as *mut T) }
+}
+
 /// Run an Objective-C callback body without letting a Rust panic unwind into
 /// Objective-C (which is undefined behaviour). Panics are reported to stderr by
-/// `panic_guard::guard`.
+/// `panic_guard::guard`. The scope also tells the backend's deferred teardown
+/// logic that a native method frame is still active.
 pub(super) fn guard_callback(f: impl FnOnce()) {
+    let _scope = super::CallbackScope::enter();
     let _ = crate::panic_guard::guard(f);
+}
+
+/// Value-returning counterpart of [`guard_callback`]: catches panics, returns
+/// `fallback` on failure, and participates in the callback-depth counter.
+pub(super) fn guard_callback_value<R>(fallback: impl FnOnce() -> R, f: impl FnOnce() -> R) -> R {
+    let _scope = super::CallbackScope::enter();
+    crate::panic_guard::guard(f).unwrap_or_else(fallback)
+}
+
+/// Convert a rectangle in screen coordinates (as carried by UIKit keyboard
+/// notifications) into `view`'s coordinate space.
+pub(super) fn screen_rect_to_view(rect: CGRect, view: &UIView) -> CGRect {
+    if let Some(window) = view.window() {
+        // `fromWindow: nil` converts from the screen coordinate space into the
+        // window's coordinate space; the second call converts from the window
+        // into the view. This matters on split-screen / floating keyboards
+        // where the window is not the whole screen.
+        let in_window = window.convertRect_fromWindow(rect, None::<&UIWindow>);
+        view.convertRect_fromView(in_window, Some(&window))
+    } else {
+        view.convertRect_fromView(rect, None)
+    }
 }
 
 /// Extract the ending keyboard frame from a keyboard notification's

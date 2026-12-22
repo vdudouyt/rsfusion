@@ -20,7 +20,7 @@ use objc2_ui_kit::{
 };
 
 use super::{support, IosBackend};
-use crate::tree::Event;
+use crate::tree::{EltId, Event};
 
 /// A centralized raw-backend handle stored in Objective-C callback ivars.
 ///
@@ -65,9 +65,27 @@ impl CallbackContext {
         }
         // SAFETY: the pointer was installed from `&mut IosBackend` / `*mut
         // IosBackend` on the main thread and is cleared in Drop before the
-        // backend storage is released. All UIKit callbacks run on the main
-        // thread, so no other borrow can be active.
+        // backend storage is released. Synchronous UIKit callbacks that can
+        // arrive during a short backend borrow use `defer` instead; event
+        // callbacks still re-enter through the shared runner contract documented
+        // in `ports::ios`.
         Some(f(unsafe { &mut *(backend as *mut IosBackend) }))
+    }
+
+    /// Run `f` now when no short backend call is active, otherwise queue it on
+    /// the backend's deferred main-queue queue with an alive check. Used for
+    /// callbacks UIKit can invoke synchronously from inside a backend call
+    /// (focus changes, layout, keyboard notifications, trait changes).
+    pub(super) fn defer(&self, f: impl FnOnce(&mut IosBackend) + 'static) -> bool {
+        if MainThreadMarker::new().is_none() {
+            return false;
+        }
+        let backend = self.backend.get();
+        if backend == 0 {
+            return false;
+        }
+        super::defer_backend_call(backend as *mut IosBackend, f);
+        true
     }
 }
 
@@ -87,6 +105,7 @@ define_class!(
     impl ActionTarget {
         #[unsafe(method(tap:))]
         fn tapped(&self, _sender: &AnyObject) {
+            let _retained_self = support::retain_receiver(self);
             let object = self as *const Self as usize;
             support::guard_callback(|| {
                 self.ivars().context.with(|backend| {
@@ -160,6 +179,7 @@ define_class!(
     impl TextChangedTarget {
         #[unsafe(method(textChanged:))]
         fn text_changed(&self, sender: &UITextField) {
+            let _retained_self = support::retain_receiver(self);
             let object = self as *const Self as usize;
             support::guard_callback(|| {
                 let text = sender
@@ -170,6 +190,9 @@ define_class!(
                     if backend.is_echoing() {
                         return;
                     }
+                    if let Some(id) = backend.id_of_target(object) {
+                        backend.texts.insert(id, text.clone());
+                    }
                     backend.fire_target_event(object, Event::TextChanged(text));
                 });
             });
@@ -177,12 +200,27 @@ define_class!(
 
         #[unsafe(method(editingDidBegin:))]
         fn editing_began(&self, sender: &UITextField) {
+            let _retained_self = support::retain_receiver(self);
             let object = self as *const Self as usize;
+            let field = sender.retain();
             support::guard_callback(|| {
-                self.ivars().context.with(|backend| {
+                self.ivars().context.defer(move |backend| {
                     if let Some(id) = backend.id_of_target(object) {
                         backend.on_widget_focus_begin(id);
-                        super::widgets::reapply_text_field_selection(backend, id, sender);
+                        super::widgets::reapply_text_field_selection(backend, id, &field);
+                    }
+                });
+            });
+        }
+
+        #[unsafe(method(editingDidEnd:))]
+        fn editing_ended(&self, _sender: &UITextField) {
+            let _retained_self = support::retain_receiver(self);
+            let object = self as *const Self as usize;
+            support::guard_callback(|| {
+                self.ivars().context.defer(move |backend| {
+                    if let Some(id) = backend.id_of_target(object) {
+                        backend.on_widget_focus_end(id);
                     }
                 });
             });
@@ -228,6 +266,7 @@ define_class!(
     impl DoneTarget {
         #[unsafe(method(done:))]
         fn done(&self, _sender: &AnyObject) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let _ = self.ivars().field.resignFirstResponder();
             });
@@ -264,6 +303,7 @@ define_class!(
     impl CheckBoxTarget {
         #[unsafe(method(checkBoxChanged:))]
         fn toggled(&self, sender: &UISwitch) {
+            let _retained_self = support::retain_receiver(self);
             let object = self as *const Self as usize;
             support::guard_callback(|| {
                 let checked = sender.isOn();
@@ -311,6 +351,7 @@ define_class!(
     impl SliderTarget {
         #[unsafe(method(sliderChanged:))]
         fn value_changed(&self, sender: &UISlider) {
+            let _retained_self = support::retain_receiver(self);
             let object = self as *const Self as usize;
             support::guard_callback(|| {
                 // The widget model is integral, matching the AppKit and Qt5
@@ -360,12 +401,16 @@ define_class!(
     impl TextAreaDelegate {
         #[unsafe(method(textViewDidChange:))]
         fn text_changed(&self, text_view: &UITextView) {
+            let _retained_self = support::retain_receiver(self);
             let object = self as *const Self as usize;
             support::guard_callback(|| {
                 let text = text_view.text().to_string();
                 self.ivars().context.with(|backend| {
                     if let Some(id) = backend.id_of_target(object) {
                         super::widgets::sync_text_placeholder(id);
+                        if !backend.is_echoing() {
+                            backend.texts.insert(id, text.clone());
+                        }
                     }
                     if backend.is_echoing() {
                         return;
@@ -377,11 +422,25 @@ define_class!(
 
         #[unsafe(method(textViewDidBeginEditing:))]
         fn text_view_began_editing(&self, _text_view: &UITextView) {
+            let _retained_self = support::retain_receiver(self);
             let object = self as *const Self as usize;
             support::guard_callback(|| {
-                self.ivars().context.with(|backend| {
+                self.ivars().context.defer(move |backend| {
                     if let Some(id) = backend.id_of_target(object) {
                         backend.on_widget_focus_begin(id);
+                    }
+                });
+            });
+        }
+
+        #[unsafe(method(textViewDidEndEditing:))]
+        fn text_view_ended_editing(&self, _text_view: &UITextView) {
+            let _retained_self = support::retain_receiver(self);
+            let object = self as *const Self as usize;
+            support::guard_callback(|| {
+                self.ivars().context.defer(move |backend| {
+                    if let Some(id) = backend.id_of_target(object) {
+                        backend.on_widget_focus_end(id);
                     }
                 });
             });
@@ -430,22 +489,24 @@ define_class!(
     impl KeyboardObserver {
         #[unsafe(method(keyboardFrameChanged:))]
         fn frame_changed(&self, notification: &NSNotification) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let Some(frame) = support::keyboard_end_frame(notification) else {
                     return;
                 };
                 self.ivars()
                     .context
-                    .with(|backend| backend.on_keyboard_frame(Some(frame)));
+                    .defer(move |backend| backend.on_keyboard_frame(Some(frame)));
             });
         }
 
         #[unsafe(method(keyboardHidden:))]
         fn hidden(&self, _notification: &NSNotification) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 self.ivars()
                     .context
-                    .with(|backend| backend.on_keyboard_frame(None));
+                    .defer(|backend| backend.on_keyboard_frame(None));
             });
         }
     }
@@ -510,8 +571,11 @@ define_class!(
     impl RootViewController {
         #[unsafe(method(viewDidLayoutSubviews))]
         fn view_did_layout_subviews(&self) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
-                self.ivars().context.with(|backend| backend.on_layout_change());
+                self.ivars()
+                    .context
+                    .defer(|backend| backend.on_layout_change());
             });
         }
 
@@ -521,37 +585,43 @@ define_class!(
             _size: CGSize,
             _coordinator: &ProtocolObject<dyn UIViewControllerTransitionCoordinator>,
         ) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 self.ivars()
                     .context
-                    .with(|backend| backend.on_interface_orientation_change());
+                    .defer(|backend| backend.on_interface_orientation_change());
             });
         }
 
         #[unsafe(method(traitCollectionDidChange:))]
         fn trait_collection_did_change(&self, _previous: Option<&UITraitCollection>) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let traits = self.traitCollection();
                 self.ivars()
                     .context
-                    .with(|backend| backend.on_trait_collection_change(Some(&traits)));
+                    .defer(move |backend| backend.on_trait_collection_change(Some(&traits)));
             });
         }
 
         #[unsafe(method_id(keyCommands))]
         fn key_commands(&self) -> Retained<NSArray<UIKeyCommand>> {
-            crate::panic_guard::guard(|| {
-                let commands = self.ivars().commands.try_borrow().ok();
-                match commands {
-                    Some(commands) => NSArray::from_retained_slice(&commands),
-                    None => NSArray::from_retained_slice(&[]),
-                }
-            })
-            .unwrap_or_else(|| NSArray::from_retained_slice(&[]))
+            let _retained_self = support::retain_receiver(self);
+            support::guard_callback_value(
+                || NSArray::from_retained_slice(&[]),
+                || {
+                    let commands = self.ivars().commands.try_borrow().ok();
+                    match commands {
+                        Some(commands) => NSArray::from_retained_slice(&commands),
+                        None => NSArray::from_retained_slice(&[]),
+                    }
+                },
+            )
         }
 
         #[unsafe(method(triggerKeyCommand:))]
         fn trigger_key_command(&self, sender: &UIKeyCommand) {
+            let _retained_self = support::retain_receiver(self);
             dispatch_key_command(sender, &self.ivars().context);
         }
     }
@@ -583,6 +653,7 @@ impl RootViewController {
 
 pub(super) struct DialogControllerIvars {
     context: CallbackContext,
+    id: EltId,
     commands: RefCell<Vec<Retained<UIKeyCommand>>>,
 }
 
@@ -599,30 +670,46 @@ define_class!(
     pub(super) struct DialogViewController;
 
     impl DialogViewController {
+        #[unsafe(method(viewDidLayoutSubviews))]
+        fn view_did_layout_subviews(&self) {
+            let _retained_self = support::retain_receiver(self);
+            support::guard_callback(|| {
+                let id = self.ivars().id;
+                self.ivars()
+                    .context
+                    .defer(move |backend| backend.on_dialog_layout_change(id));
+            });
+        }
+
         #[unsafe(method(traitCollectionDidChange:))]
         fn trait_collection_did_change(&self, _previous: Option<&UITraitCollection>) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let traits = self.traitCollection();
                 self.ivars()
                     .context
-                    .with(|backend| backend.on_trait_collection_change(Some(&traits)));
+                    .defer(move |backend| backend.on_trait_collection_change(Some(&traits)));
             });
         }
 
         #[unsafe(method_id(keyCommands))]
         fn key_commands(&self) -> Retained<NSArray<UIKeyCommand>> {
-            crate::panic_guard::guard(|| {
-                let commands = self.ivars().commands.try_borrow().ok();
-                match commands {
-                    Some(commands) => NSArray::from_retained_slice(&commands),
-                    None => NSArray::from_retained_slice(&[]),
-                }
-            })
-            .unwrap_or_else(|| NSArray::from_retained_slice(&[]))
+            let _retained_self = support::retain_receiver(self);
+            support::guard_callback_value(
+                || NSArray::from_retained_slice(&[]),
+                || {
+                    let commands = self.ivars().commands.try_borrow().ok();
+                    match commands {
+                        Some(commands) => NSArray::from_retained_slice(&commands),
+                        None => NSArray::from_retained_slice(&[]),
+                    }
+                },
+            )
         }
 
         #[unsafe(method(triggerKeyCommand:))]
         fn trigger_key_command(&self, sender: &UIKeyCommand) {
+            let _retained_self = support::retain_receiver(self);
             dispatch_key_command(sender, &self.ivars().context);
         }
     }
@@ -631,9 +718,14 @@ define_class!(
 );
 
 impl DialogViewController {
-    pub(super) fn new(mtm: MainThreadMarker, backend: *mut IosBackend) -> Retained<Self> {
+    pub(super) fn new(
+        mtm: MainThreadMarker,
+        backend: *mut IosBackend,
+        id: EltId,
+    ) -> Retained<Self> {
         let this = mtm.alloc::<Self>().set_ivars(DialogControllerIvars {
             context: CallbackContext::new(backend),
+            id,
             commands: RefCell::new(Vec::new()),
         });
         unsafe { msg_send![super(this), init] }
@@ -675,16 +767,12 @@ define_class!(
             _application: &UIApplication,
             _launch_options: Option<&NSDictionary<UIApplicationLaunchOptionsKey, AnyObject>>,
         ) -> bool {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 // UIApplication does not retain its delegate; keep one strong
                 // reference for the process lifetime while UIApplicationMain
                 // runs.
-                // SAFETY: `self` is a live Objective-C object during this
-                // callback; `Retained::retain` increments its retain count and
-                // returns an owned handle.
-                if let Some(retained) =
-                    unsafe { Retained::retain(self as *const Self as *mut Self) }
-                {
+                if let Some(retained) = support::retain_receiver(self) {
                     super::keep_delegate_alive(retained);
                 }
                 super::dispatch_pending_run();

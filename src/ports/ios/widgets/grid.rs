@@ -88,24 +88,21 @@ pub(super) fn parse_alignment(value: Option<&str>) -> NSTextAlignment {
 }
 
 /// `#rrggbb`, or `#aarrggbb` (the alpha is ignored: the cell's colours are
-/// opaque).
+/// opaque). Uses byte-slice validation so non-ASCII input cannot panic.
 fn parse_hex_color(value: &str) -> Option<Color> {
     let hex = value.strip_prefix('#')?;
-    let hex = if hex.len() == 8 { &hex[2..] } else { hex };
-    if hex.len() != 6 {
+    let hex = if hex.len() == 8 { hex.get(2..)? } else { hex };
+    if hex.len() != 6 || !hex.is_ascii() {
         return None;
     }
-    let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    let byte = |i: usize| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok();
     Some(Color::Custom(byte(0)?, byte(2)?, byte(4)?))
 }
 
 /// Collect the explicit row heights from the cells of `rows`. The last cell in
-/// a row carrying `rowheight=` wins, and a value equal to the table's default
-/// needs no override.
-pub(super) fn collect_row_heights(
-    rows: &[Vec<String>],
-    default: f64,
-) -> std::collections::HashMap<usize, i32> {
+/// a row carrying `rowheight=` wins. Explicit overrides are stored unfiltered
+/// so changing the table's default `RowHeight` later still honours them.
+pub(super) fn collect_row_heights(rows: &[Vec<String>]) -> std::collections::HashMap<usize, i32> {
     let mut heights = std::collections::HashMap::new();
     for (row, cells) in rows.iter().enumerate() {
         let mut height = None;
@@ -116,9 +113,7 @@ pub(super) fn collect_row_heights(
             }
         }
         if let Some(height) = height {
-            if height as f64 != default {
-                heights.insert(row, height);
-            }
+            heights.insert(row, height);
         }
     }
     heights
@@ -134,6 +129,7 @@ pub(super) fn make_cell(
     column_align: NSTextAlignment,
     wrap: bool,
     indent: f64,
+    default_fg: Option<Color>,
 ) -> Retained<UIView> {
     let width = width.max(1.0);
     let height = height.max(1.0);
@@ -185,6 +181,7 @@ pub(super) fn make_cell(
     };
     let color = markup
         .fg
+        .or(default_fg)
         .map(support::ui_color)
         .unwrap_or_else(UIColor::labelColor);
     // SAFETY: UIKit is main-thread-only and this runs on the main thread; the
@@ -272,15 +269,23 @@ pub(super) fn rebuild_header(
     total_width: f64,
     height: f64,
     show_grid: bool,
+    default_fg: Option<Color>,
+    default_bg: Option<Color>,
 ) {
     let existing = header.subviews();
     for index in 0..existing.count() {
         existing.objectAtIndex(index).removeFromSuperview();
     }
     let width = total_width.max(1.0);
-    header.setBackgroundColor(Some(&UIColor::systemGray5Color()));
+    let header_bg = default_bg
+        .map(support::ui_color)
+        .unwrap_or_else(UIColor::systemGray5Color);
+    header.setBackgroundColor(Some(&header_bg));
     header.setClipsToBounds(true);
     let font = UIFont::boldSystemFontOfSize(CELL_FONT_SIZE);
+    let header_fg = default_fg
+        .map(support::ui_color)
+        .unwrap_or_else(UIColor::labelColor);
     let mut x = 0.0;
     for (index, (text, align)) in labels.iter().enumerate() {
         let column_width = widths.get(index).copied().unwrap_or(0.0).max(0.0);
@@ -301,7 +306,7 @@ pub(super) fn rebuild_header(
         // SAFETY: main-thread UIKit calls; UILabel has no internal locking.
         unsafe {
             label.setFont(Some(&font));
-            label.setTextColor(Some(&UIColor::labelColor()));
+            label.setTextColor(Some(&header_fg));
         }
         header.addSubview(&label);
         x += column_width;
@@ -317,15 +322,17 @@ pub(super) fn rebuild_header(
             header.addSubview(&separator);
         }
     }
-    let bottom = UIView::initWithFrame(
-        mtm.alloc::<UIView>(),
-        CGRect::new(
-            CGPoint::new(0.0, (height - 0.5).max(0.0)),
-            CGSize::new(width, 0.5),
-        ),
-    );
-    bottom.setBackgroundColor(Some(&UIColor::separatorColor()));
-    header.addSubview(&bottom);
+    if show_grid {
+        let bottom = UIView::initWithFrame(
+            mtm.alloc::<UIView>(),
+            CGRect::new(
+                CGPoint::new(0.0, (height - 0.5).max(0.0)),
+                CGSize::new(width, 0.5),
+            ),
+        );
+        bottom.setBackgroundColor(Some(&UIColor::separatorColor()));
+        header.addSubview(&bottom);
+    }
 }
 
 /// Add a hairline separator at the right/bottom edge of a cell.

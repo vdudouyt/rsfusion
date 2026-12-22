@@ -4,6 +4,7 @@ use super::super::{support, IosBackend};
 use crate::tree::EltId;
 use crate::types::{PropKind, PropValue};
 use objc2::rc::Retained;
+use objc2_core_foundation::CGSize;
 use objc2_ui_kit::{NSTextAlignment, UILabel, UIView};
 
 pub(super) fn create(backend: &mut IosBackend, _id: EltId, parent: &UIView) -> Retained<UIView> {
@@ -31,7 +32,20 @@ pub(super) fn apply(
     value: &PropValue,
 ) -> bool {
     if let (PropKind::Geometry, PropValue::Rect(rect)) = (prop, value) {
-        view.setFrame(support::centered_frame(view, *rect));
+        // Measure against the assigned width so a wrapped multi-line label
+        // keeps its full height instead of being clipped to the single-line
+        // `intrinsicContentSize` that `centered_frame` uses for editors.
+        let mut frame = support::ui_rect(*rect);
+        if let Some(label) = view.downcast_ref::<UILabel>() {
+            let natural = label
+                .sizeThatFits(CGSize::new(frame.size.width, f64::MAX))
+                .height;
+            if natural.is_finite() && natural > 0.0 && frame.size.height > natural {
+                frame.origin.y += (frame.size.height - natural) / 2.0;
+                frame.size.height = natural;
+            }
+        }
+        view.setFrame(frame);
         return true;
     }
     let Some(label) = view.downcast_ref::<UILabel>() else {

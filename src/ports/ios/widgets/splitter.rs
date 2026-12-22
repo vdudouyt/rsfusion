@@ -63,11 +63,13 @@ define_class!(
             &self,
             _previous: Option<&objc2_ui_kit::UITraitCollection>,
         ) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| self.setNeedsDisplay());
         }
 
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _rect: CGRect) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let id = self.ivars().id;
                 let Some((vertical, applied, axis)) = SUPPORT.with(|support| {
@@ -518,6 +520,7 @@ fn apply_frames(
                 CGSize::new(cross, *width)
             };
             view.setFrame(CGRect::new(origin, size));
+            super::layout_after_frame_change(backend, *pane, view);
             if let Some(nested) = view.downcast_ref::<SplitterView>() {
                 reapply(backend, *pane, nested, false);
             }
@@ -818,6 +821,7 @@ define_class!(
     impl SplitterTarget {
         #[unsafe(method(panChanged:))]
         fn pan_changed(&self, sender: &UIPanGestureRecognizer) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let id = self.ivars().id;
                 let Some(view) = sender.view() else {
@@ -878,7 +882,8 @@ define_class!(
 
         #[unsafe(method(gestureRecognizerShouldBegin:))]
         fn should_begin(&self, recognizer: &UIGestureRecognizer) -> bool {
-            crate::panic_guard::guard(|| {
+            let _retained_self = support::retain_receiver(self);
+            support::guard_callback_value(|| false, || {
                 let id = self.ivars().id;
                 let Some(view) = recognizer.view() else {
                     return false;
@@ -889,7 +894,6 @@ define_class!(
                 let point = recognizer.locationInView(Some(&*view));
                 divider_at(id, point).is_some()
             })
-            .unwrap_or(false)
         }
     }
 

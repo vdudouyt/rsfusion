@@ -93,6 +93,7 @@ define_class!(
     impl DoubleSpinBoxTarget {
         #[unsafe(method(stepperChanged:))]
         fn stepper_changed(&self, sender: &UIStepper) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let id = self.ivars().id;
                 let value = sender.value();
@@ -107,6 +108,7 @@ define_class!(
 
         #[unsafe(method(textEnded:))]
         fn text_ended(&self, sender: &UITextField) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let id = self.ivars().id;
                 let text = sender

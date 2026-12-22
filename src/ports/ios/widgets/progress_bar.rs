@@ -104,6 +104,33 @@ pub(super) fn apply(
             }
             true
         }
+        (PropKind::FgColor, PropValue::Color(color)) => {
+            let tint = (*color != crate::types::Color::Inherit).then(|| support::ui_color(*color));
+            if let Some(bar) = bar_of(view) {
+                bar.setProgressTintColor(tint.as_deref());
+            }
+            if let Some(label) = label_of(view) {
+                // SAFETY: main-thread UIKit call; UILabel has no locking.
+                unsafe { label.setTextColor(tint.as_deref()) };
+            }
+            true
+        }
+        (PropKind::BgColor, PropValue::Color(color)) => {
+            if *color == crate::types::Color::Inherit {
+                view.setBackgroundColor(None);
+            } else {
+                view.setBackgroundColor(Some(&support::ui_color(*color)));
+            }
+            true
+        }
+        (PropKind::Enabled, PropValue::Bool(enabled)) => {
+            view.setUserInteractionEnabled(*enabled);
+            view.setAlpha(if *enabled { 1.0 } else { 0.4 });
+            if let Some(label) = label_of(view) {
+                label.setEnabled(*enabled);
+            }
+            true
+        }
         _ => false,
     }
 }

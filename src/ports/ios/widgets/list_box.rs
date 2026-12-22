@@ -77,11 +77,12 @@ define_class!(
     impl ListBoxTarget {
         #[unsafe(method(tableView:numberOfRowsInSection:))]
         fn number_of_rows(&self, _table: &UITableView, _section: isize) -> isize {
+            let _retained_self = support::retain_receiver(self);
             let id = self.ivars().id;
-            crate::panic_guard::guard(|| {
-                with_state(id, |state| state.rows.len() as isize)
-            })
-            .unwrap_or(0)
+            support::guard_callback_value(
+                || 0,
+                || with_state(id, |state| state.rows.len() as isize),
+            )
         }
 
         #[allow(deprecated)]
@@ -91,9 +92,18 @@ define_class!(
             table: &UITableView,
             index_path: &NSIndexPath,
         ) -> Retained<UITableViewCell> {
+            let _retained_self = support::retain_receiver(self);
             let id = self.ivars().id;
             let mtm = self.ivars().mtm;
-            crate::panic_guard::guard(|| {
+            support::guard_callback_value(
+                || {
+                    UITableViewCell::initWithStyle_reuseIdentifier(
+                        mtm.alloc::<UITableViewCell>(),
+                        UITableViewCellStyle::Default,
+                        None,
+                    )
+                },
+                || {
                 let row = index_path.row();
                 let text = usize::try_from(row)
                     .ok()
@@ -125,19 +135,14 @@ define_class!(
                     // SAFETY: main-thread UIKit call; UILabel has no locking.
                     unsafe { label.setTextColor(Some(&color)) };
                 }
-                cell
-            })
-            .unwrap_or_else(|| {
-                UITableViewCell::initWithStyle_reuseIdentifier(
-                    mtm.alloc::<UITableViewCell>(),
-                    UITableViewCellStyle::Default,
-                    None,
-                )
-            })
+                    cell
+                },
+            )
         }
 
         #[unsafe(method(tableView:didSelectRowAtIndexPath:))]
         fn did_select_row(&self, _table: &UITableView, index_path: &NSIndexPath) {
+            let _retained_self = support::retain_receiver(self);
             let object = self as *const Self as usize;
             support::guard_callback(|| {
                 let row = index_path.row();

@@ -147,6 +147,18 @@ impl SelfDrawnIvars {
         // run on the main thread.
         f(unsafe { &mut *(backend as *mut IosBackend) }, self.id);
     }
+
+    fn defer(&self, f: impl FnOnce(&mut IosBackend, EltId) + 'static) {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        let backend = self.backend.get();
+        if backend == 0 {
+            return;
+        }
+        let id = self.id;
+        super::super::defer_backend_call(backend as *mut IosBackend, move |backend| f(backend, id));
+    }
 }
 
 struct SelfDrawnPositionIvars {
@@ -256,35 +268,45 @@ define_class!(
 
         #[unsafe(method(becomeFirstResponder))]
         fn become_first_responder(&self) -> bool {
-            crate::panic_guard::guard(|| {
-                // SAFETY: `super(self)` dispatches to `UIView`'s/`UIResponder`'s
-                // implementation of the same selector on the main thread.
-                let became: bool = unsafe { msg_send![super(self), becomeFirstResponder] };
-                if became {
-                    self.ivars().with(|backend, id| {
-                        backend.on_widget_focus_begin(id);
-                        backend.fire_event(id, Event::Input(InputEvent::Focus(true)));
-                    });
-                }
-                became
-            })
-            .unwrap_or(false)
+            let _retained_self = support::retain_receiver(self);
+            support::guard_callback_value(
+                || false,
+                || {
+                    // SAFETY: `super(self)` dispatches to `UIView`'s/`UIResponder`'s
+                    // implementation of the same selector on the main thread.
+                    let became: bool = unsafe { msg_send![super(self), becomeFirstResponder] };
+                    if became {
+                        self.ivars().defer(|backend, id| {
+                            if backend.widgets.contains_key(&id) {
+                                backend.on_widget_focus_begin(id);
+                                backend.fire_event(id, Event::Input(InputEvent::Focus(true)));
+                            }
+                        });
+                    }
+                    became
+                },
+            )
         }
 
         #[unsafe(method(resignFirstResponder))]
         fn resign_first_responder(&self) -> bool {
-            crate::panic_guard::guard(|| {
-                // SAFETY: as above, forwarding the same selector to UIKit.
-                let resigned: bool = unsafe { msg_send![super(self), resignFirstResponder] };
-                if resigned {
-                    self.ivars().with(|backend, id| {
-                        backend.fire_event(id, Event::Input(InputEvent::Focus(false)));
-                        backend.on_widget_focus_end(id);
-                    });
-                }
-                resigned
-            })
-            .unwrap_or(false)
+            let _retained_self = support::retain_receiver(self);
+            support::guard_callback_value(
+                || false,
+                || {
+                    // SAFETY: as above, forwarding the same selector to UIKit.
+                    let resigned: bool = unsafe { msg_send![super(self), resignFirstResponder] };
+                    if resigned {
+                        self.ivars().defer(|backend, id| {
+                            if backend.widgets.contains_key(&id) {
+                                backend.fire_event(id, Event::Input(InputEvent::Focus(false)));
+                                backend.on_widget_focus_end(id);
+                            }
+                        });
+                    }
+                    resigned
+                },
+            )
         }
 
         #[unsafe(method(traitCollectionDidChange:))]
@@ -292,11 +314,13 @@ define_class!(
             &self,
             _previous: Option<&objc2_ui_kit::UITraitCollection>,
         ) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| self.setNeedsDisplay());
         }
 
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _rect: CGRect) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let id = self.ivars().id;
                 let theme = crate::theme::cached_shared();
@@ -311,6 +335,7 @@ define_class!(
 
         #[unsafe(method(touchesBegan:withEvent:))]
         fn touches_began(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let _ = self.becomeFirstResponder();
                 if self.ivars().active_touch.get() != 0 {
@@ -334,6 +359,7 @@ define_class!(
 
         #[unsafe(method(touchesMoved:withEvent:))]
         fn touches_moved(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let active = self.ivars().active_touch.get();
                 if active == 0 {
@@ -351,6 +377,7 @@ define_class!(
 
         #[unsafe(method(touchesEnded:withEvent:))]
         fn touches_ended(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 self.finish_touch(touches);
             });
@@ -358,6 +385,7 @@ define_class!(
 
         #[unsafe(method(touchesCancelled:withEvent:))]
         fn touches_cancelled(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 self.finish_touch(touches);
             });
@@ -365,6 +393,7 @@ define_class!(
 
         #[unsafe(method(pressesBegan:withEvent:))]
         fn presses_began(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let list = presses.allObjects();
                 let mut handled = false;
@@ -415,6 +444,7 @@ define_class!(
 
         #[unsafe(method(handleTwoFingerPan:))]
         fn two_finger_pan(&self, sender: &UIPanGestureRecognizer) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 if sender.state() != objc2_ui_kit::UIGestureRecognizerState::Changed {
                     return;
@@ -445,6 +475,7 @@ define_class!(
 
         #[unsafe(method(insertText:))]
         fn insert_text(&self, text: &NSString) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let text = text.to_string();
                 let had_marked = self.ivars().marked_len.get() > 0;
@@ -469,6 +500,7 @@ define_class!(
 
         #[unsafe(method(deleteBackward))]
         fn delete_backward(&self) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let len = self.ivars().doc_len.get();
                 if len > 0 {
@@ -489,6 +521,7 @@ define_class!(
 
         #[unsafe(method(replaceRange:withText:))]
         fn replace_range_with_text(&self, range: &UITextRange, text: &NSString) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let (start, end) = range_of(range);
                 let removed = end.saturating_sub(start).max(0) as usize;
@@ -530,6 +563,7 @@ define_class!(
 
         #[unsafe(method(setSelectedTextRange:))]
         fn set_selected_text_range(&self, selected_range: Option<&UITextRange>) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let (start, end) = selected_range.map(range_of).unwrap_or((0, 0));
                 let max = self.ivars().doc_len.get() as NSInteger;
@@ -575,6 +609,7 @@ define_class!(
             marked_text: Option<&NSString>,
             selected_range: NSRange,
         ) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let text = marked_text
                     .map(|text| text.to_string())
@@ -600,6 +635,7 @@ define_class!(
 
         #[unsafe(method(unmarkText))]
         fn unmark_text(&self) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 self.ivars().marked_len.set(0);
                 self.ivars().preedit.borrow_mut().clear();
@@ -732,6 +768,7 @@ define_class!(
             &self,
             input_delegate: Option<&ProtocolObject<dyn UITextInputDelegate>>,
         ) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let retained = input_delegate.and_then(|delegate| {
                     // SAFETY: `delegate` is a live Objective-C object during
@@ -827,12 +864,21 @@ define_class!(
 
         #[unsafe(method(firstRectForRange:))]
         fn first_rect_for_range(&self, _range: &UITextRange) -> CGRect {
+            let _retained_self = support::retain_receiver(self);
             guarded(
                 || CGRect::new(CGPoint::new(4.0, 4.0), CGSize::new(1.0, 18.0)),
                 || {
                     let bounds = self.bounds();
                     let y = (bounds.size.height - 22.0).max(4.0);
-                    CGRect::new(CGPoint::new(4.0, y), CGSize::new(1.0, 18.0))
+                    let local = CGRect::new(CGPoint::new(4.0, y), CGSize::new(1.0, 18.0));
+                    // UIKit expects firstRectForRange in screen coordinates (for
+                    // IME candidate placement); convert local -> window -> screen.
+                    if let Some(window) = self.window() {
+                        let in_window = self.convertRect_toView(local, None);
+                        window.convertRect_toWindow(in_window, None)
+                    } else {
+                        local
+                    }
                 },
             )
         }
@@ -909,7 +955,7 @@ define_class!(
 /// Small helper for value-returning native callbacks: catch panics and return
 /// a caller-supplied fallback instead of unwinding through Objective-C.
 fn guarded<R>(fallback: impl FnOnce() -> R, f: impl FnOnce() -> R) -> R {
-    crate::panic_guard::guard(f).unwrap_or_else(fallback)
+    support::guard_callback_value(fallback, f)
 }
 
 fn find_touch(touches: &NSSet<UITouch>, pointer: usize) -> Option<Retained<UITouch>> {

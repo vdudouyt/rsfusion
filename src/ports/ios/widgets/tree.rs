@@ -16,14 +16,14 @@
 //! view with `cancelsTouchesInView = false`, so scrolling and touch inertia
 //! work normally. Callback bodies are wrapped in `guard_callback`.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use super::super::targets::{self, CallbackContext};
 use super::super::{support, IosBackend};
 use super::grid::{self, HEADER_HEIGHT};
 use crate::tree::{EltId, Event};
-use crate::types::{PropKind, PropValue, QueryKind};
+use crate::types::{Color, PropKind, PropValue, QueryKind};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
@@ -66,6 +66,10 @@ struct TreeState {
     show_grid: bool,
     row_height: f64,
     scrollbar: bool,
+    /// Tree-level colours from `fgcolor=`/`bgcolor=`; cell markup overrides
+    /// them per cell.
+    fg: Option<Color>,
+    bg: Option<Color>,
     /// Selected visible row indexes (which equal node indexes while every
     /// parent is open).
     selected_nodes: Vec<usize>,
@@ -91,6 +95,8 @@ impl TreeState {
             show_grid: false,
             row_height: 24.0,
             scrollbar: true,
+            fg: None,
+            bg: None,
             selected_nodes: Vec::new(),
             document: None,
             header_view: None,
@@ -118,60 +124,6 @@ fn with_state<R>(id: EltId, f: impl FnOnce(&mut TreeState) -> R) -> R {
     })
 }
 
-struct TreeScrollIvars {
-    backend: Cell<usize>,
-    id: EltId,
-}
-
-define_class!(
-    /// Scroll view that refits its outline whenever its frame changes.
-    // SAFETY: `UIScrollView` is main-thread-only, the class has no `Drop`, and
-    // the ivars are a raw backend handle cleared in `detach` plus the node id.
-    #[unsafe(super(UIScrollView))]
-    #[thread_kind = MainThreadOnly]
-    #[ivars = TreeScrollIvars]
-    struct TreeScroll;
-
-    impl TreeScroll {
-        #[unsafe(method(setFrame:))]
-        fn set_frame(&self, frame: CGRect) {
-            let _: () = unsafe { msg_send![super(self), setFrame: frame] };
-            support::guard_callback(|| {
-                if objc2::MainThreadMarker::new().is_none() {
-                    return;
-                }
-                let backend = self.ivars().backend.get();
-                if backend == 0 {
-                    return;
-                }
-                // SAFETY: the backend pointer is installed from `&mut
-                // IosBackend` on the main thread and cleared before drop; the
-                // callback runs on the main thread.
-                let backend = unsafe { &mut *(backend as *mut IosBackend) };
-                let scroll: &UIScrollView = self;
-                layout_tree(backend, self.ivars().id, scroll);
-            });
-        }
-    }
-
-    unsafe impl NSObjectProtocol for TreeScroll {}
-);
-
-impl TreeScroll {
-    fn new(mtm: MainThreadMarker, backend: *mut IosBackend, id: EltId) -> Retained<Self> {
-        let this = mtm.alloc::<Self>().set_ivars(TreeScrollIvars {
-            backend: Cell::new(backend as usize),
-            id,
-        });
-        unsafe {
-            msg_send![
-                super(this),
-                initWithFrame: CGRect::new(CGPoint::ZERO, CGSize::ZERO)
-            ]
-        }
-    }
-}
-
 struct TreeTargetIvars {
     context: CallbackContext,
     id: EltId,
@@ -189,16 +141,19 @@ define_class!(
     impl TreeTarget {
         #[unsafe(method(rowTapped:))]
         fn row_tapped(&self, sender: &UITapGestureRecognizer) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| self.handle_tap(sender, false));
         }
 
         #[unsafe(method(rowDoubleTapped:))]
         fn row_double_tapped(&self, sender: &UITapGestureRecognizer) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| self.handle_tap(sender, true));
         }
 
         #[unsafe(method(rowLongPressed:))]
         fn row_long_pressed(&self, sender: &UILongPressGestureRecognizer) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 if sender.state() != UIGestureRecognizerState::Began {
                     return;
@@ -243,6 +198,7 @@ define_class!(
 
         #[unsafe(method(scrollViewDidScroll:))]
         fn scroll_view_did_scroll(&self, scroll_view: &UIScrollView) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 pin_header(self.ivars().id, scroll_view);
             });
@@ -254,7 +210,8 @@ define_class!(
             _recognizer: &UIGestureRecognizer,
             touch: &UITouch,
         ) -> bool {
-            crate::panic_guard::guard(|| {
+            let _retained_self = support::retain_receiver(self);
+            support::guard_callback_value(|| true, || {
                 let mut view = touch.view();
                 while let Some(current) = view {
                     if current.downcast_ref::<UIControl>().is_some() {
@@ -264,7 +221,6 @@ define_class!(
                 }
                 true
             })
-            .unwrap_or(true)
         }
     }
 
@@ -565,6 +521,8 @@ struct LayoutData {
     header: bool,
     show_grid: bool,
     row_height: f64,
+    fg: Option<Color>,
+    bg: Option<Color>,
     selected_nodes: Vec<usize>,
     document: Retained<UIView>,
     header_view: Retained<UIView>,
@@ -585,6 +543,8 @@ fn take_layout_data(id: EltId) -> Option<LayoutData> {
             header: state.header,
             show_grid: state.show_grid,
             row_height: state.row_height,
+            fg: state.fg,
+            bg: state.bg,
             selected_nodes: state.selected_nodes.clone(),
             document,
             header_view,
@@ -593,12 +553,13 @@ fn take_layout_data(id: EltId) -> Option<LayoutData> {
     })
 }
 
-fn layout_tree(backend: &mut IosBackend, id: EltId, scroll: &UIScrollView) {
+fn layout_tree(backend: &IosBackend, id: EltId, scroll: &UIScrollView) {
     let Some(data) = take_layout_data(id) else {
         return;
     };
     for row_view in &data.old_rows {
         row_view.removeFromSuperview();
+        super::super::retire_native_object(row_view.clone());
     }
     let mtm = backend.mtm();
     let viewport = scroll.bounds().size;
@@ -634,7 +595,9 @@ fn layout_tree(backend: &mut IosBackend, id: EltId, scroll: &UIScrollView) {
             &widths,
             doc_width,
             header_height,
-            true,
+            data.show_grid,
+            data.fg,
+            data.bg,
         );
     }
 
@@ -649,6 +612,8 @@ fn layout_tree(backend: &mut IosBackend, id: EltId, scroll: &UIScrollView) {
         let selected = !data.no_selection && data.selected_nodes.contains(&index);
         if selected {
             row_view.setBackgroundColor(Some(&UIColor::secondarySystemFillColor()));
+        } else if let Some(bg) = data.bg {
+            row_view.setBackgroundColor(Some(&support::ui_color(bg)));
         } else if data.show_grid && index % 2 == 1 {
             row_view.setBackgroundColor(Some(&UIColor::systemGray6Color()));
         }
@@ -673,6 +638,7 @@ fn layout_tree(backend: &mut IosBackend, id: EltId, scroll: &UIScrollView) {
                 NSTextAlignment::Left,
                 false,
                 indent,
+                data.fg,
             );
             cell.setFrame(CGRect::new(
                 CGPoint::new(x, 0.0),
@@ -686,6 +652,13 @@ fn layout_tree(backend: &mut IosBackend, id: EltId, scroll: &UIScrollView) {
     }
     data.document.bringSubviewToFront(&data.header_view);
 
+    if let Some(bg) = data.bg {
+        data.document
+            .setBackgroundColor(Some(&support::ui_color(bg)));
+    } else {
+        data.document
+            .setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+    }
     let document_size = CGSize::new(doc_width, doc_height);
     data.document
         .setFrame(CGRect::new(CGPoint::ZERO, document_size));
@@ -745,15 +718,18 @@ fn update_tree_selection(id: EltId) {
             state.selected_nodes.clone(),
             state.no_selection,
             state.show_grid,
+            state.bg,
         ))
     });
-    let Some((row_views, selected_nodes, no_selection, show_grid)) = data else {
+    let Some((row_views, selected_nodes, no_selection, show_grid, bg)) = data else {
         return;
     };
     for (index, row_view) in row_views.iter().enumerate() {
         let selected = !no_selection && selected_nodes.contains(&index);
         if selected {
             row_view.setBackgroundColor(Some(&UIColor::secondarySystemFillColor()));
+        } else if let Some(bg) = bg {
+            row_view.setBackgroundColor(Some(&support::ui_color(bg)));
         } else if show_grid && index % 2 == 1 {
             row_view.setBackgroundColor(Some(&UIColor::systemGray6Color()));
         } else {
@@ -767,7 +743,10 @@ pub(super) fn create(backend: &mut IosBackend, id: EltId, parent: &UIView) -> Re
         trees.borrow_mut().insert(id, TreeState::new());
     });
     let mtm = backend.mtm();
-    let scroll = TreeScroll::new(mtm, backend as *mut IosBackend, id);
+    let scroll = UIScrollView::initWithFrame(
+        mtm.alloc::<UIScrollView>(),
+        CGRect::new(CGPoint::ZERO, CGSize::ZERO),
+    );
     let scroll_view: &UIScrollView = &scroll;
     scroll_view
         .setContentInsetAdjustmentBehavior(UIScrollViewContentInsetAdjustmentBehavior::Never);
@@ -843,7 +822,7 @@ pub(super) fn create(backend: &mut IosBackend, id: EltId, parent: &UIView) -> Re
     backend.retain_target(id, target);
 
     parent.addSubview(&scroll);
-    Retained::into_super(Retained::into_super(scroll))
+    Retained::into_super(scroll)
 }
 
 pub(super) fn apply(
@@ -857,6 +836,11 @@ pub(super) fn apply(
         return false;
     };
     match (prop, value) {
+        (PropKind::Geometry, PropValue::Rect(rect)) => {
+            view.setFrame(support::ui_rect(*rect));
+            layout_tree(backend, id, scroll);
+            true
+        }
         // `<Column name="…" weight="…"/>` children: a name and a share of the
         // width. Without columns a row still gets one blank column per cell.
         (PropKind::Tabs, PropValue::Rows(columns)) => {
@@ -870,13 +854,28 @@ pub(super) fn apply(
         }
         // Each row is `[depth, cell0, cell1, …]`; the depth cell is not text.
         (PropKind::Rows, PropValue::Rows(rows)) => {
+            let selected_top_rows: Vec<usize> = {
+                let mut rows: Vec<usize> = with_state(id, |state| {
+                    state
+                        .selected_nodes
+                        .iter()
+                        .filter_map(|&index| state.nodes.get(index).map(|node| node.top))
+                        .collect()
+                });
+                rows.sort_unstable();
+                rows.dedup();
+                rows
+            };
             let (nodes, roots, widest) = build_nodes(rows);
             with_state(id, |state| {
                 state.nodes = nodes;
                 state.roots = roots;
                 state.widest = widest;
                 state.column_count = state.columns.len().max(widest);
-                state.selected_nodes.clear();
+                state.selected_nodes = selected_top_rows
+                    .into_iter()
+                    .filter_map(|row| state.roots.get(row).copied())
+                    .collect();
             });
             layout_tree(backend, id, scroll);
             true
@@ -919,6 +918,20 @@ pub(super) fn apply(
             layout_tree(backend, id, scroll);
             true
         }
+        (PropKind::FgColor, PropValue::Color(color)) => {
+            with_state(id, |state| {
+                state.fg = (*color != Color::Inherit).then_some(*color);
+            });
+            layout_tree(backend, id, scroll);
+            true
+        }
+        (PropKind::BgColor, PropValue::Color(color)) => {
+            with_state(id, |state| {
+                state.bg = (*color != Color::Inherit).then_some(*color);
+            });
+            layout_tree(backend, id, scroll);
+            true
+        }
         (PropKind::NoSelection, PropValue::Bool(no_selection)) => {
             with_state(id, |state| state.no_selection = *no_selection);
             let previous = backend.suppress_echo;
@@ -948,24 +961,27 @@ pub(super) fn query(
     })
 }
 
+/// Re-run the tree's column/document layout after a parent directly changed its
+/// frame (for example a splitter pane resize), without a `setFrame:` callback.
+pub(super) fn layout_if_tree(backend: &IosBackend, id: EltId, view: &UIView) {
+    if let Some(scroll) = view.downcast_ref::<UIScrollView>() {
+        layout_tree(backend, id, scroll);
+    }
+}
+
 pub(super) fn forget(id: EltId) {
     TREES.with(|trees| {
         let state = trees.borrow_mut().remove(&id);
         if let Some(state) = state {
             for row_view in &state.row_views {
                 row_view.removeFromSuperview();
+                super::super::retire_native_object(row_view.clone());
             }
             if let Some(header) = &state.header_view {
                 header.removeFromSuperview();
             }
         }
     });
-}
-
-pub(super) fn detach(view: &UIView) {
-    if let Some(scroll) = view.downcast_ref::<TreeScroll>() {
-        scroll.ivars().backend.set(0);
-    }
 }
 
 pub(super) fn clear() {

@@ -26,7 +26,10 @@ use objc2_ui_kit::{
     NSAttributedStringDocumentAttributeKey, NSAttributedStringDocumentFormats,
     NSAttributedStringDocumentReadingOptionKey, NSDocumentTypeDocumentAttribute,
     NSDocumentTypeDocumentOption, NSHTMLTextDocumentType, UIColor, UIDataDetectorTypes,
-    UIEdgeInsets, UIFont, UIScrollViewDelegate, UITextView, UITextViewDelegate, UIView,
+    UIEdgeInsets, UIFont, UIScrollViewDelegate, UITextAutocapitalizationType,
+    UITextAutocorrectionType, UITextInputTraits, UITextSmartDashesType,
+    UITextSmartInsertDeleteType, UITextSmartQuotesType, UITextSpellCheckingType, UITextView,
+    UITextViewDelegate, UIView,
 };
 
 struct RichTextAreaDelegateIvars {
@@ -47,6 +50,7 @@ define_class!(
     impl RichTextAreaDelegate {
         #[unsafe(method(textViewDidChange:))]
         fn text_changed(&self, text_view: &UITextView) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let attributed = text_view.attributedText();
                 let html = html_from(&attributed);
@@ -65,6 +69,34 @@ define_class!(
             });
         }
 
+        #[unsafe(method(textViewDidBeginEditing:))]
+        fn text_view_began_editing(&self, _text_view: &UITextView) {
+            let _retained_self = support::retain_receiver(self);
+            let object = self as *const Self as usize;
+            let id = self.ivars().id;
+            support::guard_callback(|| {
+                self.ivars().context.defer(move |backend| {
+                    if backend.id_of_target(object) == Some(id) {
+                        backend.on_widget_focus_begin(id);
+                    }
+                });
+            });
+        }
+
+        #[unsafe(method(textViewDidEndEditing:))]
+        fn text_view_ended_editing(&self, _text_view: &UITextView) {
+            let _retained_self = support::retain_receiver(self);
+            let object = self as *const Self as usize;
+            let id = self.ivars().id;
+            support::guard_callback(|| {
+                self.ivars().context.defer(move |backend| {
+                    if backend.id_of_target(object) == Some(id) {
+                        backend.on_widget_focus_end(id);
+                    }
+                });
+            });
+        }
+
         // UIKit replaced this with `primaryActionForTextItem:`, but the older
         // delegate hook is still consulted and avoids pulling in the newer
         // UITextItem/UIMenu surface just to open a link.
@@ -76,7 +108,8 @@ define_class!(
             url: &NSURL,
             _character_range: NSRange,
         ) -> bool {
-            let _ = crate::panic_guard::guard(|| {
+            let _retained_self = support::retain_receiver(self);
+            support::guard_callback(|| {
                 if let Some(text) = url.absoluteString() {
                     super::super::open_url(&text.to_string());
                 }
@@ -122,6 +155,12 @@ pub(super) fn create(backend: &mut IosBackend, id: EltId, parent: &UIView) -> Re
     text.setAllowsEditingTextAttributes(true);
     text.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
     text.setFont(Some(&UIFont::systemFontOfSize(17.0)));
+    UITextInputTraits::setAutocorrectionType(&*text, UITextAutocorrectionType::No);
+    UITextInputTraits::setAutocapitalizationType(&*text, UITextAutocapitalizationType::None);
+    UITextInputTraits::setSpellCheckingType(&*text, UITextSpellCheckingType::No);
+    UITextInputTraits::setSmartQuotesType(&*text, UITextSmartQuotesType::No);
+    UITextInputTraits::setSmartDashesType(&*text, UITextSmartDashesType::No);
+    UITextInputTraits::setSmartInsertDeleteType(&*text, UITextSmartInsertDeleteType::No);
     text.setTextContainerInset(UIEdgeInsets {
         top: 4.0,
         left: 4.0,

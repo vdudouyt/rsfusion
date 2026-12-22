@@ -171,11 +171,13 @@ define_class!(
             &self,
             _previous: Option<&objc2_ui_kit::UITraitCollection>,
         ) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| self.setNeedsDisplay());
         }
 
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _rect: CGRect) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let id = self.ivars().id;
                 let Some(state) = SCROLL_BARS.with(|bars| bars.borrow().get(&id).copied()) else {
@@ -242,6 +244,7 @@ define_class!(
     impl ScrollBarTarget {
         #[unsafe(method(panChanged:))]
         fn pan_changed(&self, sender: &UIPanGestureRecognizer) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let id = self.ivars().id;
                 let Some(view) = sender.view() else {
@@ -290,11 +293,15 @@ define_class!(
                     if self.ivars().last_value.get() == Some(value) {
                         return;
                     }
+                    // Move the thumb immediately; do not wait for the model
+                    // echo (the widget may be unbound or the model may clamp).
+                    with_state(id, |state| state.value = value);
+                    view.setNeedsDisplay();
+                    self.ivars().last_value.set(Some(value));
                     self.ivars().context.with(|backend| {
                         if backend.is_echoing() {
                             return;
                         }
-                        self.ivars().last_value.set(Some(value));
                         backend.fire_event(id, Event::ValueChanged(value));
                     });
                     return;
@@ -311,6 +318,7 @@ define_class!(
 
         #[unsafe(method(trackTapped:))]
         fn track_tapped(&self, sender: &UITapGestureRecognizer) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let id = self.ivars().id;
                 let Some(view) = sender.view() else {
@@ -332,6 +340,8 @@ define_class!(
                 } else {
                     return;
                 };
+                with_state(id, |state| state.value = value);
+                view.setNeedsDisplay();
                 self.ivars().context.with(|backend| {
                     if backend.is_echoing() {
                         return;

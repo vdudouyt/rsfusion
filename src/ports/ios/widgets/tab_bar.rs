@@ -50,6 +50,7 @@ define_class!(
     impl TabBarTarget {
         #[unsafe(method(tabChanged:))]
         fn tab_changed(&self, sender: &UISegmentedControl) {
+            let _retained_self = support::retain_receiver(self);
             let object = self as *const Self as usize;
             support::guard_callback(|| {
                 let index = sender.selectedSegmentIndex();
@@ -59,6 +60,11 @@ define_class!(
                 self.ivars().context.with(|backend| {
                     if backend.is_echoing() {
                         return;
+                    }
+                    if let Some(id) = backend.id_of_target(object) {
+                        TAB_SELECTED.with(|selected| {
+                            selected.borrow_mut().insert(id, index as i64);
+                        });
                     }
                     backend.fire_target_event(object, Event::TabChanged(index as usize));
                 });

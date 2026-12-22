@@ -99,8 +99,7 @@ pub(super) fn show(backend: &mut IosBackend, items: &[MenuItem]) -> Option<usize
     alert.addAction(&cancel_action);
     handlers.push(cancel);
 
-    presenter.presentViewController_animated_completion(alert.as_super(), true, None);
-    super::common::spin_until(&done);
+    super::common::present_and_wait(&presenter, alert.as_super(), Rc::clone(&done));
     super::common::dismiss_controller(alert.as_super(), &presenter);
     let picked = chosen.get();
     drop(handlers);

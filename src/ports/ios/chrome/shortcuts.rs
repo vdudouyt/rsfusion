@@ -24,7 +24,7 @@ use objc2_ui_kit::{
 };
 
 use super::super::{support, IosBackend};
-use crate::shortcut::{Key, Modifiers, Shortcut};
+use crate::shortcut::{keys_match, Key, Modifiers, Shortcut};
 use crate::tree::{EltId, Event};
 
 /// Install the window-scoped shortcuts for the window currently on top.
@@ -68,6 +68,15 @@ pub(crate) fn refresh(backend: &mut IosBackend) {
             }
         }
     }
+    for shortcut in super::toolbar_shortcuts() {
+        if command_input(shortcut.key).is_some() {
+            let key = shortcut.key;
+            let mods = shortcut.mods;
+            if !specs.iter().any(|&(k, m)| k == key && m == mods) {
+                specs.push((key, mods));
+            }
+        }
+    }
 
     let mtm = backend.mtm();
     let mut commands = Vec::with_capacity(specs.len());
@@ -108,6 +117,36 @@ pub(crate) fn refresh(backend: &mut IosBackend) {
 pub(super) fn clear() {
     // Command arrays live inside the controllers; the backend's drop clears
     // their backend pointers, so stale commands become no-ops until release.
+}
+
+/// Parse the portable toolbar/menu shortcut spelling (`"Ctrl+O"`,
+/// `"Alt+F4"`, `"Shift+Z"`, `"Meta+Q"`) into the same key/modifier pair used by
+/// view shortcuts. `Ctrl`/`Cmd`/`Command`/`Meta` map onto the portable Ctrl bit
+/// (UIKit Command), matching the AppKit port.
+pub(crate) fn parse_shortcut_spec(text: &str) -> Option<(Key, Modifiers)> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let mut parts: Vec<&str> = text.split('+').collect();
+    let key_text = if parts.len() > 1 && parts.last() == Some(&"") {
+        parts.pop();
+        parts.pop();
+        "+"
+    } else {
+        parts.pop()?
+    };
+    let key = Key::parse(key_text.trim())?;
+    let mut mods = Modifiers::default();
+    for part in parts {
+        match part.trim() {
+            "Ctrl" | "Control" | "Cmd" | "Command" | "Meta" => mods.ctrl = true,
+            "Alt" | "Option" => mods.alt = true,
+            "Shift" => mods.shift = true,
+            _ => {}
+        }
+    }
+    Some((key, mods))
 }
 
 fn key_modifier_flags(mods: Modifiers) -> UIKeyModifierFlags {
@@ -182,6 +221,15 @@ pub(crate) fn handle_key_command(
     if let Some((target, action)) = best {
         backend.fire_event(target, Event::Shortcut(action));
         return;
+    }
+
+    if backend.modals.is_empty() {
+        if let Some(shortcut) = super::toolbar_shortcuts().into_iter().find(|shortcut| {
+            shortcut.mods.matches(command, shift, option, meta) && keys_match(shortcut.key, key)
+        }) {
+            backend.fire_event(shortcut.root, Event::MenuAction(shortcut.action));
+            return;
+        }
     }
 
     let active_window = backend

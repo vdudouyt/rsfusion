@@ -13,8 +13,10 @@ use objc2::sel;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::NSData;
 use objc2_ui_kit::{
-    UIControlEvents, UIImage, UIImageView, UITextBorderStyle, UITextField, UITextFieldViewMode,
-    UITextInput, UITextInputTraits, UIView, UIViewContentMode,
+    UIControlEvents, UIImage, UIImageView, UITextAutocapitalizationType, UITextAutocorrectionType,
+    UITextBorderStyle, UITextField, UITextFieldViewMode, UITextInput, UITextInputTraits,
+    UITextSmartDashesType, UITextSmartInsertDeleteType, UITextSmartQuotesType,
+    UITextSpellCheckingType, UIView, UIViewContentMode,
 };
 
 pub(super) fn create(backend: &mut IosBackend, id: EltId, parent: &UIView) -> Retained<UIView> {
@@ -25,6 +27,14 @@ pub(super) fn create(backend: &mut IosBackend, id: EltId, parent: &UIView) -> Re
     );
     field.setBorderStyle(UITextBorderStyle::RoundedRect);
     field.setText(Some(&support::ns_string("")));
+    // Plain editor behaviour: no autocorrect, smart punctuation, capitalization
+    // or spell checking that would silently rewrite the model string.
+    UITextInputTraits::setAutocorrectionType(&*field, UITextAutocorrectionType::No);
+    UITextInputTraits::setAutocapitalizationType(&*field, UITextAutocapitalizationType::None);
+    UITextInputTraits::setSpellCheckingType(&*field, UITextSpellCheckingType::No);
+    UITextInputTraits::setSmartQuotesType(&*field, UITextSmartQuotesType::No);
+    UITextInputTraits::setSmartDashesType(&*field, UITextSmartDashesType::No);
+    UITextInputTraits::setSmartInsertDeleteType(&*field, UITextSmartInsertDeleteType::No);
 
     let target = targets::TextChangedTarget::new(mtm, backend as *mut IosBackend);
     // SAFETY: `target` is retained by the backend for the widget's lifetime
@@ -39,6 +49,11 @@ pub(super) fn create(backend: &mut IosBackend, id: EltId, parent: &UIView) -> Re
             Some(&target),
             sel!(editingDidBegin:),
             UIControlEvents::EditingDidBegin,
+        );
+        field.addTarget_action_forControlEvents(
+            Some(&target),
+            sel!(editingDidEnd:),
+            UIControlEvents::EditingDidEnd | UIControlEvents::EditingDidEndOnExit,
         );
     }
     backend.retain_target(id, target);

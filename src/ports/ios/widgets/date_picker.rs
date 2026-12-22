@@ -39,6 +39,7 @@ define_class!(
     impl DatePickerTarget {
         #[unsafe(method(dateChanged:))]
         fn date_changed(&self, sender: &UIDatePicker) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let id = self.ivars().id;
                 let text = format_date(&sender.date());

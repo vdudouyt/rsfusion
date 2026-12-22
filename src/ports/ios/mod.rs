@@ -22,6 +22,22 @@
 //! repaint both native and self-drawn widgets; snapshot mode and the optional
 //! `--rsfusion-ios-stress` lifecycle check are diagnostics only and do not
 //! change normal runs.
+//!
+//! Callback safety: native callbacks retain their Objective-C receiver for the
+//! duration of the method frame and run inside a thread-local callback-depth
+//! scope. Detached targets/views are queued and only released when both the
+//! callback depth and backend-call depth are zero; there is no main-queue drain
+//! that a nested `CFRunLoop` could run while a callback is still on the stack.
+//! Synchronous UIKit callbacks that could otherwise re-enter an active
+//! `&mut IosBackend` borrow (layout, keyboard notifications, focus/selection
+//! changes) are coalesced into a deferred main-queue job carrying the backend's
+//! alive flag.
+//!
+//! Remaining caveat: the shared runner re-enters the installed event handler via
+//! a raw `*mut IosBackend` during native callbacks and nested modal loops. That
+//! is the same intentional re-entrancy contract used by the AppKit/Qt ports; the
+//! port must not hold ordinary Rust references into backend state across code
+//! that can dispatch a callback or pump a run loop.
 
 mod chrome;
 mod dialogs;
@@ -35,6 +51,7 @@ use crate::tree::{EltId, Event, EventKind, InboundUpdate, OutboundUpdate, Widget
 use crate::types::*;
 
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
 use objc2::{ClassType, MainThreadMarker, Message};
 use objc2_core_foundation::{
     kCFRunLoopDefaultMode, CFRunLoop, CFRunLoopRunResult, CGFloat, CGPoint, CGRect, CGSize,
@@ -87,12 +104,80 @@ thread_local! {
     /// when UIKit's notion of the "current" trait collection is not available.
     static ACTIVE_TRAITS: RefCell<Option<Retained<UITraitCollection>>> =
         const { RefCell::new(None) };
-    /// Detached callback objects are dropped after the current main-queue turn:
-    /// a native action may still be executing on the Objective-C stack when its
-    /// widget is destroyed from inside the action handler.
+    /// Number of native callback frames currently on this thread's stack.
+    static CALLBACK_DEPTH: Cell<usize> = const { Cell::new(0) };
+    /// Number of short backend entry points currently borrowing `&mut IosBackend`.
+    static BACKEND_BUSY: Cell<usize> = const { Cell::new(0) };
+    /// Detached callback objects/targets queued until no callback or backend
+    /// frame is active. A native action may still be executing on the Objective-C
+    /// stack when its widget is destroyed from inside the action handler.
     static RETIRED_CALLBACKS: RefCell<Vec<Box<dyn targets::BackendCallback>>> =
-        const { RefCell::new(Vec::new()) };
-    static RETIRE_SCHEDULED: Cell<bool> = const { Cell::new(false) };
+        RefCell::new(Vec::new());
+    /// Retired Objective-C objects (views, controllers, toolbar targets) held for
+    /// the same reason. Keeping them here prevents a nested run loop from freeing
+    /// a receiver while its method frame is still active.
+    static RETIRED_OBJECTS: RefCell<Vec<Retained<AnyObject>>> = RefCell::new(Vec::new());
+    static DRAINING_RETIRED: Cell<bool> = const { Cell::new(false) };
+    /// UIKit callbacks that arrived while a backend call was active.
+    static DEFERRED_JOBS: RefCell<Vec<DeferredJob>> = RefCell::new(Vec::new());
+    static DEFERRED_SCHEDULED: Cell<bool> = const { Cell::new(false) };
+    /// Live backend handle registered by `set_event_handler`; used to stamp
+    /// deferred main-queue jobs with an alive flag.
+    static ACTIVE_BACKEND: RefCell<Option<(usize, Arc<AtomicBool>)>> = RefCell::new(None);
+}
+
+/// A callback frame on the Objective-C stack. Dropping the scope at depth zero
+/// runs deferred teardown/scheduling at a safe top-level point.
+pub(super) struct CallbackScope {
+    _private: (),
+}
+
+impl CallbackScope {
+    pub(super) fn enter() -> Self {
+        CALLBACK_DEPTH.with(|depth| depth.set(depth.get().saturating_add(1)));
+        Self { _private: () }
+    }
+}
+
+impl Drop for CallbackScope {
+    fn drop(&mut self) {
+        let outermost = CALLBACK_DEPTH.with(|depth| {
+            let next = depth.get().saturating_sub(1);
+            depth.set(next);
+            next == 0
+        });
+        if outermost {
+            maybe_schedule_deferred();
+            drain_retired_if_safe();
+        }
+    }
+}
+
+/// Marks a short `&mut IosBackend` entry point. Synchronous UIKit callbacks that
+/// arrive inside it are deferred instead of aliasing the backend borrow.
+pub(super) struct BackendBusyGuard {
+    _private: (),
+}
+
+impl BackendBusyGuard {
+    pub(super) fn enter() -> Self {
+        BACKEND_BUSY.with(|depth| depth.set(depth.get().saturating_add(1)));
+        Self { _private: () }
+    }
+}
+
+impl Drop for BackendBusyGuard {
+    fn drop(&mut self) {
+        let outermost = BACKEND_BUSY.with(|depth| {
+            let next = depth.get().saturating_sub(1);
+            depth.set(next);
+            next == 0
+        });
+        if outermost {
+            maybe_schedule_deferred();
+            drain_retired_if_safe();
+        }
+    }
 }
 
 pub(super) fn quit_requested() -> bool {
@@ -417,40 +502,168 @@ fn ios_font_metrics(font: &crate::canvas::FontSpec) -> crate::canvas::FontMetric
     widgets::font_metrics_canvas(font)
 }
 
-/// Retire a detached native callback until the next main-queue turn. Dropping it
-/// immediately from inside its own action callback could deallocate the
-/// Objective-C receiver while the message send is still on the stack.
+/// Queue a detached native callback for safe release. It is dropped only when
+/// both the callback-depth and backend-busy counters reach zero, so neither a
+/// nested run loop nor a nested dispatch pump can deallocate the receiver while
+/// its method frame is still active.
 fn retire_callback(object: Box<dyn targets::BackendCallback>) {
     RETIRED_CALLBACKS.with(|retired| retired.borrow_mut().push(object));
-    let schedule = RETIRE_SCHEDULED.with(|scheduled| {
-        if scheduled.get() {
-            false
-        } else {
-            scheduled.set(true);
-            true
+    drain_retired_if_safe();
+}
+
+/// Queue a retired Objective-C object (view, controller, toolbar target) using
+/// the same safe-point policy as [`retire_callback`].
+pub(super) fn retire_native_object<T: Message>(object: Retained<T>) {
+    // SAFETY: every Objective-C object is layout-compatible with `AnyObject`;
+    // the vector only owns it and never downcasts it back.
+    let object: Retained<AnyObject> = unsafe { Retained::cast_unchecked(object) };
+    RETIRED_OBJECTS.with(|retired| retired.borrow_mut().push(object));
+    drain_retired_if_safe();
+}
+
+fn drain_retired_if_safe() {
+    if CALLBACK_DEPTH.with(Cell::get) != 0 || BACKEND_BUSY.with(Cell::get) != 0 {
+        return;
+    }
+    if DRAINING_RETIRED.with(Cell::get) {
+        return;
+    }
+    DRAINING_RETIRED.with(|flag| flag.set(true));
+    let _ = crate::panic_guard::guard(|| {
+        let callbacks =
+            RETIRED_CALLBACKS.with(|retired| std::mem::take(&mut *retired.borrow_mut()));
+        let objects = RETIRED_OBJECTS.with(|retired| std::mem::take(&mut *retired.borrow_mut()));
+        drop(callbacks);
+        drop(objects);
+    });
+    DRAINING_RETIRED.with(|flag| flag.set(false));
+}
+
+fn clear_retired() {
+    let callbacks = RETIRED_CALLBACKS.with(|retired| std::mem::take(&mut *retired.borrow_mut()));
+    let objects = RETIRED_OBJECTS.with(|retired| std::mem::take(&mut *retired.borrow_mut()));
+    drop(callbacks);
+    drop(objects);
+}
+
+struct DeferredJob {
+    backend: usize,
+    alive: Arc<AtomicBool>,
+    run: Box<dyn FnOnce(&mut IosBackend)>,
+}
+
+struct DeferredContext {
+    backend: usize,
+    alive: Arc<AtomicBool>,
+}
+
+/// Run `job` against the backend unless a short backend call is currently on
+/// the stack. In that case it is queued for the next safe main-queue turn,
+/// stamped with the backend's alive flag so a late block can never dereference
+/// a dropped backend.
+pub(super) fn defer_backend_call(
+    backend: *mut IosBackend,
+    job: impl FnOnce(&mut IosBackend) + 'static,
+) {
+    if backend.is_null() {
+        return;
+    }
+    if BACKEND_BUSY.with(Cell::get) == 0 {
+        // SAFETY: callers only pass a non-null pointer obtained from a live
+        // callback context on the main thread.
+        unsafe { job(&mut *backend) };
+        return;
+    }
+    let active = ACTIVE_BACKEND.with(|slot| slot.borrow().clone());
+    let Some((ptr, alive)) = active else {
+        return;
+    };
+    if ptr != backend as usize || !alive.load(Ordering::SeqCst) {
+        return;
+    }
+    DEFERRED_JOBS.with(|jobs| {
+        jobs.borrow_mut().push(DeferredJob {
+            backend: ptr,
+            alive,
+            run: Box::new(job),
+        });
+    });
+    maybe_schedule_deferred();
+}
+
+fn maybe_schedule_deferred() {
+    // Only a short backend borrow prevents executing a deferred job; a nested
+    // run-loop slice keeps its own callback scope for retirement safety, but a
+    // top-level main-queue block may still drain the queue.
+    if BACKEND_BUSY.with(Cell::get) != 0 {
+        return;
+    }
+    if DEFERRED_SCHEDULED.with(Cell::get) {
+        return;
+    }
+    let next = DEFERRED_JOBS.with(|jobs| {
+        let mut jobs = jobs.borrow_mut();
+        jobs.retain(|job| job.alive.load(Ordering::SeqCst));
+        jobs.first()
+            .map(|job| (job.backend, Arc::clone(&job.alive)))
+    });
+    let Some((backend, alive)) = next else {
+        return;
+    };
+    DEFERRED_SCHEDULED.with(|scheduled| scheduled.set(true));
+    let context = Box::into_raw(Box::new(DeferredContext { backend, alive })) as *mut c_void;
+    // SAFETY: `_dispatch_main_q` is the process main queue; the trampoline
+    // reclaims the boxed context exactly once.
+    let queue = unsafe { &_dispatch_main_q as *const c_void as *mut c_void };
+    unsafe { dispatch_async_f(queue, context, deferred_trampoline) };
+}
+
+extern "C" fn deferred_trampoline(context: *mut c_void) {
+    // SAFETY: `context` was created by `maybe_schedule_deferred` and is
+    // reclaimed exactly once by this trampoline.
+    let context = unsafe { Box::from_raw(context as *mut DeferredContext) };
+    let _ = crate::panic_guard::guard(|| {
+        if !context.alive.load(Ordering::SeqCst) {
+            return;
+        }
+        DEFERRED_SCHEDULED.with(|scheduled| scheduled.set(false));
+        if BACKEND_BUSY.with(Cell::get) != 0 {
+            return;
+        }
+        let jobs = DEFERRED_JOBS.with(|queue| {
+            let mut queue = queue.borrow_mut();
+            let mut ready = Vec::new();
+            let mut rest = Vec::new();
+            for job in queue.drain(..) {
+                if !job.alive.load(Ordering::SeqCst) {
+                    continue;
+                }
+                if job.backend == context.backend {
+                    ready.push(job);
+                } else {
+                    rest.push(job);
+                }
+            }
+            *queue = rest;
+            ready
+        });
+        if jobs.is_empty() {
+            maybe_schedule_deferred();
+            return;
+        }
+        let _scope = CallbackScope::enter();
+        // SAFETY: the alive flag is cleared only in `IosBackend::drop` on the
+        // same main thread, so a true flag guarantees the pointer is live.
+        let backend = unsafe { &mut *(context.backend as *mut IosBackend) };
+        for job in jobs {
+            (job.run)(backend);
         }
     });
-    if schedule {
-        // SAFETY: `_dispatch_main_q` is the process main queue, and the
-        // trampoline needs no context: it only drains a thread-local list.
-        let queue = unsafe { &_dispatch_main_q as *const c_void as *mut c_void };
-        unsafe { dispatch_async_f(queue, std::ptr::null_mut(), drain_retired_trampoline) };
-    }
 }
 
-extern "C" fn drain_retired_trampoline(_context: *mut c_void) {
-    let _ = crate::panic_guard::guard(|| {
-        RETIRE_SCHEDULED.with(|scheduled| scheduled.set(false));
-        let objects = RETIRED_CALLBACKS.with(|retired| std::mem::take(&mut *retired.borrow_mut()));
-        drop(objects);
-    });
-}
-
-fn clear_retired_callbacks() {
-    RETIRED_CALLBACKS.with(|retired| {
-        let objects = std::mem::take(&mut *retired.borrow_mut());
-        drop(objects);
-    });
+fn clear_deferred_jobs() {
+    DEFERRED_JOBS.with(|jobs| jobs.borrow_mut().clear());
+    DEFERRED_SCHEDULED.with(|scheduled| scheduled.set(false));
 }
 
 /// One pending screenshot request, owned by the main-queue timer that fires it.
@@ -471,10 +684,11 @@ extern "C" fn snapshot_trampoline(context: *mut c_void) {
     let alive = Arc::clone(&request.alive);
     let backend = request.backend;
     let path = request.path.clone();
-    let _ = crate::panic_guard::guard(|| {
+    support::guard_callback(|| {
         if !alive.load(Ordering::SeqCst) || backend == 0 {
             return;
         }
+        let _busy = BackendBusyGuard::enter();
         // SAFETY: the alive flag is cleared in `IosBackend::drop` on this
         // same main thread, and snapshot callbacks only run on the main
         // thread, so a true flag guarantees the backend is still alive.
@@ -497,7 +711,7 @@ extern "C" fn stress_trampoline(context: *mut c_void) {
     let request = unsafe { Box::from_raw(context as *mut StressRequest) };
     let alive = request.alive;
     let backend = request.backend;
-    let _ = crate::panic_guard::guard(|| {
+    support::guard_callback(|| {
         if alive.load(Ordering::SeqCst) && backend != 0 {
             // SAFETY: same main-thread liveness contract as the snapshot timer.
             let backend = unsafe { &mut *(backend as *mut IosBackend) };
@@ -509,7 +723,7 @@ extern "C" fn stress_trampoline(context: *mut c_void) {
 /// Runs on the main queue. Rebuilds the `Arc` the sender leaked into the
 /// dispatch context and hands the wake-up to the backend, if it is still alive.
 extern "C" fn wake_trampoline(context: *mut c_void) {
-    let _ = crate::panic_guard::guard(|| {
+    support::guard_callback(|| {
         // SAFETY: `context` came from `Arc::into_raw(Arc::clone(&state))` in
         // `post_wake`/`waker`.
         let state = unsafe { Arc::from_raw(context as *const WakeState) };
@@ -523,11 +737,9 @@ extern "C" fn wake_trampoline(context: *mut c_void) {
             Err(poisoned) => *poisoned.into_inner(),
         };
         if backend != 0 && state.alive.load(Ordering::SeqCst) {
-            // SAFETY: the pointer is cleared under this mutex in
-            // `IosBackend::drop`; both drop and this trampoline run on the main
-            // thread, so a non-zero pointer is live.
-            let backend = unsafe { &mut *(backend as *mut IosBackend) };
-            backend.on_wake();
+            // If a short backend call is active, defer the Tick instead of
+            // aliasing its `&mut self`. Normal run-loop wake-ups run immediately.
+            defer_backend_call(backend as *mut IosBackend, |backend| backend.on_wake());
         }
     });
 }
@@ -719,6 +931,9 @@ impl IosBackend {
 
     /// Called by native text controls when editing begins.
     pub(crate) fn on_widget_focus_begin(&mut self, id: EltId) {
+        if !self.widgets.contains_key(&id) {
+            return;
+        }
         self.focused_widget = Some(id);
         self.ensure_focused_visible();
     }
@@ -768,7 +983,7 @@ impl IosBackend {
     fn create_window(&mut self, id: EltId) {
         if self.main_registered {
             let mtm = self.mtm;
-            let controller = targets::DialogViewController::new(mtm, self as *mut IosBackend);
+            let controller = targets::DialogViewController::new(mtm, self as *mut IosBackend, id);
             let vc: &UIViewController = controller.as_super();
             let root_view = vc.view().expect("UIViewController creates a default view");
             root_view.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
@@ -877,6 +1092,7 @@ impl IosBackend {
                     if vc.presentingViewController().is_some() {
                         vc.dismissViewControllerAnimated_completion(false, None);
                     }
+                    retire_native_object(controller);
                 }
             }
             self.window_stack.retain(|&entry| entry != id);
@@ -894,6 +1110,7 @@ impl IosBackend {
         }
         if let Some(view) = self.widgets.remove(&id) {
             view.removeFromSuperview();
+            retire_native_object(view);
         }
         self.kinds.remove(&id);
         self.texts.remove(&id);
@@ -1108,9 +1325,9 @@ impl IosBackend {
         if bounds.size.width <= 0.0 || bounds.size.height <= 0.0 {
             return 0.0;
         }
-        // Keyboard notification frames are in screen coordinates; an empty view
-        // argument converts from the window/screen coordinate space.
-        let in_root = root_view.convertRect_fromView(frame, None);
+        // Keyboard notification frames are in screen coordinates; convert
+        // screen -> window -> root view instead of assuming window == screen.
+        let in_root = support::screen_rect_to_view(frame, root_view);
         let keyboard_top = in_root.origin.y.max(bounds.origin.y);
         let bottom = bounds.origin.y + bounds.size.height;
         let overlap = bottom - keyboard_top;
@@ -1189,6 +1406,55 @@ impl IosBackend {
         }
     }
 
+    /// Fit a presented dialog's content view inside its controller's safe area
+    /// and above the keyboard. Unlike the main window, the dialog controller's
+    /// root view is the presented sheet/full-screen surface, so its own bounds
+    /// and safe-area insets define the available rectangle.
+    pub(crate) fn layout_dialog_window(&mut self, id: EltId, notify: bool) {
+        let Some((content, controller)) = self.windows.get(&id).and_then(|entry| {
+            entry
+                .controller
+                .as_ref()
+                .map(|controller| (entry.content.clone(), controller.clone()))
+        }) else {
+            return;
+        };
+        let Some(root_view) = controller.as_super().viewIfLoaded() else {
+            return;
+        };
+        let bounds = root_view.bounds();
+        if bounds.size.width <= 0.0 || bounds.size.height <= 0.0 {
+            return;
+        }
+        let insets = root_view.safeAreaInsets();
+        let keyboard_overlap = self.keyboard_overlap(&root_view);
+        let x = bounds.origin.x + insets.left.max(0.0);
+        let y = bounds.origin.y + insets.top.max(0.0);
+        let width = (bounds.size.width - insets.left.max(0.0) - insets.right.max(0.0)).max(0.0);
+        let bottom = insets.bottom.max(0.0).max(keyboard_overlap);
+        let height = (bounds.size.height - insets.top.max(0.0) - bottom).max(0.0);
+        let target = CGRect::new(CGPoint::new(x, y), CGSize::new(width, height));
+        let old = content.frame();
+        let size_changed = (old.size.width - target.size.width).abs() > 0.5
+            || (old.size.height - target.size.height).abs() > 0.5;
+        if (old.origin.x - target.origin.x).abs() > 0.01
+            || (old.origin.y - target.origin.y).abs() > 0.01
+            || size_changed
+        {
+            content.setFrame(target);
+        }
+        if notify && size_changed && self.windows.get(&id).is_some_and(|entry| entry.on_screen) {
+            self.fire_event(id, Event::Resized);
+        }
+    }
+
+    pub(crate) fn on_dialog_layout_change(&mut self, id: EltId) {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        self.layout_dialog_window(id, true);
+    }
+
     /// Keep the focused native responder above the keyboard. Layout normally
     /// makes room by shrinking the content view; if a fixed/large widget still
     /// extends below the keyboard, shift the content view up as a best-effort
@@ -1247,10 +1513,18 @@ impl IosBackend {
         if self.keyboard_overlap_for_root() <= 0.0 {
             self.keyboard_content_shift = 0.0;
         }
-        if !self.main_showing {
-            return;
+        if self.main_showing {
+            self.refresh_content_layout(true);
         }
-        self.refresh_content_layout(true);
+        let dialogs: Vec<EltId> = self
+            .windows
+            .iter()
+            .filter(|(_, entry)| entry.on_screen && entry.controller.is_some())
+            .map(|(&id, _)| id)
+            .collect();
+        for id in dialogs {
+            self.layout_dialog_window(id, true);
+        }
     }
 
     fn keyboard_overlap_for_root(&self) -> f64 {
@@ -1266,6 +1540,15 @@ impl IosBackend {
             return;
         }
         self.refresh_content_layout(true);
+        let dialogs: Vec<EltId> = self
+            .windows
+            .iter()
+            .filter(|(_, entry)| entry.on_screen && entry.controller.is_some())
+            .map(|(&id, _)| id)
+            .collect();
+        for id in dialogs {
+            self.layout_dialog_window(id, true);
+        }
     }
 
     /// `viewWillTransitionToSize:withTransitionCoordinator:` — orientation or
@@ -1317,11 +1600,23 @@ impl IosBackend {
                 }
             }
         }
+        let dialogs: Vec<EltId> = self
+            .windows
+            .iter()
+            .filter(|(_, entry)| entry.on_screen && entry.controller.is_some())
+            .map(|(&id, _)| id)
+            .collect();
         if !self.main_showing {
+            for id in dialogs {
+                self.layout_dialog_window(id, true);
+            }
             return;
         }
         if let Some(root) = self.root_id {
             self.fire_event(root, Event::Resized);
+        }
+        for id in dialogs {
+            self.layout_dialog_window(id, true);
         }
         self.ensure_focused_visible();
     }
@@ -1352,7 +1647,14 @@ impl IosBackend {
     }
 
     fn on_wake(&mut self) {
-        if let Some(root) = self.root_id {
+        // A dialog swaps the active view/tree; route the Tick to the innermost
+        // modal window so its mpsc messages are drained while it is up.
+        let target = self
+            .modals
+            .last()
+            .map(|modal| modal.window)
+            .or(self.root_id);
+        if let Some(root) = target {
             self.fire_event(root, Event::Tick);
         }
     }
@@ -1367,6 +1669,17 @@ impl IosBackend {
         // a leaked Arc pointer reclaimed by `wake_trampoline`.
         let queue = unsafe { &_dispatch_main_q as *const c_void as *mut c_void };
         unsafe { dispatch_async_f(queue, context, wake_trampoline) };
+    }
+
+    /// Force a fresh main-queue Tick even if the coalescing latch is set. Used
+    /// at modal boundaries so a dialog's initial drain and the main view's
+    /// post-dialog drain cannot be swallowed by an earlier pending wake.
+    fn force_wake(&self) {
+        if !self.alive.load(Ordering::SeqCst) {
+            return;
+        }
+        self.wake_state.pending.store(true, Ordering::SeqCst);
+        self.post_wake();
     }
 
     fn write_snapshot(&self, path: &Path) {
@@ -1470,6 +1783,14 @@ impl IosBackend {
             Ok(mut slot) => *slot = 0,
             Err(poisoned) => *poisoned.into_inner() = 0,
         }
+        let own_ptr = self as *mut IosBackend as usize;
+        ACTIVE_BACKEND.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.as_ref().is_some_and(|(ptr, _)| *ptr == own_ptr) {
+                *slot = None;
+            }
+        });
+        clear_deferred_jobs();
         let center = NSNotificationCenter::defaultCenter();
         // SAFETY: the observer was registered on the default center above and
         // is still alive here; removeObserver detaches all its registrations.
@@ -1510,7 +1831,7 @@ impl IosBackend {
             }
         }
         widgets::clear_side_tables();
-        clear_retired_callbacks();
+        clear_retired();
         clear_active_traits();
         self.modals.clear();
         self.main_window.setHidden(true);
@@ -1528,6 +1849,7 @@ impl Default for IosBackend {
 
 impl Services for IosBackend {
     fn push_updates(&mut self, updates: Vec<InboundUpdate>) {
+        let _busy = BackendBusyGuard::enter();
         widgets::refresh_splitter_frames(self);
         for update in updates {
             match update {
@@ -1751,10 +2073,11 @@ impl Services for IosBackend {
     fn content_size(&self) -> Option<(i32, i32)> {
         let entry = self
             .window_stack
-            .iter()
-            .rev()
-            .filter_map(|id| self.windows.get(id))
-            .find(|entry| entry.on_screen)?;
+            .last()
+            .and_then(|id| self.windows.get(id))?;
+        if !entry.on_screen {
+            return None;
+        }
         let size = entry.content.bounds().size;
         let (width, height) = (size.width.round() as i32, size.height.round() as i32);
         (width > 0 && height > 0).then_some((width, height))
@@ -1804,27 +2127,39 @@ impl Services for IosBackend {
         let Some((content, controller, size)) = configured else {
             return false;
         };
-        configure_dialog_content(&controller, &content, size, mtm);
-        if controller.as_super().presentingViewController().is_some() {
-            if let Some(entry) = self.windows.get_mut(&id) {
-                entry.on_screen = false;
-            }
-            return false;
-        }
         let Some(presenter) = self.top_presenter() else {
             if let Some(entry) = self.windows.get_mut(&id) {
                 entry.on_screen = false;
             }
             return false;
         };
-        controller.as_super().setModalInPresentation(true);
-        presenter.presentViewController_animated_completion(controller.as_super(), true, None);
-        self.modals.push(ModalState {
-            window: id,
-            controller: controller.clone(),
-            done: false,
-            accepted: false,
-        });
+        {
+            let _busy = BackendBusyGuard::enter();
+            configure_dialog_content(&controller, &content, size, mtm);
+            if controller.as_super().presentingViewController().is_some() {
+                if let Some(entry) = self.windows.get_mut(&id) {
+                    entry.on_screen = false;
+                }
+                return false;
+            }
+            controller.as_super().setModalInPresentation(true);
+            presenter.presentViewController_animated_completion(controller.as_super(), true, None);
+            self.modals.push(ModalState {
+                window: id,
+                controller: controller.clone(),
+                done: false,
+                accepted: false,
+            });
+        }
+        self.layout_dialog_window(id, false);
+        // The dialog's initial layout pass ran while it was not yet on_screen,
+        // so `content_size()` returned None and used the declared/natural size.
+        // Notify it once now that the presented controller's real safe-area
+        // content size is available.
+        self.fire_event(id, Event::Resized);
+        // Guarantee a first Tick inside the dialog even if the main view had a
+        // coalesced wake pending before the dialog opened.
+        self.force_wake();
         if controller
             .as_super()
             .viewIfLoaded()
@@ -1835,6 +2170,7 @@ impl Services for IosBackend {
         }
 
         let mut tick = 0u32;
+        let mut saw_presented = false;
         loop {
             let done = self
                 .modals
@@ -1845,17 +2181,42 @@ impl Services for IosBackend {
             if done || !self.windows.contains_key(&id) || self.quitting || quit_requested() {
                 break;
             }
+            let attached = controller.as_super().presentingViewController().is_some()
+                || presenter
+                    .presentedViewController()
+                    .is_some_and(|presented| {
+                        &*presented as *const UIViewController
+                            == controller.as_super() as *const UIViewController
+                    });
+            if attached {
+                saw_presented = true;
+            } else if saw_presented {
+                // Dismissed externally (parent dismissal, system gesture, ...):
+                // treat the dialog as cancelled so the spin loop always exits.
+                for modal in &mut self.modals {
+                    if modal.window == id && !modal.done {
+                        modal.done = true;
+                        modal.accepted = false;
+                    }
+                }
+                break;
+            } else if tick >= 50 {
+                // Presentation itself failed; do not spin forever.
+                for modal in &mut self.modals {
+                    if modal.window == id && !modal.done {
+                        modal.done = true;
+                        modal.accepted = false;
+                    }
+                }
+                break;
+            }
             dialogs::modal_slice(tick);
             tick = tick.wrapping_add(1);
-            if self.pending_focus.is_some() {
-                let attached = controller
-                    .as_super()
-                    .viewIfLoaded()
-                    .and_then(|view| view.window())
-                    .is_some();
-                if attached {
-                    self.apply_pending_focus();
-                }
+            if self.windows.contains_key(&id) && self.modals.iter().any(|m| m.window == id) {
+                self.layout_dialog_window(id, true);
+            }
+            if self.pending_focus.is_some() && attached {
+                self.apply_pending_focus();
             }
         }
 
@@ -1869,6 +2230,10 @@ impl Services for IosBackend {
             entry.on_screen = false;
         }
         dialogs::dismiss_controller(controller.as_super(), &presenter);
+        // Re-post a wake after the dialog unwinds; the runner restores the main
+        // active view before this main-queue block runs, so worker messages sent
+        // to the main view during the modal are not stranded.
+        self.force_wake();
         accepted
     }
 
@@ -1937,6 +2302,10 @@ impl Backend for IosBackend {
             Ok(mut slot) => *slot = ptr as usize,
             Err(poisoned) => *poisoned.into_inner() = ptr as usize,
         }
+        let alive = Arc::clone(&self.alive);
+        ACTIVE_BACKEND.with(|slot| {
+            *slot.borrow_mut() = Some((ptr as usize, alive));
+        });
         self.event_handler = Some(Box::new(f));
     }
 
@@ -1947,6 +2316,7 @@ impl Backend for IosBackend {
         let Some(&id) = self.window_stack.first() else {
             return;
         };
+        let _busy = BackendBusyGuard::enter();
         if let Some(entry) = self.windows.get_mut(&id) {
             entry.on_screen = true;
         }
@@ -2014,7 +2384,10 @@ impl Backend for IosBackend {
         // constant referring to the current (main) run loop's default mode.
         let mode = unsafe { kCFRunLoopDefaultMode };
         while !self.quitting && !quit_requested() {
-            let result = CFRunLoop::run_in_mode(mode, 0.25, false);
+            let result = {
+                let _scope = CallbackScope::enter();
+                CFRunLoop::run_in_mode(mode, 0.25, false)
+            };
             if result == CFRunLoopRunResult::Finished {
                 std::thread::sleep(Duration::from_millis(10));
             }

@@ -39,6 +39,7 @@ define_class!(
     impl ProgressCancelTarget {
         #[unsafe(method(cancelTapped:))]
         fn cancel_tapped(&self, _sender: &AnyObject) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 self.ivars().cancelled.set(true);
             });

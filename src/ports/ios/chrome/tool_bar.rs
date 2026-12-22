@@ -22,7 +22,7 @@ use objc2_ui_kit::{
 
 use super::super::support;
 use super::super::IosBackend;
-use super::{store_toolbar, ActionTarget, ToolbarPosition};
+use super::{store_toolbar, ActionTarget, ToolbarPosition, ToolbarShortcut};
 use crate::toolbar::ToolBarConfig;
 use crate::tree::EltId;
 
@@ -30,6 +30,7 @@ use crate::tree::EltId;
 pub(crate) fn install(backend: &mut IosBackend, root: EltId, config: &ToolBarConfig) {
     super::clear_toolbar();
     if config.hidden {
+        super::shortcuts::refresh(backend);
         backend.refresh_content_layout(true);
         return;
     }
@@ -42,6 +43,7 @@ pub(crate) fn install(backend: &mut IosBackend, root: EltId, config: &ToolBarCon
 
     let mut items: Vec<Retained<UIBarButtonItem>> = Vec::new();
     let mut targets: Vec<Retained<ActionTarget>> = Vec::new();
+    let mut shortcuts: Vec<ToolbarShortcut> = Vec::new();
     for item in &config.items {
         if item.separator {
             items.push(UIBarButtonItem::flexibleSpaceItem(mtm));
@@ -100,6 +102,18 @@ pub(crate) fn install(backend: &mut IosBackend, root: EltId, config: &ToolBarCon
 
         if has_action && item.children.is_empty() {
             let action = item.action.clone().unwrap_or_default();
+            if let Some(spec) = item
+                .shortcut
+                .as_deref()
+                .and_then(super::shortcuts::parse_shortcut_spec)
+            {
+                shortcuts.push(ToolbarShortcut {
+                    key: spec.0,
+                    mods: spec.1,
+                    root,
+                    action: action.clone(),
+                });
+            }
             let target = ActionTarget::new(mtm, backend as *mut IosBackend, root, action);
             // SAFETY: the target is retained in the toolbar state and
             // implements `fire:` on the main thread.
@@ -119,6 +133,7 @@ pub(crate) fn install(backend: &mut IosBackend, root: EltId, config: &ToolBarCon
         items.push(bar_item);
     }
     if items.is_empty() {
+        super::shortcuts::refresh(backend);
         backend.refresh_content_layout(true);
         return;
     }
@@ -134,10 +149,12 @@ pub(crate) fn install(backend: &mut IosBackend, root: EltId, config: &ToolBarCon
     let array = NSArray::from_retained_slice(&items);
     bar.setItems(Some(&array));
     let Some(root_view) = backend.root_controller.view() else {
+        super::shortcuts::refresh(backend);
         backend.refresh_content_layout(true);
         return;
     };
     // Keep the bar above the content view in z-order.
-    store_toolbar(&root_view, bar, position, targets);
+    store_toolbar(&root_view, bar, position, targets, shortcuts);
+    super::shortcuts::refresh(backend);
     backend.refresh_content_layout(true);
 }

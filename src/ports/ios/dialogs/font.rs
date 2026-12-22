@@ -60,11 +60,13 @@ define_class!(
     impl FontPickerController {
         #[unsafe(method(viewDidLayoutSubviews))]
         fn view_did_layout_subviews(&self) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| self.layout_controls());
         }
 
         #[unsafe(method(doneTapped:))]
         fn done_tapped(&self, _sender: &AnyObject) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let ivars = self.ivars();
                 let selected = ivars.selected_row.get();
@@ -99,6 +101,7 @@ define_class!(
 
         #[unsafe(method(cancelTapped:))]
         fn cancel_tapped(&self, _sender: &AnyObject) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 *self.ivars().result.borrow_mut() = None;
             });
@@ -107,7 +110,8 @@ define_class!(
 
         #[unsafe(method(tableView:numberOfRowsInSection:))]
         fn number_of_rows(&self, _table: &UITableView, _section: isize) -> isize {
-            crate::panic_guard::guard(|| self.ivars().families.len() as isize).unwrap_or(0)
+            let _retained_self = support::retain_receiver(self);
+            support::guard_callback_value(|| 0, || self.ivars().families.len() as isize)
         }
 
         #[allow(deprecated)]
@@ -117,8 +121,17 @@ define_class!(
             table: &UITableView,
             index_path: &NSIndexPath,
         ) -> Retained<UITableViewCell> {
+            let _retained_self = support::retain_receiver(self);
             let mtm = self.mtm();
-            crate::panic_guard::guard(|| {
+            support::guard_callback_value(
+                || {
+                    UITableViewCell::initWithStyle_reuseIdentifier(
+                        mtm.alloc::<UITableViewCell>(),
+                        UITableViewCellStyle::Default,
+                        None,
+                    )
+                },
+                || {
                 let row = index_path.row();
                 let family = usize::try_from(row)
                     .ok()
@@ -145,19 +158,14 @@ define_class!(
                 } else {
                     UITableViewCellAccessoryType::None
                 });
-                cell
-            })
-            .unwrap_or_else(|| {
-                UITableViewCell::initWithStyle_reuseIdentifier(
-                    mtm.alloc::<UITableViewCell>(),
-                    UITableViewCellStyle::Default,
-                    None,
-                )
-            })
+                    cell
+                },
+            )
         }
 
         #[unsafe(method(tableView:didSelectRowAtIndexPath:))]
         fn did_select_row(&self, table: &UITableView, index_path: &NSIndexPath) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let row = index_path.row();
                 if row >= 0 && (row as usize) < self.ivars().families.len() {
@@ -401,8 +409,7 @@ pub(super) fn pick(backend: &mut IosBackend, initial: Font) -> Option<Font> {
         UINavigationController::initWithRootViewController(mtm.alloc(), controller.as_super());
     nav.setModalPresentationStyle(objc2_ui_kit::UIModalPresentationStyle::FormSheet);
     nav.setModalInPresentation(true);
-    presenter.presentViewController_animated_completion(nav.as_super(), true, None);
-    super::common::spin_until(&done);
+    super::common::present_and_wait(&presenter, nav.as_super(), Rc::clone(&done));
 
     super::common::dismiss_controller(nav.as_super(), &presenter);
     let chosen = result.borrow_mut().take();

@@ -168,6 +168,13 @@ pub(super) fn reapply_text_field_selection(backend: &IosBackend, id: EltId, fiel
     text_field::reapply_selection(backend, id, field);
 }
 
+/// Re-layout a Table/Tree whose frame was written directly by a parent (such
+/// as a splitter pane resize), instead of reintroducing a `setFrame:` callback.
+pub(super) fn layout_after_frame_change(backend: &IosBackend, id: EltId, view: &UIView) {
+    table::layout_if_table(backend, id, view);
+    tree::layout_if_tree(backend, id, view);
+}
+
 /// Place a native child widget into a table cell.
 pub(super) fn set_table_cell(
     backend: &mut IosBackend,
@@ -217,8 +224,6 @@ pub(super) fn detach_view(view: &UIView) {
 
 fn detach_view_inner(view: &UIView) {
     self_drawn::detach(view);
-    table::detach(view);
-    tree::detach(view);
 
     if let Some(control) = view.downcast_ref::<UIControl>() {
         // SAFETY: main-thread UIKit call; `nil` target/action clears every

@@ -19,14 +19,14 @@
 //! scrolling and native controls in cells keep working. Every callback body is
 //! wrapped in `guard_callback` so a Rust panic never unwinds into Objective-C.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use super::super::targets::{self, CallbackContext};
 use super::super::{support, IosBackend};
 use super::grid::{self, HEADER_HEIGHT};
 use crate::tree::{EltId, Event};
-use crate::types::{PropKind, PropValue, QueryKind};
+use crate::types::{Color, PropKind, PropValue, QueryKind};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
@@ -64,6 +64,10 @@ struct TableState {
     header: bool,
     no_selection: bool,
     scrollbar: bool,
+    /// Table-level colours from `fgcolor=`/`bgcolor=`; cell markup overrides
+    /// them per cell.
+    fg: Option<Color>,
+    bg: Option<Color>,
     /// Native widgets placed in cells, keyed by `(row, column)`.
     cells: HashMap<(usize, usize), EltId>,
     /// Per-row heights carried by a cell's `rowheight=` markup.
@@ -89,6 +93,8 @@ impl Default for TableState {
             header: true,
             no_selection: false,
             scrollbar: true,
+            fg: None,
+            bg: None,
             cells: HashMap::new(),
             row_height_overrides: HashMap::new(),
             document: None,
@@ -111,62 +117,6 @@ fn with_state<R>(id: EltId, f: impl FnOnce(&mut TableState) -> R) -> R {
     TABLES.with(|tables| f(tables.borrow_mut().entry(id).or_default()))
 }
 
-/// The custom scroll view catches every frame change (layout geometry or a
-/// splitter assigning its pane rectangle) and refits the columns and document.
-struct TableScrollIvars {
-    backend: Cell<usize>,
-    id: EltId,
-}
-
-define_class!(
-    /// Scroll view that refits its document whenever its frame changes.
-    // SAFETY: `UIScrollView` is main-thread-only, the class has no `Drop`, and
-    // the ivars are a raw backend handle cleared in `detach` plus the node id.
-    #[unsafe(super(UIScrollView))]
-    #[thread_kind = MainThreadOnly]
-    #[ivars = TableScrollIvars]
-    struct TableScroll;
-
-    impl TableScroll {
-        #[unsafe(method(setFrame:))]
-        fn set_frame(&self, frame: CGRect) {
-            let _: () = unsafe { msg_send![super(self), setFrame: frame] };
-            support::guard_callback(|| {
-                if objc2::MainThreadMarker::new().is_none() {
-                    return;
-                }
-                let backend = self.ivars().backend.get();
-                if backend == 0 {
-                    return;
-                }
-                // SAFETY: the backend pointer is installed from `&mut
-                // IosBackend` on the main thread and cleared before drop; the
-                // callback runs on the main thread.
-                let backend = unsafe { &mut *(backend as *mut IosBackend) };
-                let scroll: &UIScrollView = self;
-                layout_table(backend, self.ivars().id, scroll);
-            });
-        }
-    }
-
-    unsafe impl NSObjectProtocol for TableScroll {}
-);
-
-impl TableScroll {
-    fn new(mtm: MainThreadMarker, backend: *mut IosBackend, id: EltId) -> Retained<Self> {
-        let this = mtm.alloc::<Self>().set_ivars(TableScrollIvars {
-            backend: Cell::new(backend as usize),
-            id,
-        });
-        unsafe {
-            msg_send![
-                super(this),
-                initWithFrame: CGRect::new(CGPoint::ZERO, CGSize::ZERO)
-            ]
-        }
-    }
-}
-
 struct TableTargetIvars {
     context: CallbackContext,
     id: EltId,
@@ -184,16 +134,19 @@ define_class!(
     impl TableTarget {
         #[unsafe(method(rowTapped:))]
         fn row_tapped(&self, sender: &UITapGestureRecognizer) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| self.handle_tap(sender, false));
         }
 
         #[unsafe(method(rowDoubleTapped:))]
         fn row_double_tapped(&self, sender: &UITapGestureRecognizer) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| self.handle_tap(sender, true));
         }
 
         #[unsafe(method(rowLongPressed:))]
         fn row_long_pressed(&self, sender: &UILongPressGestureRecognizer) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 if sender.state() != UIGestureRecognizerState::Began {
                     return;
@@ -236,6 +189,7 @@ define_class!(
 
         #[unsafe(method(scrollViewDidScroll:))]
         fn scroll_view_did_scroll(&self, scroll_view: &UIScrollView) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 pin_header(self.ivars().id, scroll_view);
             });
@@ -247,7 +201,8 @@ define_class!(
             _recognizer: &UIGestureRecognizer,
             touch: &UITouch,
         ) -> bool {
-            crate::panic_guard::guard(|| {
+            let _retained_self = support::retain_receiver(self);
+            support::guard_callback_value(|| true, || {
                 // Let native controls placed in cells (buttons, switches,
                 // sliders, ...) handle their own taps instead of also selecting
                 // the row underneath.
@@ -260,7 +215,6 @@ define_class!(
                 }
                 true
             })
-            .unwrap_or(true)
         }
     }
 
@@ -512,6 +466,8 @@ struct LayoutData {
     header: bool,
     scrollbar: bool,
     no_selection: bool,
+    fg: Option<Color>,
+    bg: Option<Color>,
     cells: HashMap<(usize, usize), EltId>,
     document: Retained<UIView>,
     header_view: Retained<UIView>,
@@ -535,6 +491,8 @@ fn take_layout_data(id: EltId) -> Option<LayoutData> {
             header: state.header,
             scrollbar: state.scrollbar,
             no_selection: state.no_selection,
+            fg: state.fg,
+            bg: state.bg,
             cells: state.cells.clone(),
             document,
             header_view,
@@ -545,12 +503,13 @@ fn take_layout_data(id: EltId) -> Option<LayoutData> {
 
 /// Recompute column widths, rebuild the header and rows, reposition native cell
 /// widgets and reconcile the document/content size and scroll offset.
-fn layout_table(backend: &mut IosBackend, id: EltId, scroll: &UIScrollView) {
+fn layout_table(backend: &IosBackend, id: EltId, scroll: &UIScrollView) {
     let Some(data) = take_layout_data(id) else {
         return;
     };
     for row_view in &data.old_rows {
         row_view.removeFromSuperview();
+        super::super::retire_native_object(row_view.clone());
     }
     let mtm = backend.mtm();
     let viewport = scroll.bounds().size;
@@ -595,6 +554,8 @@ fn layout_table(backend: &mut IosBackend, id: EltId, scroll: &UIScrollView) {
             doc_width,
             header_height,
             data.show_grid,
+            data.fg,
+            data.bg,
         );
     }
 
@@ -612,6 +573,8 @@ fn layout_table(backend: &mut IosBackend, id: EltId, scroll: &UIScrollView) {
         let selected = !data.no_selection && data.selection.contains(&row_index);
         if selected {
             row_view.setBackgroundColor(Some(&UIColor::secondarySystemFillColor()));
+        } else if let Some(bg) = data.bg {
+            row_view.setBackgroundColor(Some(&support::ui_color(bg)));
         }
         let mut x = 0.0;
         for (column_index, spec) in data.columns.iter().enumerate() {
@@ -637,6 +600,7 @@ fn layout_table(backend: &mut IosBackend, id: EltId, scroll: &UIScrollView) {
                 spec.align,
                 data.word_wrap,
                 0.0,
+                data.fg,
             );
             cell.setFrame(CGRect::new(
                 CGPoint::new(x, 0.0),
@@ -700,6 +664,13 @@ fn layout_table(backend: &mut IosBackend, id: EltId, scroll: &UIScrollView) {
     // Keep the pinned header above cell widgets when rows are rebuilt.
     data.document.bringSubviewToFront(&data.header_view);
 
+    if let Some(bg) = data.bg {
+        data.document
+            .setBackgroundColor(Some(&support::ui_color(bg)));
+    } else {
+        data.document
+            .setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+    }
     let document_size = CGSize::new(doc_width, doc_height);
     data.document
         .setFrame(CGRect::new(CGPoint::ZERO, document_size));
@@ -761,15 +732,18 @@ fn update_row_selection(id: EltId) {
             state.row_views.clone(),
             state.selection.clone(),
             state.no_selection,
+            state.bg,
         ))
     });
-    let Some((row_views, selection, no_selection)) = data else {
+    let Some((row_views, selection, no_selection, bg)) = data else {
         return;
     };
     for (index, row_view) in row_views.iter().enumerate() {
         let selected = !no_selection && selection.contains(&index);
         if selected {
             row_view.setBackgroundColor(Some(&UIColor::secondarySystemFillColor()));
+        } else if let Some(bg) = bg {
+            row_view.setBackgroundColor(Some(&support::ui_color(bg)));
         } else {
             row_view.setBackgroundColor(None);
         }
@@ -783,7 +757,10 @@ pub(super) fn create(backend: &mut IosBackend, id: EltId, parent: &UIView) -> Re
         tables.borrow_mut().insert(id, TableState::default());
     });
     let mtm = backend.mtm();
-    let scroll = TableScroll::new(mtm, backend as *mut IosBackend, id);
+    let scroll = UIScrollView::initWithFrame(
+        mtm.alloc::<UIScrollView>(),
+        CGRect::new(CGPoint::ZERO, CGSize::ZERO),
+    );
     let scroll_view: &UIScrollView = &scroll;
     scroll_view
         .setContentInsetAdjustmentBehavior(UIScrollViewContentInsetAdjustmentBehavior::Never);
@@ -859,7 +836,7 @@ pub(super) fn create(backend: &mut IosBackend, id: EltId, parent: &UIView) -> Re
     backend.retain_target(id, target);
 
     parent.addSubview(&scroll);
-    Retained::into_super(Retained::into_super(scroll))
+    Retained::into_super(scroll)
 }
 
 pub(super) fn apply(
@@ -873,6 +850,11 @@ pub(super) fn apply(
         return false;
     };
     match (prop, value) {
+        (PropKind::Geometry, PropValue::Rect(rect)) => {
+            view.setFrame(support::ui_rect(*rect));
+            layout_table(backend, id, scroll);
+            true
+        }
         (PropKind::Tabs, PropValue::Rows(columns)) => {
             let specs = parse_columns(columns);
             with_state(id, |state| state.columns = specs);
@@ -882,7 +864,7 @@ pub(super) fn apply(
         (PropKind::Rows, PropValue::Rows(rows)) => {
             with_state(id, |state| {
                 state.rows = rows.clone();
-                state.row_height_overrides = grid::collect_row_heights(rows, state.row_height);
+                state.row_height_overrides = grid::collect_row_heights(rows);
             });
             layout_table(backend, id, scroll);
             true
@@ -912,7 +894,24 @@ pub(super) fn apply(
         }
         (PropKind::RowHeight, PropValue::Int(height)) => {
             let height = (*height).clamp(0, i32::MAX as i64) as f64;
-            with_state(id, |state| state.row_height = height);
+            with_state(id, |state| {
+                state.row_height = height;
+                state.row_height_overrides = grid::collect_row_heights(&state.rows);
+            });
+            layout_table(backend, id, scroll);
+            true
+        }
+        (PropKind::FgColor, PropValue::Color(color)) => {
+            with_state(id, |state| {
+                state.fg = (*color != Color::Inherit).then_some(*color);
+            });
+            layout_table(backend, id, scroll);
+            true
+        }
+        (PropKind::BgColor, PropValue::Color(color)) => {
+            with_state(id, |state| {
+                state.bg = (*color != Color::Inherit).then_some(*color);
+            });
             layout_table(backend, id, scroll);
             true
         }
@@ -988,6 +987,15 @@ pub(super) fn set_cell(
 
 /// Called before a node is destroyed. A table drops its cell mappings and
 /// detaches its native cell widgets; a child in a cell leaves its table.
+/// Re-run the table's column/document layout when a parent (for example a
+/// splitter) changes this view's frame directly. Called from the backend with a
+/// plain `&IosBackend`; there is no `setFrame:` callback re-entry.
+pub(super) fn layout_if_table(backend: &IosBackend, id: EltId, view: &UIView) {
+    if let Some(scroll) = view.downcast_ref::<UIScrollView>() {
+        layout_table(backend, id, scroll);
+    }
+}
+
 pub(super) fn forget(backend: &mut IosBackend, id: EltId) {
     let removed = TABLES.with(|tables| tables.borrow_mut().remove(&id));
     if let Some(state) = removed {
@@ -1027,12 +1035,6 @@ pub(super) fn forget(backend: &mut IosBackend, id: EltId) {
     }
 }
 
-pub(super) fn detach(view: &UIView) {
-    if let Some(scroll) = view.downcast_ref::<TableScroll>() {
-        scroll.ivars().backend.set(0);
-    }
-}
-
 pub(super) fn clear() {
     TABLES.with(|tables| {
         tables.borrow_mut().clear();
@@ -1042,7 +1044,6 @@ pub(super) fn clear() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::Color;
 
     #[test]
     fn a_cell_prefix_is_split_into_its_parts() {
@@ -1074,15 +1075,15 @@ mod tests {
     }
 
     #[test]
-    fn a_row_height_equal_to_the_default_needs_no_override() {
+    fn explicit_row_heights_are_kept_unfiltered() {
         let rows = vec![
             vec!["\u{1}rowheight=40\u{2}a".to_string()],
             vec!["\u{1}rowheight=24\u{2}b".to_string()],
             vec!["plain".to_string()],
         ];
-        let heights = grid::collect_row_heights(&rows, 24.0);
+        let heights = grid::collect_row_heights(&rows);
         assert_eq!(heights.get(&0), Some(&40));
-        assert_eq!(heights.get(&1), None);
+        assert_eq!(heights.get(&1), Some(&24));
         assert_eq!(heights.get(&2), None);
     }
 

@@ -15,7 +15,9 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_ui_kit::{
-    UIColor, UIEdgeInsets, UIFont, UILabel, UITextView, UIView, UIViewAutoresizing,
+    UIColor, UIEdgeInsets, UIFont, UILabel, UITextAutocapitalizationType, UITextAutocorrectionType,
+    UITextInputTraits, UITextSmartDashesType, UITextSmartInsertDeleteType, UITextSmartQuotesType,
+    UITextSpellCheckingType, UITextView, UIView, UIViewAutoresizing,
 };
 
 thread_local! {
@@ -113,6 +115,12 @@ pub(super) fn create(backend: &mut IosBackend, id: EltId, parent: &UIView) -> Re
     text.setText(Some(&support::ns_string("")));
     text.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
     text.setFont(Some(&UIFont::systemFontOfSize(17.0)));
+    UITextInputTraits::setAutocorrectionType(&*text, UITextAutocorrectionType::No);
+    UITextInputTraits::setAutocapitalizationType(&*text, UITextAutocapitalizationType::None);
+    UITextInputTraits::setSpellCheckingType(&*text, UITextSpellCheckingType::No);
+    UITextInputTraits::setSmartQuotesType(&*text, UITextSmartQuotesType::No);
+    UITextInputTraits::setSmartDashesType(&*text, UITextSmartDashesType::No);
+    UITextInputTraits::setSmartInsertDeleteType(&*text, UITextSmartInsertDeleteType::No);
     text.setTextContainerInset(UIEdgeInsets {
         top: 4.0,
         left: 4.0,

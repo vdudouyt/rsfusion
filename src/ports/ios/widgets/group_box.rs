@@ -27,6 +27,7 @@ define_class!(
     impl GroupBoxView {
         #[unsafe(method(traitCollectionDidChange:))]
         fn trait_collection_did_change(&self, _previous: Option<&UITraitCollection>) {
+            let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {
                 let layer = self.layer();
                 let border = UIColor::separatorColor();

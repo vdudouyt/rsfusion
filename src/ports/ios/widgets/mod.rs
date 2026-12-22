@@ -6,19 +6,27 @@
 
 pub(super) mod button;
 mod check_box;
+mod combo_box;
 mod container;
+mod date_picker;
+mod double_spin_box;
 mod group_box;
 mod h_line;
 mod hyperlink;
 mod image;
+mod list_box;
 mod placeholder;
 mod progress_bar;
 mod radio_button;
+mod scroll_bar;
 mod slider;
 mod spacer;
+mod spin_box;
+mod tab_bar;
 mod text;
 mod text_area;
 mod text_field;
+mod time_picker;
 mod v_line;
 mod window;
 
@@ -62,22 +70,21 @@ pub(super) fn create(
         WidgetKind::HLine => h_line::create(backend, id, parent),
         WidgetKind::VLine => v_line::create(backend, id, parent),
         WidgetKind::Spacer => spacer::create(backend, id, parent),
+        WidgetKind::ComboBox => combo_box::create(backend, id, parent),
+        WidgetKind::ListBox => list_box::create(backend, id, parent),
+        WidgetKind::TabBar => tab_bar::create(backend, id, parent),
+        WidgetKind::SpinBox => spin_box::create(backend, id, parent),
+        WidgetKind::DoubleSpinBox => double_spin_box::create(backend, id, parent),
+        WidgetKind::DatePicker => date_picker::create(backend, id, parent),
+        WidgetKind::TimePicker => time_picker::create(backend, id, parent),
+        WidgetKind::ScrollBar => scroll_bar::create(backend, id, parent),
         // Placeholders until their native UIKit implementations land:
-        // Table, ComboBox, TabBar, SpinBox, DatePicker, ListBox, SelfDrawn,
-        // Splitter, Tree, RichTextArea, DoubleSpinBox, ScrollBar, TimePicker.
+        // Table, SelfDrawn, Splitter, Tree, RichTextArea.
         WidgetKind::Table
-        | WidgetKind::ComboBox
-        | WidgetKind::TabBar
-        | WidgetKind::SpinBox
-        | WidgetKind::DatePicker
-        | WidgetKind::ListBox
         | WidgetKind::SelfDrawn
         | WidgetKind::Splitter
         | WidgetKind::Tree
-        | WidgetKind::RichTextArea
-        | WidgetKind::DoubleSpinBox
-        | WidgetKind::ScrollBar
-        | WidgetKind::TimePicker => placeholder::create(backend, id, parent),
+        | WidgetKind::RichTextArea => placeholder::create(backend, id, parent),
     }
 }
 
@@ -104,6 +111,14 @@ pub(super) fn apply(
         Some(WidgetKind::HLine) => h_line::apply(backend, id, view, prop, value),
         Some(WidgetKind::VLine) => v_line::apply(backend, id, view, prop, value),
         Some(WidgetKind::Spacer) => spacer::apply(backend, id, view, prop, value),
+        Some(WidgetKind::ComboBox) => combo_box::apply(backend, id, view, prop, value),
+        Some(WidgetKind::ListBox) => list_box::apply(backend, id, view, prop, value),
+        Some(WidgetKind::TabBar) => tab_bar::apply(backend, id, view, prop, value),
+        Some(WidgetKind::SpinBox) => spin_box::apply(backend, id, view, prop, value),
+        Some(WidgetKind::DoubleSpinBox) => double_spin_box::apply(backend, id, view, prop, value),
+        Some(WidgetKind::DatePicker) => date_picker::apply(backend, id, view, prop, value),
+        Some(WidgetKind::TimePicker) => time_picker::apply(backend, id, view, prop, value),
+        Some(WidgetKind::ScrollBar) => scroll_bar::apply(backend, id, view, prop, value),
         // Placeholders and Window nodes fall through to the shared handler.
         Some(_) | None => false,
     }
@@ -119,6 +134,12 @@ pub(super) fn forget_widget(id: EltId) {
     image::forget(id);
     hyperlink::forget(id);
     radio_button::forget(id);
+    combo_box::forget(id);
+    list_box::forget(id);
+    tab_bar::forget(id);
+    spin_box::forget(id);
+    double_spin_box::forget(id);
+    scroll_bar::forget(id);
 }
 
 /// Clear every widget side table when the backend shuts down.
@@ -126,6 +147,12 @@ pub(super) fn clear_side_tables() {
     image::clear();
     hyperlink::clear();
     radio_button::clear();
+    combo_box::clear();
+    list_box::clear();
+    tab_bar::clear();
+    spin_box::clear();
+    double_spin_box::clear();
+    scroll_bar::clear();
 }
 
 /// Widget-specific measurement; returning `None` lets the backend fall back to
@@ -155,6 +182,14 @@ pub(super) fn query(
         Some(WidgetKind::ProgressBar) => progress_bar::query(backend, id, view, what),
         Some(WidgetKind::Hyperlink) => hyperlink::query(backend, id, view, what),
         Some(WidgetKind::Image) => image::query(backend, id, view, what),
+        Some(WidgetKind::ComboBox) => combo_box::query(backend, id, view, what),
+        Some(WidgetKind::ListBox) => list_box::query(backend, id, view, what),
+        Some(WidgetKind::TabBar) => tab_bar::query(backend, id, view, what),
+        Some(WidgetKind::SpinBox) => spin_box::query(backend, id, view, what),
+        Some(WidgetKind::DoubleSpinBox) => double_spin_box::query(backend, id, view, what),
+        Some(WidgetKind::DatePicker) => date_picker::query(backend, id, view, what),
+        Some(WidgetKind::TimePicker) => time_picker::query(backend, id, view, what),
+        Some(WidgetKind::ScrollBar) => scroll_bar::query(backend, id, view, what),
         _ => None,
     }
 }

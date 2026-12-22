@@ -8,7 +8,7 @@ use std::cell::Cell;
 
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::AnyObject;
-use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_foundation::{NSDictionary, NSObject, NSObjectProtocol};
 use objc2_ui_kit::{
     UIApplication, UIApplicationDelegate, UIApplicationLaunchOptionsKey, UIScrollViewDelegate,
@@ -118,7 +118,7 @@ pub(super) trait BackendCallback {
 
 macro_rules! impl_backend_callback {
     ($ty:ty) => {
-        impl BackendCallback for Retained<$ty> {
+        impl crate::ports::ios::targets::BackendCallback for Retained<$ty> {
             fn callback_ptr(&self) -> usize {
                 Retained::as_ptr(self) as usize
             }
@@ -133,6 +133,8 @@ macro_rules! impl_backend_callback {
         }
     };
 }
+
+pub(super) use impl_backend_callback;
 
 impl_backend_callback!(ActionTarget);
 
@@ -198,6 +200,47 @@ impl TextChangedTarget {
 }
 
 impl_backend_callback!(TextChangedTarget);
+
+pub(super) struct DoneTargetIvars {
+    field: Retained<UITextField>,
+}
+
+define_class!(
+    /// Dismisses the keyboard of a composite numeric field from its accessory
+    /// toolbar's Done button.
+    // SAFETY: NSObject has no subclassing requirements, the class has no
+    // `Drop`, and UIKit drives the bar button action on the main thread.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = DoneTargetIvars]
+    pub(super) struct DoneTarget;
+
+    impl DoneTarget {
+        #[unsafe(method(done:))]
+        fn done(&self, _sender: &AnyObject) {
+            support::guard_callback(|| {
+                let _ = self.ivars().field.resignFirstResponder();
+            });
+        }
+    }
+
+    unsafe impl NSObjectProtocol for DoneTarget {}
+);
+
+impl DoneTarget {
+    pub(super) fn new(mtm: MainThreadMarker, field: &UITextField) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(DoneTargetIvars {
+            field: field.retain(),
+        });
+        unsafe { msg_send![super(this), init] }
+    }
+
+    pub(super) fn set_backend(&self, _backend: *mut IosBackend) {}
+
+    pub(super) fn clear_backend(&self) {}
+}
+
+impl_backend_callback!(DoneTarget);
 
 define_class!(
     /// The `ValueChanged` target of a check box's switch.

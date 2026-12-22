@@ -16,9 +16,9 @@ use objc2::{sel, AnyThread};
 use objc2_core_foundation::CGSize;
 use objc2_foundation::{NSAttributedString, NSMutableAttributedString, NSNumber, NSRange};
 use objc2_ui_kit::{
-    NSDirectionalEdgeInsets, NSFontAttributeName, NSForegroundColorAttributeName, NSUnderlineStyle,
-    NSUnderlineStyleAttributeName, UIButton, UIButtonConfiguration, UIButtonType, UIColor,
-    UIControlContentHorizontalAlignment, UIControlEvents, UIFont, UIView,
+    NSDirectionalEdgeInsets, NSFontAttributeName, NSForegroundColorAttributeName, NSLineBreakMode,
+    NSUnderlineStyle, NSUnderlineStyleAttributeName, UIButton, UIButtonConfiguration, UIButtonType,
+    UIColor, UIControlContentHorizontalAlignment, UIControlEvents, UIFont, UIView,
 };
 
 thread_local! {
@@ -107,6 +107,7 @@ fn apply_title(button: &UIButton, text: &str, fg: Option<Color>) {
     if let Some(config) = button.configuration() {
         config.setAttributedTitle(Some(&attributed));
         config.setBaseForegroundColor(Some(&color));
+        config.setTitleLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         button.setConfiguration(Some(&config));
     } else {
         button.setAttributedTitle_forState(Some(&attributed), objc2_ui_kit::UIControlState::Normal);
@@ -178,13 +179,5 @@ pub(super) fn query(
 ) -> Option<(i32, i32)> {
     let button = view.downcast_ref::<UIButton>()?;
     let size = button.sizeThatFits(CGSize::new(10_000.0, 10_000.0));
-    if size.width <= 0.0 || size.height <= 0.0 {
-        return None;
-    }
-    let width = size.width.ceil() as i32;
-    let height = size.height.ceil() as i32;
-    Some(match what {
-        QueryKind::SizeHint => (width, height),
-        QueryKind::MinSizeHint => (width.min(80), height),
-    })
+    super::size_of(size, what, 80, super::BUTTON_WIDTH_SLACK)
 }

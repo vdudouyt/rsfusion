@@ -15,9 +15,9 @@ use objc2::rc::Retained;
 use objc2::{sel, ClassType};
 use objc2_foundation::NSArray;
 use objc2_ui_kit::{
-    NSDirectionalRectEdge, NSObjectUIAccessibility, UIBarButtonItem, UIButton,
+    NSDirectionalRectEdge, NSLineBreakMode, NSObjectUIAccessibility, UIBarButtonItem, UIButton,
     UIButtonConfiguration, UIButtonType, UIColor, UIControlEvents, UIImage, UIToolbar,
-    UIViewAutoresizing,
+    UIToolbarAppearance, UIViewAutoresizing,
 };
 
 use super::super::support;
@@ -68,6 +68,7 @@ pub(crate) fn install(backend: &mut IosBackend, root: EltId, config: &ToolBarCon
             UIButtonConfiguration::plainButtonConfiguration(mtm)
         };
         config.setTitle(Some(&support::ns_string(&item.label)));
+        config.setTitleLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         if let Some(name) = item.icon.as_deref().filter(|name| !name.is_empty()) {
             if let Some(bytes) = crate::icon::icon_bytes(name) {
                 let data = objc2_foundation::NSData::with_bytes(bytes);
@@ -81,6 +82,10 @@ pub(crate) fn install(backend: &mut IosBackend, root: EltId, config: &ToolBarCon
         if checked {
             let tint = UIColor::tintColor().colorWithAlphaComponent(0.22);
             config.setBaseBackgroundColor(Some(&tint));
+            // A filled configuration defaults to white text, which loses
+            // contrast on the light/dark tinted background; use the dynamic
+            // label color so checked items stay readable in both appearances.
+            config.setBaseForegroundColor(Some(&UIColor::labelColor()));
         }
         button.setConfiguration(Some(&config));
         if let Some(tooltip) = item.tooltip.as_deref().filter(|tip| !tip.is_empty()) {
@@ -146,6 +151,19 @@ pub(crate) fn install(backend: &mut IosBackend, root: EltId, config: &ToolBarCon
         ),
     );
     bar.setAutoresizingMask(UIViewAutoresizing::None);
+    // Use an opaque system-background appearance instead of the default
+    // translucent blur, which can sample the wallpaper/underlying content and
+    // tint the whole bar unexpectedly in dark mode.
+    let appearance = UIToolbarAppearance::new(mtm);
+    appearance.configureWithOpaqueBackground();
+    appearance.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+    appearance.setShadowColor(Some(&UIColor::separatorColor()));
+    bar.setStandardAppearance(&appearance);
+    bar.setCompactAppearance(Some(&appearance));
+    bar.setScrollEdgeAppearance(Some(&appearance));
+    bar.setTranslucent(false);
+    bar.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+    bar.setOpaque(true);
     let array = NSArray::from_retained_slice(&items);
     bar.setItems(Some(&array));
     let Some(root_view) = backend.root_controller.view() else {

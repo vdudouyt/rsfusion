@@ -202,6 +202,7 @@ pub(super) fn create(backend: &mut IosBackend, id: EltId, parent: &UIView) -> Re
     // and is retained by the backend.
     pan.setDelegate(Some(ProtocolObject::from_ref(&*target)));
     view.addGestureRecognizer(&pan);
+    super::register_gesture_recognizer(&pan);
     backend.retain_target(id, target);
 
     parent.addSubview(&view);
@@ -243,7 +244,7 @@ pub(super) fn adopt(backend: &mut IosBackend, splitter: EltId, child: EltId) {
     // truncate within the pane width and never paint across the divider.
     child_view.setClipsToBounds(true);
     split_view.addSubview(&child_view);
-    child_view.setHidden(false);
+    child_view.setHidden(!backend.widget_effectively_visible(child));
     if positioned {
         reapply(backend, splitter, split_view, false);
     }

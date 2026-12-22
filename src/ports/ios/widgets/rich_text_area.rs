@@ -20,16 +20,17 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
-    NSAttributedString, NSData, NSDictionary, NSObject, NSObjectProtocol, NSRange, NSURL,
+    NSAttributedString, NSAttributedStringKey, NSData, NSDictionary, NSMutableAttributedString,
+    NSObject, NSObjectProtocol, NSRange, NSURL,
 };
 use objc2_ui_kit::{
     NSAttributedStringDocumentAttributeKey, NSAttributedStringDocumentFormats,
-    NSAttributedStringDocumentReadingOptionKey, NSDocumentTypeDocumentAttribute,
-    NSDocumentTypeDocumentOption, NSHTMLTextDocumentType, UIColor, UIDataDetectorTypes,
-    UIEdgeInsets, UIFont, UIScrollViewDelegate, UITextAutocapitalizationType,
-    UITextAutocorrectionType, UITextInputTraits, UITextSmartDashesType,
-    UITextSmartInsertDeleteType, UITextSmartQuotesType, UITextSpellCheckingType, UITextView,
-    UITextViewDelegate, UIView,
+    NSAttributedStringDocumentReadingOptionKey, NSBackgroundColorAttributeName,
+    NSDocumentTypeDocumentAttribute, NSDocumentTypeDocumentOption, NSForegroundColorAttributeName,
+    NSHTMLTextDocumentType, UIColor, UIDataDetectorTypes, UIEdgeInsets, UIFont,
+    UIScrollViewDelegate, UITextAutocapitalizationType, UITextAutocorrectionType,
+    UITextInputTraits, UITextSmartDashesType, UITextSmartInsertDeleteType, UITextSmartQuotesType,
+    UITextSpellCheckingType, UITextView, UITextViewDelegate, UIView,
 };
 
 struct RichTextAreaDelegateIvars {
@@ -153,6 +154,7 @@ pub(super) fn create(backend: &mut IosBackend, id: EltId, parent: &UIView) -> Re
     text.setScrollEnabled(true);
     text.setAllowsEditingTextAttributes(true);
     text.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+    text.setTextColor(Some(&UIColor::labelColor()));
     text.setFont(Some(&UIFont::systemFontOfSize(17.0)));
     UITextInputTraits::setAutocorrectionType(&*text, UITextAutocorrectionType::No);
     UITextInputTraits::setAutocapitalizationType(&*text, UITextAutocapitalizationType::None);
@@ -256,6 +258,105 @@ fn html_to_attributed(html: &str) -> Option<Retained<NSAttributedString>> {
         )
     }
     .ok()
+    .map(|imported| normalize_imported_colors(&imported))
+}
+
+/// The HTML importer resolves missing or default black text to a concrete
+/// black color, which is unreadable on UIKit's dark `systemBackgroundColor`.
+/// Replace default/black foreground runs with dynamic `labelColor` (and opaque
+/// white document backgrounds with `systemBackgroundColor`) while preserving
+/// explicit non-black colors such as link blue.
+fn normalize_imported_colors(imported: &NSAttributedString) -> Retained<NSAttributedString> {
+    let mutable = NSMutableAttributedString::initWithAttributedString(
+        NSMutableAttributedString::alloc(),
+        imported,
+    );
+    let length = mutable.length();
+    if length > 0 {
+        // SAFETY: both attribute names are immutable UIKit constants and the
+        // attributed string ranges stay within `length`.
+        let foreground_key: &NSAttributedStringKey = unsafe { NSForegroundColorAttributeName };
+        let background_key: &NSAttributedStringKey = unsafe { NSBackgroundColorAttributeName };
+        replace_attribute_runs(
+            &mutable,
+            length,
+            foreground_key,
+            &UIColor::labelColor(),
+            |color| {
+                color.is_none_or(|color| {
+                    opaque_components(color).is_some_and(|(red, green, blue, alpha)| {
+                        alpha >= 0.99 && red <= 0.01 && green <= 0.01 && blue <= 0.01
+                    })
+                })
+            },
+        );
+        replace_attribute_runs(
+            &mutable,
+            length,
+            background_key,
+            &UIColor::systemBackgroundColor(),
+            |color| {
+                color.is_some_and(|color| {
+                    opaque_components(color).is_some_and(|(red, green, blue, alpha)| {
+                        alpha >= 0.99 && red >= 0.99 && green >= 0.99 && blue >= 0.99
+                    })
+                })
+            },
+        );
+    }
+    Retained::into_super(mutable)
+}
+
+fn replace_attribute_runs(
+    attributed: &NSMutableAttributedString,
+    length: usize,
+    key: &NSAttributedStringKey,
+    replacement: &UIColor,
+    should_replace: impl Fn(Option<&UIColor>) -> bool,
+) {
+    let replacement_object: &AnyObject = unsafe { support::as_object(replacement) };
+    let mut index = 0usize;
+    while index < length {
+        let mut effective = NSRange::new(index, 0);
+        let current = unsafe {
+            attributed.attribute_atIndex_effectiveRange(key, index, &mut effective as *mut NSRange)
+        };
+        let remaining = length - index;
+        let step = if effective.length > 0
+            && effective.location <= index
+            && index - effective.location < effective.length
+        {
+            (effective.length - (index - effective.location)).max(1)
+        } else {
+            1
+        }
+        .min(remaining);
+        let color = current
+            .as_ref()
+            .and_then(|object| object.downcast_ref::<UIColor>());
+        if should_replace(color) {
+            let range = NSRange::new(index, step);
+            // SAFETY: `key` is a color attribute, `replacement_object` is a
+            // live UIColor, and `range` lies inside the attributed string.
+            unsafe {
+                attributed.addAttribute_value_range(key, replacement_object, range);
+            }
+        }
+        index += step;
+    }
+}
+
+fn opaque_components(color: &UIColor) -> Option<(f64, f64, f64, f64)> {
+    let (mut red, mut green, mut blue, mut alpha) = (0.0, 0.0, 0.0, 0.0);
+    // SAFETY: main-thread UIKit color conversion into valid out-pointers.
+    let rgb = unsafe { color.getRed_green_blue_alpha(&mut red, &mut green, &mut blue, &mut alpha) };
+    if rgb {
+        return Some((red, green, blue, alpha));
+    }
+    let (mut white, mut alpha) = (0.0, 0.0);
+    // SAFETY: as above; grayscale colors use the white/alpha accessor.
+    let gray = unsafe { color.getWhite_alpha(&mut white, &mut alpha) };
+    gray.then_some((white, white, white, alpha))
 }
 
 /// Serialise the whole attributed string as HTML, the format `Text` carries.

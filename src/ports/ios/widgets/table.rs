@@ -665,7 +665,7 @@ fn layout_table(backend: &IosBackend, id: EltId, scroll: &UIScrollView) {
             data.document.addSubview(&child_view);
         }
         super::set_widget_frame(backend, child, &child_view, frame);
-        child_view.setHidden(false);
+        child_view.setHidden(!backend.widget_effectively_visible(child));
         data.document.bringSubviewToFront(&child_view);
     }
     // Keep the pinned header above cell widgets when rows are rebuilt.
@@ -840,6 +840,9 @@ pub(super) fn create(backend: &mut IosBackend, id: EltId, parent: &UIView) -> Re
     scroll_view.addGestureRecognizer(&single);
     scroll_view.addGestureRecognizer(&double);
     scroll_view.addGestureRecognizer(&long_press);
+    super::register_gesture_recognizer(&single);
+    super::register_gesture_recognizer(&double);
+    super::register_gesture_recognizer(&long_press);
     backend.retain_target(id, target);
 
     parent.addSubview(&scroll);

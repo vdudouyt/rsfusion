@@ -408,6 +408,8 @@ pub(super) fn create(backend: &mut IosBackend, id: EltId, parent: &UIView) -> Re
     };
     view.addGestureRecognizer(&pan);
     view.addGestureRecognizer(&tap);
+    super::register_gesture_recognizer(&pan);
+    super::register_gesture_recognizer(&tap);
     backend.retain_target(id, target);
 
     parent.addSubview(&view);

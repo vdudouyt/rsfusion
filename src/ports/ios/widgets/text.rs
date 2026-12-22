@@ -124,8 +124,15 @@ fn configure_label(label: &UILabel, frame: CGRect) -> f64 {
         1.0
     };
 
-    let total_lines = (wrapped / line_height).ceil().max(1.0) as usize;
-    let fitting_lines = ((height + FIT_TOLERANCE) / line_height).floor().max(0.0) as usize;
+    // UIKit returns fractional wrapped heights while layout frames are whole
+    // points; discount the rounding slop before counting lines, then scale the
+    // fit tolerance with the line count so e.g. two 20.287pt lines fit a 40pt
+    // frame instead of being truncated to one line.
+    let total_lines = ((wrapped - FIT_TOLERANCE).max(0.0) / line_height)
+        .ceil()
+        .max(1.0) as usize;
+    let tolerance = FIT_TOLERANCE * total_lines.max(1) as f64;
+    let fitting_lines = ((height + tolerance) / line_height).floor().max(0.0) as usize;
     if fitting_lines >= total_lines {
         label.setNumberOfLines(0);
         label.setLineBreakMode(NSLineBreakMode::ByWordWrapping);

@@ -823,6 +823,9 @@ pub(super) fn create(backend: &mut IosBackend, id: EltId, parent: &UIView) -> Re
     scroll_view.addGestureRecognizer(&single);
     scroll_view.addGestureRecognizer(&double);
     scroll_view.addGestureRecognizer(&long_press);
+    super::register_gesture_recognizer(&single);
+    super::register_gesture_recognizer(&double);
+    super::register_gesture_recognizer(&long_press);
     backend.retain_target(id, target);
 
     parent.addSubview(&scroll);

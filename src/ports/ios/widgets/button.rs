@@ -17,8 +17,8 @@ use objc2::sel;
 use objc2::MainThreadMarker;
 use objc2_foundation::NSData;
 use objc2_ui_kit::{
-    NSDirectionalRectEdge, UIButton, UIButtonConfiguration, UIButtonType, UIControlEvents,
-    UIControlState, UIImage, UIView,
+    NSDirectionalRectEdge, NSLineBreakMode, UIButton, UIButtonConfiguration, UIButtonType,
+    UIControlEvents, UIControlState, UIImage, UIView,
 };
 
 #[derive(Clone, Default)]
@@ -53,7 +53,7 @@ pub(super) fn create(backend: &mut IosBackend, id: EltId, parent: &UIView) -> Re
     let mtm = backend.mtm();
     let button = UIButton::buttonWithType(UIButtonType::System, mtm);
     let config = UIButtonConfiguration::filledButtonConfiguration(mtm);
-    config.setTitle(Some(&support::ns_string("")));
+    configure_title(&config, "");
     button.setConfiguration(Some(&config));
     parent.addSubview(&button);
 
@@ -75,11 +75,18 @@ pub(super) fn create(backend: &mut IosBackend, id: EltId, parent: &UIView) -> Re
     Retained::into_super(Retained::into_super(button))
 }
 
+/// Keep button titles single-line and tail-truncated; the layout passes the
+/// full measured width including slack so normal titles never truncate.
+pub(crate) fn configure_title(config: &UIButtonConfiguration, text: &str) {
+    config.setTitle(Some(&support::ns_string(text)));
+    config.setTitleLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+}
+
 /// Replace the button's title, keeping the configuration-based styling.
 pub(crate) fn set_title(button: &UIButton, text: &str) {
     let title = support::ns_string(text);
     if let Some(config) = button.configuration() {
-        config.setTitle(Some(&title));
+        configure_title(&config, text);
         button.setConfiguration(Some(&config));
     } else {
         button.setTitle_forState(Some(&title), UIControlState::Normal);
@@ -114,7 +121,7 @@ fn refresh(backend: &IosBackend, id: EltId, button: &UIButton) {
             .map(|title| title.to_string())
             .unwrap_or_default()
     });
-    config.setTitle(Some(&support::ns_string(&title)));
+    configure_title(&config, &title);
     if let Some(color) = style.fg {
         config.setBaseForegroundColor(Some(&support::ui_color(color)));
     }

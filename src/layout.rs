@@ -167,23 +167,13 @@ fn minimum_size_cached(
         if mobile_shrink {
             // Mobile backends expose the usable shrink floor of each widget
             // through MinSizeHint. A declared fixed size still wins; otherwise
-            // the queried hint is a floor below the natural size. A SelfDrawn
-            // leaf's hint is its own drawn size: native backends have no view
-            // measurement for it and would otherwise report a generic floor
-            // larger than a small icon/canvas.
+            // the queried hint is a floor clamped to the natural size. This
+            // also covers SelfDrawn: small icons floor at their own size while
+            // large canvases can shrink toward the backend hint.
             let natural = leaf_size_cached(tree, id, cache, backend);
-            let (source_w, source_h) = match node.self_drawn.as_ref() {
-                Some(drawn) => {
-                    let (w, h) = drawn.size();
-                    (w.max(0), h.max(0))
-                }
-                None => {
-                    let (w, h) = backend.query(id, QueryKind::MinSizeHint);
-                    (w.max(0), h.max(0))
-                }
-            };
-            let hint_w = source_w.min(natural.0.max(0));
-            let hint_h = source_h.min(natural.1.max(0));
+            let (hint_w, hint_h) = backend.query(id, QueryKind::MinSizeHint);
+            let hint_w = hint_w.max(0).min(natural.0.max(0));
+            let hint_h = hint_h.max(0).min(natural.1.max(0));
             let width = match node.fixed_width {
                 Some(fixed) => fixed.max(0),
                 None => node.min_width.unwrap_or(0).max(hint_w).max(0),
@@ -335,10 +325,10 @@ fn expands(tree: &WidgetTree, id: EltId, axis: Axis, mobile: bool) -> bool {
     }
     if node.kind == crate::tree::WidgetKind::Splitter && mobile {
         // Mobile splitters fill the available viewport on both axes so their
-        // panes can share the whole area even when the panes themselves are
-        // fixed-size/minimum widgets. Desktop keeps the historical policy
-        // defaults and child-derived expansion. An explicit size policy or
-        // fixed size still wins.
+        // panes can share the area; per-pane fixed sizes and explicit
+        // non-expanding policies are preserved by `layout_node`. Desktop keeps
+        // the historical policy defaults and child-derived expansion. An
+        // explicit size policy or fixed size still wins.
         return true;
     }
     let children = visible_children(tree, id);
@@ -680,12 +670,20 @@ fn layout_node(
     let (mut row_expanding, mut col_expanding) =
         expanding_tracks(tree, &children, &cells, n_rows, n_cols, mobile_shrink);
     if mobile_shrink && tree.node(id).kind == crate::tree::WidgetKind::Splitter {
-        // On mobile a splitter's panes share the whole filled splitter, even
-        // when their own policies are Minimum; otherwise the layout rectangles
-        // handed to the native splitter would only cover their natural text
-        // widths.
-        row_expanding.fill(true);
-        col_expanding.fill(true);
+        // On mobile a splitter's default panes share the whole filled splitter
+        // instead of collapsing onto their natural text widths. Panes with an
+        // explicit non-expanding policy or a fixed width/height keep their
+        // measured size; explicit Expanding panes already have their flag set.
+        for (i, &child) in children.iter().enumerate() {
+            let child_node = tree.node(child);
+            let (row, col, _) = cells[i];
+            if child_node.fixed_width.is_none() && !child_node.hor_policy_explicit {
+                col_expanding[col] = true;
+            }
+            if child_node.fixed_height.is_none() && !child_node.vert_policy_explicit {
+                row_expanding[row] = true;
+            }
+        }
     }
     let (col_natural, row_natural) =
         natural_tracks(&cells, &size_hints, &col_expanding, n_rows, n_cols);

@@ -46,9 +46,33 @@ use objc2_core_foundation::{CGFloat, CGRect, CGSize};
 use objc2_foundation::{NSAttributedStringKey, NSDictionary};
 use objc2_ui_kit::{
     NSFontAttributeName, NSStringDrawing, UIButton, UIControl, UIControlEvents, UIFont,
-    UIFontWeightBold, UIFontWeightRegular, UILabel, UIScrollView, UITableView, UITextField,
-    UITextView, UIView,
+    UIFontWeightBold, UIFontWeightRegular, UIGestureRecognizer, UILabel, UIScrollView, UITableView,
+    UITextField, UITextView, UIView,
 };
+use std::cell::RefCell;
+use std::collections::HashSet;
+
+/// Extra width added to fitted label hints so a frame exactly as wide as a
+/// fractional `sizeThatFits` result never wraps or truncates its last word.
+pub(super) const LABEL_WIDTH_SLACK: f64 = 1.0;
+/// Boundary slack for UIButton configuration titles (which include insets).
+pub(super) const BUTTON_WIDTH_SLACK: f64 = 2.0;
+
+thread_local! {
+    /// Gesture recognizers created by rsfusion, keyed by their pointer
+    /// addresses. UIKit installs internal recognizers of its own (notably
+    /// `UIScrollView.panGestureRecognizer`) that must never be detached.
+    static OWNED_GESTURE_RECOGNIZERS: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
+}
+
+/// Record a gesture recognizer owned by rsfusion so teardown can detach only
+/// our own recognizers and leave UIKit internals untouched.
+pub(super) fn register_gesture_recognizer(recognizer: &UIGestureRecognizer) {
+    let ptr = recognizer as *const UIGestureRecognizer as usize;
+    OWNED_GESTURE_RECOGNIZERS.with(|owned| {
+        owned.borrow_mut().insert(ptr);
+    });
+}
 
 pub(super) fn create_window(backend: &mut IosBackend, id: EltId) {
     window::create(backend, id);
@@ -311,10 +335,17 @@ fn detach_view_inner(view: &UIView) {
         field.setInputAccessoryView(None);
     }
     if let Some(recognizers) = view.gestureRecognizers() {
+        // Only detach recognizers rsfusion installed. UIKit's own recognizers
+        // (for example a UIScrollView's built-in pan recognizer) reject
+        // clearing their delegate.
         for index in 0..recognizers.count() {
             let recognizer = recognizers.objectAtIndex(index);
-            recognizer.setDelegate(None);
-            view.removeGestureRecognizer(&recognizer);
+            let ptr = Retained::as_ptr(&recognizer) as usize;
+            let owned = OWNED_GESTURE_RECOGNIZERS.with(|owned| owned.borrow_mut().remove(&ptr));
+            if owned {
+                recognizer.setDelegate(None);
+                view.removeGestureRecognizer(&recognizer);
+            }
         }
     }
     let subviews = view.subviews();
@@ -325,6 +356,7 @@ fn detach_view_inner(view: &UIView) {
 
 /// Clear every widget side table when the backend shuts down.
 pub(super) fn clear_side_tables() {
+    OWNED_GESTURE_RECOGNIZERS.with(|owned| owned.borrow_mut().clear());
     table::clear();
     tree::clear();
     image::clear();
@@ -355,12 +387,12 @@ pub(super) fn query(
         Some(WidgetKind::Button) => {
             let button = view.downcast_ref::<UIButton>()?;
             let size = button.sizeThatFits(CGSize::new(10_000.0, 10_000.0));
-            size_of(size, what, 44)
+            size_of(size, what, 44, BUTTON_WIDTH_SLACK)
         }
         Some(WidgetKind::Text) => {
             let label = view.downcast_ref::<UILabel>()?;
             let size = label.sizeThatFits(CGSize::new(10_000.0, 10_000.0));
-            size_of(size, what, 80)
+            size_of(size, what, 80, LABEL_WIDTH_SLACK)
         }
         Some(WidgetKind::TextField) => text_field::query(backend, id, view, what),
         Some(WidgetKind::TextArea) => text_area::query(backend, id, view, what),
@@ -387,13 +419,33 @@ pub(super) fn query(
     }
 }
 
-/// Turn a UIKit fitted size into a layout hint. `min_width` is the usable
-/// shrink floor for mobile layouts: long text/buttons can narrow to keep the
-/// viewport intact while their measured height stays unchanged. A widget that
-/// is naturally narrower than the floor keeps its natural width.
-fn size_of(size: CGSize, what: QueryKind, min_width: i32) -> Option<(i32, i32)> {
-    let width = size.width.round() as i32;
-    let height = size.height.round() as i32;
+/// Turn a UIKit fitted size into a layout hint. Both dimensions are rounded up
+/// and `width_slack` is added to the width so fractional text metrics never
+/// make a frame one subpixel too narrow (which shows up as a truncated last
+/// word on iOS). `min_width` is the usable shrink floor for mobile layouts:
+/// long text/buttons can narrow to keep the viewport intact while their
+/// measured height stays unchanged. A widget that is naturally narrower than
+/// the floor keeps its natural width.
+pub(super) fn size_of(
+    size: CGSize,
+    what: QueryKind,
+    min_width: i32,
+    width_slack: f64,
+) -> Option<(i32, i32)> {
+    if !size.width.is_finite()
+        || !size.height.is_finite()
+        || size.width <= 0.0
+        || size.height <= 0.0
+    {
+        return None;
+    }
+    let slack = if width_slack.is_finite() && width_slack > 0.0 {
+        width_slack.ceil() as i32
+    } else {
+        0
+    };
+    let width = (size.width.ceil() as i32).saturating_add(slack);
+    let height = size.height.ceil() as i32;
     if width <= 0 || height <= 0 {
         return None;
     }

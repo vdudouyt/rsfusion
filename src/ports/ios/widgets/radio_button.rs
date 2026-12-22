@@ -17,8 +17,8 @@ use objc2::sel;
 use objc2::MainThreadMarker;
 use objc2_core_foundation::CGSize;
 use objc2_ui_kit::{
-    NSDirectionalEdgeInsets, UIButton, UIButtonConfiguration, UIButtonType, UIColor,
-    UIControlEvents, UIImage, UIImageRenderingMode, UIView,
+    NSDirectionalEdgeInsets, NSLineBreakMode, UIButton, UIButtonConfiguration, UIButtonType,
+    UIColor, UIControlEvents, UIImage, UIImageRenderingMode, UIView,
 };
 
 thread_local! {
@@ -84,6 +84,7 @@ fn refresh_button(mtm: MainThreadMarker, button: &UIButton, id: EltId, checked: 
         .configuration()
         .unwrap_or_else(|| UIButtonConfiguration::plainButtonConfiguration(mtm));
     config.setTitle(Some(&support::ns_string(text)));
+    config.setTitleLineBreakMode(NSLineBreakMode::ByTruncatingTail);
     let symbol = if checked {
         "checkmark.circle.fill"
     } else {
@@ -140,13 +141,5 @@ pub(super) fn query(
 ) -> Option<(i32, i32)> {
     let button = view.downcast_ref::<UIButton>()?;
     let size = button.sizeThatFits(CGSize::new(10_000.0, 10_000.0));
-    if size.width <= 0.0 || size.height <= 0.0 {
-        return None;
-    }
-    let width = size.width.ceil() as i32;
-    let height = size.height.ceil() as i32;
-    Some(match what {
-        QueryKind::SizeHint => (width, height),
-        QueryKind::MinSizeHint => (width.min(80), height),
-    })
+    super::size_of(size, what, 80, super::BUTTON_WIDTH_SLACK)
 }

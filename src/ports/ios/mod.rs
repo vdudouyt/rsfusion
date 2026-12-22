@@ -347,6 +347,14 @@ pub struct IosBackend {
     focused_widget: Option<EltId>,
     widgets: HashMap<EltId, Retained<UIView>>,
     kinds: HashMap<EltId, WidgetKind>,
+    /// Logical parent of each widget. UIKit parents are flat siblings under the
+    /// window content view, so this is what lets visibility propagate down to
+    /// every descendant of a hidden container/page.
+    widget_parents: HashMap<EltId, Option<EltId>>,
+    /// Logical children of each widget, mirroring `widget_parents`.
+    widget_children: HashMap<EltId, Vec<EltId>>,
+    /// Each node's own `Visible` prop (missing means `true`).
+    widget_visible: HashMap<EltId, bool>,
     /// Last text sent to each widget, kept for future text controls and to
     /// avoid redundant writes to labels/buttons.
     texts: HashMap<EltId, String>,
@@ -1098,13 +1106,17 @@ impl IosBackend {
         // the minimal bundle has no UIWindowScene scene manifest.
         #[allow(deprecated)]
         let window = UIWindow::initWithFrame(mtm.alloc::<UIWindow>(), bounds);
+        window.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+        window.setOpaque(true);
         let root_controller = targets::RootViewController::new(mtm);
         let root_view = root_controller
             .view()
             .expect("UIViewController creates a default view");
         root_view.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+        root_view.setOpaque(true);
         let content = UIView::initWithFrame(mtm.alloc::<UIView>(), bounds);
         content.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+        content.setOpaque(true);
         content.setAutoresizingMask(objc2_ui_kit::UIViewAutoresizing::None);
         content.setClipsToBounds(true);
         root_view.addSubview(&content);
@@ -1165,6 +1177,9 @@ impl IosBackend {
             focused_widget: None,
             widgets: HashMap::new(),
             kinds: HashMap::new(),
+            widget_parents: HashMap::new(),
+            widget_children: HashMap::new(),
+            widget_visible: HashMap::new(),
             texts: HashMap::new(),
             targets: HashMap::new(),
             object_ids: HashMap::new(),
@@ -1420,11 +1435,13 @@ impl IosBackend {
             let vc: &UIViewController = controller.as_super();
             let root_view = vc.view().expect("UIViewController creates a default view");
             root_view.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+            root_view.setOpaque(true);
             let content = UIView::initWithFrame(
                 mtm.alloc::<UIView>(),
                 CGRect::new(CGPoint::ZERO, CGSize::new(320.0, 200.0)),
             );
             content.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+            content.setOpaque(true);
             content.setAutoresizingMask(objc2_ui_kit::UIViewAutoresizing::None);
             root_view.addSubview(&content);
             configure_dialog_content(&controller, (320, 200), mtm);
@@ -1465,6 +1482,7 @@ impl IosBackend {
     fn create_widget(&mut self, id: EltId, parent: Option<EltId>, kind: WidgetKind) {
         if kind == WidgetKind::Window {
             widgets::create_window(self, id);
+            self.register_widget_parent(id, parent);
             return;
         }
         let Some(native_parent) = self.native_parent() else {
@@ -1473,6 +1491,7 @@ impl IosBackend {
         let view = widgets::create(self, id, &native_parent, kind);
         self.widgets.insert(id, view);
         self.kinds.insert(id, kind);
+        self.register_widget_parent(id, parent);
         if let Some(window) = parent
             .and_then(|parent| self.window_of.get(&parent).copied())
             .or_else(|| self.window_stack.last().copied())
@@ -1487,6 +1506,74 @@ impl IosBackend {
                 widgets::adopt_splitter_child(self, parent, id);
             }
         }
+        self.apply_widget_visibility(id);
+    }
+
+    fn register_widget_parent(&mut self, id: EltId, parent: Option<EltId>) {
+        self.widget_parents.insert(id, parent);
+        self.widget_visible.insert(id, true);
+        if let Some(parent) = parent {
+            self.widget_children.entry(parent).or_default().push(id);
+        }
+    }
+
+    fn unregister_widget(&mut self, id: EltId) {
+        if let Some(Some(parent)) = self.widget_parents.remove(&id) {
+            if let Some(children) = self.widget_children.get_mut(&parent) {
+                children.retain(|&child| child != id);
+            }
+        }
+        if let Some(children) = self.widget_children.remove(&id) {
+            for child in children {
+                if let Some(parent) = self.widget_parents.get_mut(&child) {
+                    *parent = None;
+                }
+            }
+        }
+        self.widget_visible.remove(&id);
+    }
+
+    /// Whether `id` and every logical ancestor currently have `Visible = true`.
+    pub(crate) fn widget_effectively_visible(&self, id: EltId) -> bool {
+        let mut current = Some(id);
+        while let Some(node) = current {
+            if !self.widget_visible.get(&node).copied().unwrap_or(true) {
+                return false;
+            }
+            current = self.widget_parents.get(&node).copied().flatten();
+        }
+        true
+    }
+
+    /// Push effective visibility down from `root`: a node is shown only when it
+    /// and all of its logical ancestors are visible. This hides descendants of
+    /// a hidden page/container even though their native views are flat
+    /// siblings under the window content view.
+    fn apply_widget_visibility(&self, root: EltId) {
+        let parent_visible = self
+            .widget_parents
+            .get(&root)
+            .copied()
+            .flatten()
+            .is_none_or(|parent| self.widget_effectively_visible(parent));
+        let mut stack = vec![(root, parent_visible)];
+        while let Some((id, ancestors_visible)) = stack.pop() {
+            let own_visible = self.widget_visible.get(&id).copied().unwrap_or(true);
+            let visible = ancestors_visible && own_visible;
+            if let Some(view) = self.widgets.get(&id) {
+                view.setHidden(!visible);
+            }
+            if let Some(children) = self.widget_children.get(&id) {
+                for &child in children.iter().rev() {
+                    stack.push((child, visible));
+                }
+            }
+        }
+    }
+
+    fn set_widget_visible(&mut self, id: EltId, visible: bool) {
+        self.widget_visible.insert(id, visible);
+        self.apply_widget_visibility(id);
     }
 
     fn destroy_widget(&mut self, id: EltId) {
@@ -1548,6 +1635,7 @@ impl IosBackend {
             retire_native_object(view);
         }
         self.kinds.remove(&id);
+        self.unregister_widget(id);
         self.texts.remove(&id);
         self.sel_ranges.remove(&id);
         self.window_of.remove(&id);
@@ -1630,6 +1718,8 @@ impl IosBackend {
         }
         if let (PropKind::Visible, PropValue::Bool(visible)) = (&prop, &value) {
             widgets::set_splitter_pane_visible(self, id, *visible);
+            self.set_widget_visible(id, *visible);
+            return;
         }
 
         if widgets::apply(self, id, &view, prop, &value) {
@@ -1672,9 +1762,6 @@ impl IosBackend {
                 } else {
                     view.setUserInteractionEnabled(*enabled);
                 }
-            }
-            (PropKind::Visible, PropValue::Bool(visible)) => {
-                view.setHidden(!visible);
             }
             (PropKind::FgColor, PropValue::Color(color)) => {
                 let ui_color = if *color == Color::Inherit {
@@ -2102,6 +2189,7 @@ impl IosBackend {
         }
         let _ = crate::theme::current();
         let background = UIColor::systemBackgroundColor();
+        self.main_window.setBackgroundColor(Some(&background));
         if let Some(root_view) = self.root_controller.view() {
             root_view.setBackgroundColor(Some(&background));
             root_view.setNeedsDisplay();
@@ -2360,6 +2448,9 @@ impl IosBackend {
             }
         }
         widgets::clear_side_tables();
+        self.widget_parents.clear();
+        self.widget_children.clear();
+        self.widget_visible.clear();
         clear_retired();
         clear_active_traits();
         self.modals.clear();
@@ -2578,20 +2669,19 @@ impl Services for IosBackend {
         text: Option<&str>,
         _icon: Option<&str>,
         _icon_size: i32,
-        _flat: bool,
+        flat: bool,
     ) -> (i32, i32) {
         let button = UIButton::buttonWithType(UIButtonType::System, self.mtm);
-        let config = UIButtonConfiguration::filledButtonConfiguration(self.mtm);
-        config.setTitle(Some(&support::ns_string(text.unwrap_or(""))));
+        let config = if flat {
+            UIButtonConfiguration::plainButtonConfiguration(self.mtm)
+        } else {
+            UIButtonConfiguration::filledButtonConfiguration(self.mtm)
+        };
+        widgets::button::configure_title(&config, text.unwrap_or(""));
         button.setConfiguration(Some(&config));
         let size = button.sizeThatFits(CGSize::new(10_000.0, 10_000.0));
-        let width = size.width.round() as i32;
-        let height = size.height.round() as i32;
-        if width > 0 && height > 0 {
-            (width, height)
-        } else {
-            (100, 32)
-        }
+        widgets::size_of(size, QueryKind::SizeHint, 0, widgets::BUTTON_WIDTH_SLACK)
+            .unwrap_or((100, 32))
     }
 
     fn theme(&self) -> crate::theme::Theme {

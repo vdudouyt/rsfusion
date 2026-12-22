@@ -1053,6 +1053,7 @@ pub(super) fn create(backend: &mut IosBackend, id: EltId, parent: &UIView) -> Re
     pan.setMaximumNumberOfTouches(2);
     pan.setCancelsTouchesInView(true);
     view.addGestureRecognizer(&pan);
+    super::register_gesture_recognizer(&pan);
 
     // Install the built-in tokenizer eagerly while the view is fully alive.
     let tokenizer = view.make_tokenizer();

@@ -10,7 +10,7 @@ use crate::types::{PropKind, PropValue, QueryKind};
 use objc2::rc::Retained;
 use objc2::sel;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_ui_kit::{UIControlEvents, UILabel, UISwitch, UIView};
+use objc2_ui_kit::{NSLineBreakMode, UIControlEvents, UILabel, UISwitch, UIView};
 
 const SPACING: f64 = 6.0;
 
@@ -26,6 +26,7 @@ pub(super) fn create(backend: &mut IosBackend, id: EltId, parent: &UIView) -> Re
     let label = UILabel::new(mtm);
     label.setText(Some(&support::ns_string("")));
     label.setNumberOfLines(1);
+    label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
 
     container.addSubview(&switch);
     container.addSubview(&label);
@@ -181,17 +182,28 @@ pub(super) fn query(
     let mut height = switch_size.height;
     if !text.is_empty() {
         let label_size = label.sizeThatFits(CGSize::new(10_000.0, 10_000.0));
-        width += SPACING + label_size.width;
+        let label_width = if label_size.width.is_finite() && label_size.width > 0.0 {
+            label_size.width.ceil() + super::LABEL_WIDTH_SLACK
+        } else {
+            0.0
+        };
+        let label_height = if label_size.height.is_finite() && label_size.height > 0.0 {
+            label_size.height.ceil()
+        } else {
+            0.0
+        };
+        width += SPACING + label_width;
         min_width += SPACING + label_size.width.min(44.0);
-        height = height.max(label_size.height);
+        height = height.max(label_height);
     }
-    if width <= 0.0 || height <= 0.0 {
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
         return None;
     }
     let width = width.ceil() as i32;
     let height = height.ceil() as i32;
+    let min_width = min_width.ceil() as i32;
     Some(match what {
         QueryKind::SizeHint => (width, height),
-        QueryKind::MinSizeHint => (width.min(min_width.ceil() as i32), height),
+        QueryKind::MinSizeHint => (width.min(min_width), height),
     })
 }

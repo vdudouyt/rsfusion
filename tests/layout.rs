@@ -522,7 +522,7 @@ fn mobile_layout_shrinks_unexpanded_tracks_after_expanding_ones_hit_their_floor(
 }
 
 #[test]
-fn mobile_layout_splitter_fills_available_space_for_fixed_panes() {
+fn mobile_layout_splitter_fills_available_space_and_shares_default_panes() {
     let mut f = Fixture::new();
     f.backend.set_mobile_layout(true);
     let root = f.container(None, "VStack");
@@ -554,6 +554,69 @@ fn mobile_layout_splitter_fills_available_space_for_fixed_panes() {
         "right pane grows past its text"
     );
     assert!(r[&left].width > 0 && r[&right].width > 0);
+}
+
+#[test]
+fn mobile_layout_splitter_preserves_fixed_and_explicit_minimum_panes() {
+    let mut f = Fixture::new();
+    f.backend.set_mobile_layout(true);
+    let root = f.container(None, "VStack");
+    let splitter = f.tree.add_node(WidgetKind::Splitter, Some(root));
+    f.tree.set_tag(splitter, "Splitter".to_string());
+    f.tree
+        .set_prop(splitter, PropKind::Orientation, PropValue::Bool(true));
+    let fixed = f.leaf(splitter, WidgetKind::Text, "Fixed");
+    f.tree.set_fixed_size(fixed, Some(80), None);
+    let pinned = f.leaf(splitter, WidgetKind::Text, "Pinned");
+    f.tree.set_hor_policy(pinned, Policy::Minimum);
+    let flexible = f.leaf(splitter, WidgetKind::Text, "Flexible");
+
+    let r = f.layout(root, 320, 480);
+    let pinned_natural = natural_size(&f.tree, pinned, 0, &f.backend).0;
+
+    assert_eq!(
+        (r[&splitter].width, r[&splitter].height),
+        (320, 480),
+        "the splitter still fills the mobile viewport"
+    );
+    assert_eq!(r[&fixed].width, 80, "an explicit width is preserved");
+    assert_eq!(
+        r[&pinned].width, pinned_natural,
+        "an explicit non-expanding policy keeps its natural width"
+    );
+    assert_eq!(
+        r[&flexible].width,
+        320 - 80 - pinned_natural - 2 * SPACING,
+        "only the default pane takes the remaining splitter space"
+    );
+    assert_eq!(r[&flexible].x + r[&flexible].width, 320);
+
+    let mut v = Fixture::new();
+    v.backend.set_mobile_layout(true);
+    let vroot = v.container(None, "VStack");
+    let vsplitter = v.tree.add_node(WidgetKind::Splitter, Some(vroot));
+    v.tree.set_tag(vsplitter, "Splitter".to_string());
+    v.tree
+        .set_prop(vsplitter, PropKind::Orientation, PropValue::Bool(false));
+    let fixed_height = v.leaf(vsplitter, WidgetKind::Text, "Top");
+    v.tree.set_fixed_size(fixed_height, None, Some(60));
+    let bottom = v.leaf(vsplitter, WidgetKind::Text, "Bottom");
+
+    let vr = v.layout(vroot, 300, 400);
+    assert_eq!(
+        (vr[&vsplitter].width, vr[&vsplitter].height),
+        (300, 400),
+        "the vertical splitter fills the mobile viewport"
+    );
+    assert_eq!(
+        vr[&fixed_height].height, 60,
+        "an explicit height is preserved"
+    );
+    assert_eq!(
+        vr[&bottom].height,
+        400 - 60 - SPACING,
+        "the default pane takes the remaining height"
+    );
 }
 
 #[test]
@@ -592,13 +655,14 @@ fn mobile_minimum_size_clamps_self_drawn_and_leaf_hints_to_natural_size() {
     let root = f.container(None, "VStack");
     let icon = f.self_drawn(root, (16, 12));
     let short = f.leaf(root, WidgetKind::Text, "x");
+    let large = f.self_drawn(root, (300, 200));
     let _ = f.layout(root, 320, 480);
 
     assert_eq!(natural_size(&f.tree, icon, 0, &f.backend), (16, 12));
     assert_eq!(
         minimum_size(&f.tree, icon, 0, &f.backend),
         (16, 12),
-        "a small SelfDrawn widget's floor is its own drawn size, not a generic MinSizeHint"
+        "a small SelfDrawn widget's floor is its MinSizeHint clamped to its drawn size"
     );
     assert_eq!(natural_size(&f.tree, short, 0, &f.backend), (11, 20));
     assert_eq!(
@@ -606,9 +670,15 @@ fn mobile_minimum_size_clamps_self_drawn_and_leaf_hints_to_natural_size() {
         (11, 20),
         "MinSizeHint may not exceed a leaf's natural size"
     );
+    assert_eq!(natural_size(&f.tree, large, 0, &f.backend), (300, 200));
+    assert_eq!(
+        minimum_size(&f.tree, large, 0, &f.backend),
+        (40, 20),
+        "a large SelfDrawn canvas shrinks to its MinSizeHint instead of its natural size"
+    );
     assert_eq!(
         minimum_size(&f.tree, root, 0, &f.backend),
-        (16, 12 + SPACING + 20)
+        (40, 12 + SPACING + 20 + SPACING + 20)
     );
 }
 

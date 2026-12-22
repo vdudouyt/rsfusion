@@ -177,6 +177,11 @@ pub(super) fn create(backend: &mut IosBackend, id: EltId, parent: &UIView) -> Re
 
     let mtm = backend.mtm();
     let view = SplitterView::new(mtm, id);
+    // Dividers are only a few points wide; the rest of the splitter must let
+    // the window/theme background show through instead of an opaque black
+    // backing store.
+    view.setOpaque(false);
+    view.setBackgroundColor(Some(&UIColor::clearColor()));
     view.setAutoresizesSubviews(false);
 
     let target = SplitterTarget::new(mtm, backend as *mut IosBackend, id);
@@ -519,8 +524,7 @@ fn apply_frames(
             } else {
                 CGSize::new(cross, *width)
             };
-            view.setFrame(CGRect::new(origin, size));
-            super::layout_after_frame_change(backend, *pane, view);
+            super::set_widget_frame(backend, *pane, view, CGRect::new(origin, size));
             if let Some(nested) = view.downcast_ref::<SplitterView>() {
                 reapply(backend, *pane, nested, false);
             }

@@ -17,11 +17,13 @@ use objc2_ui_kit::{
     UIProgressView, UIProgressViewStyle, UIView, UIViewContentMode,
 };
 
-/// Height of the pinned header strip, in points.
-pub(super) const HEADER_HEIGHT: f64 = 24.0;
+/// Height of the pinned header strip, in points. Matches the compact header
+/// height of native iOS tables while remaining a comfortable touch target.
+pub(super) const HEADER_HEIGHT: f64 = 34.0;
 
-/// Cell label font size. AppKit's table label is 13pt and fits a 24pt row.
-pub(super) const CELL_FONT_SIZE: f64 = 13.0;
+/// Cell label font size. Larger than the 13pt desktop table label so text
+/// stays readable in 44pt touch-target rows.
+pub(super) const CELL_FONT_SIZE: f64 = 15.0;
 
 /// A cell string's optional decoration prefix, mirroring the Qt5 port:
 /// `\u{1}icon=…;fg=#rrggbb;bg=#rrggbb;bold=1;align=right;progress=123\u{2}text`.

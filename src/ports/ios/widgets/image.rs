@@ -157,9 +157,7 @@ pub(super) fn apply(
     match (prop, value) {
         (PropKind::Geometry, PropValue::Rect(rect)) => {
             view.setFrame(support::ui_rect(*rect));
-            if let Some(label) = fallback_label_of(image_view) {
-                label.setFrame(view.bounds());
-            }
+            layout_fallback_label(view);
             true
         }
         (PropKind::Text, PropValue::Text(source)) => {
@@ -177,6 +175,16 @@ pub(super) fn apply(
             true
         }
         _ => false,
+    }
+}
+
+/// Keep the fallback text label filling an image view whose frame was set by a
+/// parent (such as a table cell) rather than the Geometry prop.
+pub(super) fn layout_fallback_label(view: &UIView) {
+    if let Some(image_view) = view.downcast_ref::<UIImageView>() {
+        if let Some(label) = fallback_label_of(image_view) {
+            label.setFrame(view.bounds());
+        }
     }
 }
 

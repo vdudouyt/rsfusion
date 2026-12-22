@@ -271,7 +271,7 @@ fn stepper_size(stepper: &UIStepper) -> CGSize {
     CGSize::new(94.0, 32.0)
 }
 
-fn layout(view: &UIView) {
+pub(super) fn layout(view: &UIView) {
     let Some((field, stepper)) = parts(view) else {
         return;
     };

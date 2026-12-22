@@ -28,6 +28,22 @@ pub(super) fn create(backend: &mut IosBackend, _id: EltId, parent: &UIView) -> R
     container
 }
 
+pub(super) fn apply_frame(view: &UIView, frame: CGRect) {
+    view.setFrame(frame);
+    let subviews = view.subviews();
+    if subviews.count() > 0 {
+        let width = frame.size.width.max(0.0);
+        let height = frame.size.height.max(0.0);
+        let thickness = 1.0_f64.min(width).max(0.0);
+        let x = ((width - thickness) / 2.0).max(0.0);
+        let line = subviews.objectAtIndex(0);
+        line.setFrame(CGRect::new(
+            CGPoint::new(x, 0.0),
+            CGSize::new(thickness, height),
+        ));
+    }
+}
+
 pub(super) fn apply(
     _backend: &mut IosBackend,
     _id: EltId,
@@ -36,19 +52,7 @@ pub(super) fn apply(
     value: &PropValue,
 ) -> bool {
     if let (PropKind::Geometry, PropValue::Rect(rect)) = (prop, value) {
-        view.setFrame(support::ui_rect(*rect));
-        let subviews = view.subviews();
-        if subviews.count() > 0 {
-            let width = rect.width.max(0) as f64;
-            let height = rect.height.max(0) as f64;
-            let thickness = 1.0_f64.min(width).max(0.0);
-            let x = ((width - thickness) / 2.0).max(0.0);
-            let line = subviews.objectAtIndex(0);
-            line.setFrame(CGRect::new(
-                CGPoint::new(x, 0.0),
-                CGSize::new(thickness, height),
-            ));
-        }
+        apply_frame(view, support::ui_rect(*rect));
         return true;
     }
     false

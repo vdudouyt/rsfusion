@@ -85,9 +85,9 @@ impl Default for TableState {
             rows: Vec::new(),
             columns: Vec::new(),
             selection: Vec::new(),
-            // Qt's QTableView starts at a style-dependent height; 24 leaves
-            // room for labels and the small widgets demos put in cells.
-            row_height: 24.0,
+            // Apple's 44pt touch target leaves room for cell labels and the
+            // native controls (buttons, progress bars) demos put in cells.
+            row_height: 44.0,
             word_wrap: true,
             show_grid: true,
             header: true,
@@ -634,7 +634,7 @@ fn layout_table(backend: &IosBackend, id: EltId, scroll: &UIScrollView) {
         };
         let placed = row_bounds.get(row).and_then(|&(row_y, row_height)| {
             let column_width = widths.get(column).copied().unwrap_or(0).max(0) as f64;
-            if column_width <= 0.0 {
+            if column_width <= 0.0 || row_height <= 0.0 {
                 return None;
             }
             let cell_x: f64 = widths
@@ -643,11 +643,16 @@ fn layout_table(backend: &IosBackend, id: EltId, scroll: &UIScrollView) {
                 .map(|width| (*width).max(0) as f64)
                 .sum();
             const CELL_PADDING: f64 = 4.0;
+            // Keep the inset inside both the column and the row so an
+            // explicit small `rowheight=` never yields a frame overlapping its
+            // neighbours or a negative size.
+            let pad_x = CELL_PADDING.min(column_width / 4.0);
+            let pad_y = CELL_PADDING.min(row_height / 4.0);
             Some(CGRect::new(
-                CGPoint::new(cell_x + CELL_PADDING, row_y + CELL_PADDING),
+                CGPoint::new(cell_x + pad_x, row_y + pad_y),
                 CGSize::new(
-                    (column_width - 2.0 * CELL_PADDING).max(1.0),
-                    (row_height - 2.0 * CELL_PADDING).max(1.0),
+                    (column_width - 2.0 * pad_x).max(1.0),
+                    (row_height - 2.0 * pad_y).max(1.0),
                 ),
             ))
         });
@@ -659,7 +664,7 @@ fn layout_table(backend: &IosBackend, id: EltId, scroll: &UIScrollView) {
             child_view.removeFromSuperview();
             data.document.addSubview(&child_view);
         }
-        child_view.setFrame(frame);
+        super::set_widget_frame(backend, child, &child_view, frame);
         child_view.setHidden(false);
         data.document.bringSubviewToFront(&child_view);
     }

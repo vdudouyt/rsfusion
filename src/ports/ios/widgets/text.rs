@@ -4,7 +4,7 @@ use super::super::{support, IosBackend};
 use crate::tree::EltId;
 use crate::types::{PropKind, PropValue};
 use objc2::rc::Retained;
-use objc2_core_foundation::CGSize;
+use objc2_core_foundation::{CGRect, CGSize};
 use objc2_ui_kit::{NSTextAlignment, UILabel, UIView};
 
 pub(super) fn create(backend: &mut IosBackend, _id: EltId, parent: &UIView) -> Retained<UIView> {
@@ -24,6 +24,22 @@ fn parse_alignment(value: &str) -> NSTextAlignment {
     }
 }
 
+/// Apply a frame to a label, measuring wrapped text against the assigned width
+/// so a multi-line label keeps its height instead of using the single-line
+/// intrinsic height that editors use.
+pub(super) fn apply_frame(view: &UIView, mut frame: CGRect) {
+    if let Some(label) = view.downcast_ref::<UILabel>() {
+        let natural = label
+            .sizeThatFits(CGSize::new(frame.size.width, f64::MAX))
+            .height;
+        if natural.is_finite() && natural > 0.0 && frame.size.height > natural {
+            frame.origin.y += (frame.size.height - natural) / 2.0;
+            frame.size.height = natural;
+        }
+    }
+    view.setFrame(frame);
+}
+
 pub(super) fn apply(
     _backend: &mut IosBackend,
     _id: EltId,
@@ -32,20 +48,7 @@ pub(super) fn apply(
     value: &PropValue,
 ) -> bool {
     if let (PropKind::Geometry, PropValue::Rect(rect)) = (prop, value) {
-        // Measure against the assigned width so a wrapped multi-line label
-        // keeps its full height instead of being clipped to the single-line
-        // `intrinsicContentSize` that `centered_frame` uses for editors.
-        let mut frame = support::ui_rect(*rect);
-        if let Some(label) = view.downcast_ref::<UILabel>() {
-            let natural = label
-                .sizeThatFits(CGSize::new(frame.size.width, f64::MAX))
-                .height;
-            if natural.is_finite() && natural > 0.0 && frame.size.height > natural {
-                frame.origin.y += (frame.size.height - natural) / 2.0;
-                frame.size.height = natural;
-            }
-        }
-        view.setFrame(frame);
+        apply_frame(view, support::ui_rect(*rect));
         return true;
     }
     let Some(label) = view.downcast_ref::<UILabel>() else {

@@ -1,7 +1,7 @@
 use crate::ports::Services;
-use std::collections::HashMap;
 use crate::tree::{EltId, WidgetTree};
 use crate::types::{Policy, QueryKind, Rect};
+use std::collections::HashMap;
 
 /// Lay `root` out in an `avail_w` x `avail_h` area, inset by `margin` (the
 /// window's declared margin; inner containers add none of their own).
@@ -17,16 +17,7 @@ pub fn compute_layout(
     let mut rects = Vec::new();
     let mut cache = LayoutCache::default();
     layout_node(
-        tree,
-        root,
-        0,
-        0,
-        avail_w,
-        avail_h,
-        margin,
-        backend,
-        &mut cache,
-        &mut rects,
+        tree, root, 0, 0, avail_w, avail_h, margin, backend, &mut cache, &mut rects,
     );
     rects
 }
@@ -168,9 +159,26 @@ fn minimum_size_cached(
     let node = tree.node(id);
     let floor_w = node_floor(node, true);
     let floor_h = node_floor(node, false);
+    let mobile_shrink = backend.layout_shrinks_unexpanded_tracks();
     let children = visible_children(tree, id);
     let size = if children.is_empty() {
-        (floor_w, floor_h)
+        if mobile_shrink {
+            // Mobile backends expose the usable shrink floor of each widget
+            // through MinSizeHint. A declared fixed size still wins; otherwise
+            // the queried hint is the floor for the natural size.
+            let (hint_w, hint_h) = backend.query(id, QueryKind::MinSizeHint);
+            let width = match node.fixed_width {
+                Some(fixed) => fixed.max(0),
+                None => node.min_width.unwrap_or(0).max(hint_w).max(0),
+            };
+            let height = match node.fixed_height {
+                Some(fixed) => fixed.max(0),
+                None => node.min_height.unwrap_or(0).max(hint_h).max(0),
+            };
+            (width, height)
+        } else {
+            (floor_w, floor_h)
+        }
     } else {
         let cells = cell_placements(tree, id, &children);
         let (n_rows, n_cols) = grid_extent(&cells);
@@ -181,8 +189,16 @@ fn minimum_size_cached(
             let (mw, mh) = minimum_size_cached(tree, child, 0, cache, backend);
             let (nw, nh) = measure_cached(tree, child, cache, backend);
             child_min.push((
-                if expands(tree, child, Axis::Hor) { mw } else { nw },
-                if expands(tree, child, Axis::Vert) { mh } else { nh },
+                if mobile_shrink || expands(tree, child, Axis::Hor) {
+                    mw
+                } else {
+                    nw
+                },
+                if mobile_shrink || expands(tree, child, Axis::Vert) {
+                    mh
+                } else {
+                    nh
+                },
             ));
         }
         let (col_floors, row_floors) =
@@ -351,12 +367,17 @@ fn expanding_tracks(
 /// When no track expands they all share it instead, as `QLayout` does: the
 /// surplus belongs to the content either way, and a policy only decides who gets
 /// it *first*. Dropping it would leave a layout of nothing but `Minimum` widgets
-/// packed into a corner of whatever space it was given.
-fn distribute(tracks: &mut [i32], expanding: &[bool], surplus: i32) {
+/// packed into a corner of whatever space it was given. Mobile backends pass
+/// `share_without_expanding = false` instead so those widgets stay compact.
+fn distribute(tracks: &mut [i32], expanding: &[bool], surplus: i32, share_without_expanding: bool) {
     if surplus <= 0 || tracks.is_empty() {
         return;
     }
-    let share_all = !expanding.iter().any(|&e| e);
+    let any_expanding = expanding.iter().any(|&e| e);
+    if !any_expanding && !share_without_expanding {
+        return;
+    }
+    let share_all = !any_expanding;
     let takes = |i: usize| share_all || expanding[i];
 
     let count = (0..tracks.len()).filter(|&i| takes(i)).count() as i32;
@@ -372,15 +393,13 @@ fn distribute(tracks: &mut [i32], expanding: &[bool], surplus: i32) {
     }
 }
 
-/// Take `deficit` away from expanding tracks (or all tracks when none
-/// expands), stopping each track at its floor. Mirrors [`distribute`] for a
-/// window that is smaller than the natural content.
-fn shrink_tracks(tracks: &mut [i32], expanding: &[bool], floors: &[i32], deficit: i32) {
-    if deficit <= 0 || tracks.is_empty() {
-        return;
-    }
-    let share_all = !expanding.iter().any(|&e| e);
-    let takes = |i: usize| share_all || expanding[i];
+/// Take `deficit` away from tracks that take part, stopping each track at its
+/// floor, and return whatever deficit could not be absorbed. Mirrors
+/// [`distribute`] for a window smaller than the natural content.
+fn shrink_tracks_matching<F>(tracks: &mut [i32], floors: &[i32], deficit: i32, takes: F) -> i32
+where
+    F: Fn(usize) -> bool,
+{
     let mut remaining = deficit;
     while remaining > 0 {
         let takers: Vec<usize> = (0..tracks.len())
@@ -408,6 +427,36 @@ fn shrink_tracks(tracks: &mut [i32], expanding: &[bool], floors: &[i32], deficit
         if remaining == before {
             break;
         }
+    }
+    remaining
+}
+
+/// Take `deficit` away from expanding tracks (or all tracks when none
+/// expands), stopping each track at its floor. On mobile backends with
+/// `shrink_unexpanded`, expanding tracks give up space first and non-expanding
+/// tracks shrink toward their min hints only if the overflow remains.
+fn shrink_tracks(
+    tracks: &mut [i32],
+    expanding: &[bool],
+    floors: &[i32],
+    deficit: i32,
+    shrink_unexpanded: bool,
+) {
+    if deficit <= 0 || tracks.is_empty() {
+        return;
+    }
+    if !shrink_unexpanded {
+        let share_all = !expanding.iter().any(|&e| e);
+        let takes = |i: usize| share_all || expanding[i];
+        let _ = shrink_tracks_matching(tracks, floors, deficit, takes);
+        return;
+    }
+    let mut remaining = deficit;
+    if expanding.iter().any(|&e| e) {
+        remaining = shrink_tracks_matching(tracks, floors, remaining, |i| expanding[i]);
+    }
+    if remaining > 0 {
+        let _ = shrink_tracks_matching(tracks, floors, remaining, |i| !expanding[i]);
     }
 }
 
@@ -532,10 +581,13 @@ fn natural_tracks(
             let current_span: i32 = col_natural[col..span_end].iter().sum();
             if sizes[i].0 > current_span {
                 let excess = sizes[i].0 - current_span;
+                // Spanning child excess is natural measurement, not window
+                // surplus: share it over the covered columns as before.
                 distribute(
                     &mut col_natural[col..span_end],
                     &col_expanding[col..span_end],
                     excess,
+                    true,
                 );
             }
         }
@@ -602,10 +654,17 @@ fn layout_node(
         natural_tracks(&cells, &size_hints, &col_expanding, n_rows, n_cols);
 
     // Every track keeps its natural size; leftover goes to the expanding ones
-    // (or to all when none expands). When the window is smaller than the
-    // natural content, expanding tracks absorb the deficit down to their floor
-    // instead of letting the right/bottom content clip off-screen. Floors are
-    // computed only when an axis actually overflows.
+    // (or to all when none expands, matching QLayout). Mobile backends leave
+    // the surplus unassigned when nothing expands so compact stacks stay at
+    // their natural size. When the window is smaller than the natural content,
+    // tracks absorb the deficit down to their floor instead of letting the
+    // right/bottom content clip off-screen. Floors are computed only when an
+    // axis actually overflows.
+    //
+    // Desktop floors keep non-expanding children at their natural size; mobile
+    // backends let them shrink toward their queried MinSizeHint instead.
+    let mobile_shrink = backend.layout_shrinks_unexpanded_tracks();
+    let share_surplus = backend.layout_shares_surplus_without_expanding();
     let col_spacing = spacing * (n_cols as i32 - 1).max(0);
     let col_total: i32 = col_natural.iter().sum();
     let col_avail = inner_w - col_spacing;
@@ -624,8 +683,16 @@ fn layout_node(
                 let (mw, mh) = minimum_size_cached(tree, c, 0, cache, backend);
                 let (nw, nh) = size_hints[i];
                 (
-                    if expands(tree, c, Axis::Hor) { mw } else { nw },
-                    if expands(tree, c, Axis::Vert) { mh } else { nh },
+                    if mobile_shrink || expands(tree, c, Axis::Hor) {
+                        mw
+                    } else {
+                        nw
+                    },
+                    if mobile_shrink || expands(tree, c, Axis::Vert) {
+                        mh
+                    } else {
+                        nh
+                    },
                 )
             })
             .collect();
@@ -636,16 +703,38 @@ fn layout_node(
 
     let mut col_widths = col_natural.clone();
     if col_overflow {
-        shrink_tracks(&mut col_widths, &col_expanding, &col_floors, col_total - col_avail);
+        shrink_tracks(
+            &mut col_widths,
+            &col_expanding,
+            &col_floors,
+            col_total - col_avail,
+            mobile_shrink,
+        );
     } else {
-        distribute(&mut col_widths, &col_expanding, (col_avail - col_total).max(0));
+        distribute(
+            &mut col_widths,
+            &col_expanding,
+            (col_avail - col_total).max(0),
+            share_surplus,
+        );
     }
 
     let mut row_heights = row_natural.clone();
     if row_overflow {
-        shrink_tracks(&mut row_heights, &row_expanding, &row_floors, row_total - row_avail);
+        shrink_tracks(
+            &mut row_heights,
+            &row_expanding,
+            &row_floors,
+            row_total - row_avail,
+            mobile_shrink,
+        );
     } else {
-        distribute(&mut row_heights, &row_expanding, (row_avail - row_total).max(0));
+        distribute(
+            &mut row_heights,
+            &row_expanding,
+            (row_avail - row_total).max(0),
+            share_surplus,
+        );
     }
 
     // Compute column x-positions (with spacing between non-zero columns)

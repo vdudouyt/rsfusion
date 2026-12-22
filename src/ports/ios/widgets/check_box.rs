@@ -78,7 +78,7 @@ fn switch_size(switch: &UISwitch) -> CGSize {
     CGSize::new(51.0, 31.0)
 }
 
-fn layout(view: &UIView) {
+pub(super) fn layout(view: &UIView) {
     let bounds = view.bounds();
     let width = bounds.size.width.max(0.0);
     let height = bounds.size.height.max(0.0);
@@ -167,7 +167,7 @@ pub(super) fn query(
     _backend: &IosBackend,
     _id: EltId,
     view: &UIView,
-    _what: QueryKind,
+    what: QueryKind,
 ) -> Option<(i32, i32)> {
     let switch = switch_of(view)?;
     let label = label_of(view)?;
@@ -177,14 +177,21 @@ pub(super) fn query(
         .map(|text| text.to_string())
         .unwrap_or_default();
     let mut width = switch_size.width;
+    let mut min_width = switch_size.width;
     let mut height = switch_size.height;
     if !text.is_empty() {
         let label_size = label.sizeThatFits(CGSize::new(10_000.0, 10_000.0));
         width += SPACING + label_size.width;
+        min_width += SPACING + label_size.width.min(44.0);
         height = height.max(label_size.height);
     }
     if width <= 0.0 || height <= 0.0 {
         return None;
     }
-    Some((width.ceil() as i32, height.ceil() as i32))
+    let width = width.ceil() as i32;
+    let height = height.ceil() as i32;
+    Some(match what {
+        QueryKind::SizeHint => (width, height),
+        QueryKind::MinSizeHint => (width.min(min_width.ceil() as i32), height),
+    })
 }

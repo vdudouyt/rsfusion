@@ -60,7 +60,7 @@ fn label_of(view: &UIView) -> Option<Retained<UILabel>> {
     None
 }
 
-fn layout(view: &UIView) {
+pub(super) fn layout(view: &UIView) {
     let bounds = view.bounds();
     let width = bounds.size.width.max(0.0);
     let height = bounds.size.height.max(0.0);

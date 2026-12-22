@@ -59,6 +59,8 @@ pub(super) fn fallback_query(kind: Option<WidgetKind>, what: QueryKind) -> (i32,
             _ => (100, 20),
         },
         QueryKind::MinSizeHint => match kind {
+            Some(WidgetKind::Button) => (44, 32),
+            Some(WidgetKind::Text | WidgetKind::Hyperlink) => (80, 20),
             Some(WidgetKind::Table | WidgetKind::ListBox) => (80, 60),
             Some(WidgetKind::ScrollBar) => (16, 60),
             Some(WidgetKind::Spacer) => (0, 0),
@@ -96,7 +98,13 @@ pub(super) fn png_pixels(bytes: &[u8]) -> Option<(u32, u32)> {
 /// label to its natural height keeps it from looking top-heavy beside a taller
 /// row sibling.
 pub(super) fn centered_frame(view: &UIView, rect: Rect) -> CGRect {
-    let mut frame = ui_rect(rect);
+    centered_frame_in(view, ui_rect(rect))
+}
+
+/// Start from an already-computed UIKit frame and shrink its height to the
+/// view's intrinsic height, centred vertically. Used by both the layout
+/// Geometry prop and parent-owned child frames (table cells).
+pub(super) fn centered_frame_in(view: &UIView, mut frame: CGRect) -> CGRect {
     let natural = view.intrinsicContentSize().height;
     if natural > 0.0 && frame.size.height > natural {
         frame.origin.y += (frame.size.height - natural) / 2.0;

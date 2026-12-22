@@ -383,6 +383,10 @@ pub(super) fn create(backend: &mut IosBackend, id: EltId, parent: &UIView) -> Re
     with_state(id, |_| {});
     let mtm = backend.mtm();
     let view = ScrollBarView::new(mtm, id);
+    // The rounded track and thumb leave the corners and rest of the view
+    // transparent; keep UIKit from creating an opaque black backing store.
+    view.setOpaque(false);
+    view.setBackgroundColor(Some(&UIColor::clearColor()));
     view.setContentMode(UIViewContentMode::Redraw);
 
     let target = ScrollBarTarget::new(mtm, backend as *mut IosBackend, id);

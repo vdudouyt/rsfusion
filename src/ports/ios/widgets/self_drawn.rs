@@ -1036,6 +1036,7 @@ pub(super) fn create(backend: &mut IosBackend, id: EltId, parent: &UIView) -> Re
     let view = SelfDrawnView::new(mtm, backend as *mut IosBackend, id);
     view.setContentMode(UIViewContentMode::Redraw);
     view.setOpaque(false);
+    view.setBackgroundColor(Some(&UIColor::clearColor()));
     view.setMultipleTouchEnabled(false);
 
     // SAFETY: `view` is the gesture target and is retained by the backend for

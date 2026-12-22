@@ -88,8 +88,14 @@ objc2-app-kit = { version = "0.3.2", features = [
 
 # The iOS port's native dependencies. UIKit is the only widget toolkit; the
 # feature list is kept here so the port's modules never touch the manifest.
+#
+# UIKit resolves some optional UITextInputTraits methods dynamically on concrete
+# text controls, so objc2's debug-only `class_getInstanceMethod` encoding check
+# rejects valid sends to UITextField/UITextView (setAutocorrectionType:,
+# setKeyboardType:, …). `disable-encoding-assertions` skips that check; the
+# selector encodings are correct and the calls are guarded by UITextInputTraits.
 [target.'cfg(target_os = "ios")'.dependencies]
-objc2 = "0.6.5"
+objc2 = { version = "0.6.5", features = ["disable-encoding-assertions"] }
 block2 = "0.6.2"
 objc2-core-foundation = { version = "0.3.2", features = [
     "CFCGTypes",

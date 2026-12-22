@@ -137,11 +137,7 @@ pub trait Services {
     /// Measure text in `font` for self-drawn canvas drawing. Backends implement
     /// this with their real font engine; the default keeps headless backends
     /// working with deterministic metrics.
-    fn measure_text(
-        &self,
-        font: &crate::canvas::FontSpec,
-        text: &str,
-    ) -> (i32, i32) {
+    fn measure_text(&self, font: &crate::canvas::FontSpec, text: &str) -> (i32, i32) {
         let metrics = crate::canvas::FontMetrics::fallback(font);
         let char_w = if font.family.eq_ignore_ascii_case("monospace") {
             (font.size.max(12) * 8 / 14).max(1)
@@ -155,6 +151,23 @@ pub trait Services {
     fn font_metrics(&self, font: &crate::canvas::FontSpec) -> crate::canvas::FontMetrics {
         crate::canvas::FontMetrics::fallback(font)
     }
+    /// Whether a layout with no expanding track shares surplus space among the
+    /// non-expanding tracks anyway (the desktop `QLayout` behaviour). Mobile
+    /// backends keep compact content at its natural size, aligned top/left in
+    /// the window, instead of stretching every child to fill the screen.
+    fn layout_shares_surplus_without_expanding(&self) -> bool {
+        true
+    }
+
+    /// Whether tracks that do not expand may still shrink below their natural
+    /// size toward their minimum size hints when content overflows the
+    /// available space. Desktop backends keep them at their natural size; iOS
+    /// allows the shrink so labels and buttons wrap or truncate inside the
+    /// viewport instead of clipping off-screen.
+    fn layout_shrinks_unexpanded_tracks(&self) -> bool {
+        false
+    }
+
     /// The client area of the window currently being laid out — the innermost
     /// one, so a modal dialog reports its own. `None` until the window is on
     /// screen and has a real size, in which case the declared size is used.

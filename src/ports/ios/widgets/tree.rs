@@ -93,7 +93,9 @@ impl TreeState {
             // AppKit's outline starts without alternating row colours; the
             // ShowGrid prop is what turns them on.
             show_grid: false,
-            row_height: 24.0,
+            // Match the table's 44pt touch-target rows by default; an explicit
+            // `rowheight=` still overrides it.
+            row_height: 44.0,
             scrollbar: true,
             fg: None,
             bg: None,

@@ -1,6 +1,6 @@
 use crate::menu::MenuItem;
-use crate::shortcut::Shortcut;
 use crate::ports::{Backend, MsgBoxKind, Services};
+use crate::shortcut::Shortcut;
 use crate::tree::{EltId, Event, EventKind, InboundUpdate, OutboundUpdate, WidgetKind};
 use crate::types::*;
 use std::collections::HashMap;
@@ -18,6 +18,8 @@ pub struct DummyBackend {
     context_menu_calls: usize,
     last_msgbox: Option<(MsgBoxKind, String, String)>,
     widget_shortcuts: HashMap<EltId, Vec<Shortcut>>,
+    layout_shares_surplus_without_expanding: bool,
+    layout_shrinks_unexpanded_tracks: bool,
 }
 
 impl DummyBackend {
@@ -34,7 +36,17 @@ impl DummyBackend {
             context_menu_calls: 0,
             last_msgbox: None,
             widget_shortcuts: HashMap::new(),
+            layout_shares_surplus_without_expanding: true,
+            layout_shrinks_unexpanded_tracks: false,
         }
+    }
+
+    /// Configure the headless backend for mobile layout semantics: compact
+    /// layouts keep their natural size and overflowing non-expanding tracks
+    /// shrink toward their MinSizeHint. Defaults preserve desktop behaviour.
+    pub fn set_mobile_layout(&mut self, mobile: bool) {
+        self.layout_shares_surplus_without_expanding = !mobile;
+        self.layout_shrinks_unexpanded_tracks = mobile;
     }
 
     pub fn fire_event(&mut self, id: EltId, event: Event) {
@@ -144,6 +156,14 @@ impl Services for DummyBackend {
 
     fn process_events(&mut self) {
         // Dummy: no events to process
+    }
+
+    fn layout_shares_surplus_without_expanding(&self) -> bool {
+        self.layout_shares_surplus_without_expanding
+    }
+
+    fn layout_shrinks_unexpanded_tracks(&self) -> bool {
+        self.layout_shrinks_unexpanded_tracks
     }
 
     // Headless: no real window, so layout falls back to the declared size.

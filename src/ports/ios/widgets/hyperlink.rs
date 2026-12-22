@@ -174,12 +174,17 @@ pub(super) fn query(
     _backend: &IosBackend,
     _id: EltId,
     view: &UIView,
-    _what: QueryKind,
+    what: QueryKind,
 ) -> Option<(i32, i32)> {
     let button = view.downcast_ref::<UIButton>()?;
     let size = button.sizeThatFits(CGSize::new(10_000.0, 10_000.0));
     if size.width <= 0.0 || size.height <= 0.0 {
         return None;
     }
-    Some((size.width.ceil() as i32, size.height.ceil() as i32))
+    let width = size.width.ceil() as i32;
+    let height = size.height.ceil() as i32;
+    Some(match what {
+        QueryKind::SizeHint => (width, height),
+        QueryKind::MinSizeHint => (width.min(80), height),
+    })
 }

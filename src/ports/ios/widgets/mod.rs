@@ -42,7 +42,7 @@ use crate::types::{PropKind, PropValue, QueryKind};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::MainThreadMarker;
-use objc2_core_foundation::{CGFloat, CGSize};
+use objc2_core_foundation::{CGFloat, CGRect, CGSize};
 use objc2_foundation::{NSAttributedStringKey, NSDictionary};
 use objc2_ui_kit::{
     NSFontAttributeName, NSStringDrawing, UIButton, UIControl, UIControlEvents, UIFont,
@@ -168,11 +168,65 @@ pub(super) fn reapply_text_field_selection(backend: &IosBackend, id: EltId, fiel
     text_field::reapply_selection(backend, id, field);
 }
 
-/// Re-layout a Table/Tree whose frame was written directly by a parent (such
-/// as a splitter pane resize), instead of reintroducing a `setFrame:` callback.
-pub(super) fn layout_after_frame_change(backend: &IosBackend, id: EltId, view: &UIView) {
-    table::layout_if_table(backend, id, view);
-    tree::layout_if_tree(backend, id, view);
+/// Place a widget whose frame is owned by a parent (a table cell, a splitter
+/// pane) instead of arriving through the normal Geometry prop. Runs the same
+/// internal layout its Geometry handler does so composite widgets keep their
+/// child controls in sync.
+pub(super) fn set_widget_frame(backend: &IosBackend, id: EltId, view: &UIView, frame: CGRect) {
+    match backend.kind_of(id) {
+        // Labels owned by a parent (table cells, splitter panes) keep the full
+        // cell so an explicit `bgcolor=` fills it; UILabel already centres its
+        // text vertically, matching the AppKit/Qt cell-widget frames.
+        Some(WidgetKind::Text) => view.setFrame(frame),
+        Some(WidgetKind::TextField | WidgetKind::ComboBox) => {
+            view.setFrame(super::support::centered_frame_in(view, frame));
+        }
+        Some(WidgetKind::TextArea | WidgetKind::RichTextArea) => {
+            view.setFrame(frame);
+            if let Some(text_view) = view.downcast_ref::<UITextView>() {
+                text_area::layout_placeholder_public(id, text_view);
+            }
+        }
+        Some(WidgetKind::ProgressBar) => {
+            view.setFrame(frame);
+            progress_bar::layout(view);
+        }
+        Some(WidgetKind::CheckBox) => {
+            view.setFrame(frame);
+            check_box::layout(view);
+        }
+        Some(WidgetKind::GroupBox) => {
+            view.setFrame(frame);
+            group_box::layout(view);
+        }
+        Some(WidgetKind::SpinBox) => {
+            view.setFrame(frame);
+            spin_box::layout(view);
+        }
+        Some(WidgetKind::DoubleSpinBox) => {
+            view.setFrame(frame);
+            double_spin_box::layout(view);
+        }
+        Some(WidgetKind::HLine) => h_line::apply_frame(view, frame),
+        Some(WidgetKind::VLine) => v_line::apply_frame(view, frame),
+        Some(WidgetKind::ScrollBar) => {
+            view.setFrame(frame);
+            view.setNeedsDisplay();
+        }
+        Some(WidgetKind::Image) => {
+            view.setFrame(frame);
+            image::layout_fallback_label(view);
+        }
+        Some(WidgetKind::Table) => {
+            view.setFrame(frame);
+            table::layout_if_table(backend, id, view);
+        }
+        Some(WidgetKind::Tree) => {
+            view.setFrame(frame);
+            tree::layout_if_tree(backend, id, view);
+        }
+        _ => view.setFrame(frame),
+    }
 }
 
 /// Place a native child widget into a table cell.
@@ -291,12 +345,12 @@ pub(super) fn query(
         Some(WidgetKind::Button) => {
             let button = view.downcast_ref::<UIButton>()?;
             let size = button.sizeThatFits(CGSize::new(10_000.0, 10_000.0));
-            size_of(size, what)
+            size_of(size, what, 44)
         }
         Some(WidgetKind::Text) => {
             let label = view.downcast_ref::<UILabel>()?;
             let size = label.sizeThatFits(CGSize::new(10_000.0, 10_000.0));
-            size_of(size, what)
+            size_of(size, what, 80)
         }
         Some(WidgetKind::TextField) => text_field::query(backend, id, view, what),
         Some(WidgetKind::TextArea) => text_area::query(backend, id, view, what),
@@ -323,7 +377,11 @@ pub(super) fn query(
     }
 }
 
-fn size_of(size: CGSize, what: QueryKind) -> Option<(i32, i32)> {
+/// Turn a UIKit fitted size into a layout hint. `min_width` is the usable
+/// shrink floor for mobile layouts: long text/buttons can narrow to keep the
+/// viewport intact while their measured height stays unchanged. A widget that
+/// is naturally narrower than the floor keeps its natural width.
+fn size_of(size: CGSize, what: QueryKind, min_width: i32) -> Option<(i32, i32)> {
     let width = size.width.round() as i32;
     let height = size.height.round() as i32;
     if width <= 0 || height <= 0 {
@@ -331,7 +389,7 @@ fn size_of(size: CGSize, what: QueryKind) -> Option<(i32, i32)> {
     }
     Some(match what {
         QueryKind::SizeHint => (width, height),
-        QueryKind::MinSizeHint => (width, height),
+        QueryKind::MinSizeHint => (width.min(min_width), height),
     })
 }
 

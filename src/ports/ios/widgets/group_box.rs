@@ -60,6 +60,9 @@ impl GroupBoxView {
 pub(super) fn create(backend: &mut IosBackend, _id: EltId, parent: &UIView) -> Retained<UIView> {
     let mtm = backend.mtm();
     let container = GroupBoxView::new(mtm, CGRect::new(CGPoint::ZERO, CGSize::ZERO));
+    // The fill is translucent and the layer rounds the corners, so the view
+    // must composite with its parent rather than draw an opaque backing store.
+    container.setOpaque(false);
     container.setBackgroundColor(Some(&UIColor::secondarySystemFillColor()));
     container.setClipsToBounds(true);
     let layer = container.layer();
@@ -94,7 +97,7 @@ fn label_of(view: &UIView) -> Option<Retained<UILabel>> {
     None
 }
 
-fn layout(view: &UIView) {
+pub(super) fn layout(view: &UIView) {
     let Some(label) = label_of(view) else {
         return;
     };

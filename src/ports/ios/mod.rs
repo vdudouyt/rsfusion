@@ -4,18 +4,24 @@
 //! siblings under the root window's content view: the layout pass hands out
 //! window-absolute rectangles in top-left UIKit points, so no coordinate flip is
 //! needed. The content view is inset to the root view controller's safe area
-//! and reports that safe-area size as the window's content size.
+//! (and any keyboard/home-indicator reservation) and reports that available
+//! size as the window's content size.
 //!
 //! Threading and lifecycle: UIKit is main-thread-only. [`run`] stores the view
 //! runner in a thread-local, lets a small Rust `UIApplicationDelegate` finish
 //! launch, and then dispatches the runner onto the main queue. The runner owns
-//! `IosBackend` on its stack while `run_event_loop` blocks in `CFRunLoopRun`.
-//! Native callbacks carry a raw backend pointer that is always cleared in
-//! `IosBackend::drop`, and every callback body is wrapped in `catch_unwind` so
-//! panics never unwind into Objective-C.
+//! `IosBackend` on its stack while `run_event_loop` pumps the main run loop;
+//! `quit()` and the snapshot timer stop it cleanly through `CFRunLoopStop`, and
+//! the keyboard notification observer is removed in `IosBackend::drop`.
+//! Native callbacks carry a raw backend pointer that is always cleared before
+//! the backend or its widget goes away, and every callback body catches panics
+//! so they never unwind into Objective-C.
 //!
 //! Retina: geometry is in points, matching both the layout pass and UIKit, so
-//! nothing here scales coordinates.
+//! nothing here scales coordinates. Trait changes refresh the active theme and
+//! repaint both native and self-drawn widgets; snapshot mode and the optional
+//! `--rsfusion-ios-stress` lifecycle check are diagnostics only and do not
+//! change normal runs.
 
 mod chrome;
 mod dialogs;
@@ -29,23 +35,29 @@ use crate::tree::{EltId, Event, EventKind, InboundUpdate, OutboundUpdate, Widget
 use crate::types::*;
 
 use objc2::rc::Retained;
-use objc2::{ClassType, MainThreadMarker};
-use objc2_core_foundation::{CFRunLoop, CGFloat, CGPoint, CGRect, CGSize};
-use objc2_foundation::{NSData, NSString, NSURL};
+use objc2::{ClassType, MainThreadMarker, Message};
+use objc2_core_foundation::{
+    kCFRunLoopDefaultMode, CFRunLoop, CFRunLoopRunResult, CGFloat, CGPoint, CGRect, CGSize,
+};
+use objc2_foundation::{NSData, NSNotificationCenter, NSString, NSTemporaryDirectory, NSURL};
 use objc2_ui_kit::{
     NSObjectUIAccessibility, UIApplication, UIButton, UIButtonConfiguration, UIButtonType, UIColor,
     UIControl, UIControlContentHorizontalAlignment, UIControlState, UIGraphicsImageRenderer,
-    UIGraphicsImageRendererContext, UIKeyModifierFlags, UILabel, UIPasteboard, UIScreen,
-    UITextField, UITextView, UITraitCollection, UIUserInterfaceStyle, UIView, UIViewController,
+    UIGraphicsImageRendererContext, UIKeyModifierFlags, UIKeyboardDidChangeFrameNotification,
+    UIKeyboardDidHideNotification, UIKeyboardDidShowNotification,
+    UIKeyboardWillChangeFrameNotification, UIKeyboardWillHideNotification,
+    UIKeyboardWillShowNotification, UILabel, UIPasteboard, UIScreen, UITextField, UITextView,
+    UITraitCollection, UITraitEnvironment, UIUserInterfaceStyle, UIView, UIViewController,
     UIWindow,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 extern "C" {
     /// The main dispatch queue. `dispatch_get_main_queue()` is an inline C
@@ -68,6 +80,40 @@ thread_local! {
     /// Keeps the application delegate alive for the whole process; UIKit's
     /// `delegate` property is unretained.
     static APP_DELEGATE: RefCell<Option<Retained<targets::AppDelegate>>> = RefCell::new(None);
+    /// Set by `quit()` / the snapshot timer so nested dialog loops and modal
+    /// slices unwind promptly instead of keeping the process alive.
+    static QUIT_REQUESTED: Cell<bool> = const { Cell::new(false) };
+    /// Trait collection of the active window, used to resolve the palette even
+    /// when UIKit's notion of the "current" trait collection is not available.
+    static ACTIVE_TRAITS: RefCell<Option<Retained<UITraitCollection>>> =
+        const { RefCell::new(None) };
+    /// Detached callback objects are dropped after the current main-queue turn:
+    /// a native action may still be executing on the Objective-C stack when its
+    /// widget is destroyed from inside the action handler.
+    static RETIRED_CALLBACKS: RefCell<Vec<Box<dyn targets::BackendCallback>>> =
+        const { RefCell::new(Vec::new()) };
+    static RETIRE_SCHEDULED: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn quit_requested() -> bool {
+    QUIT_REQUESTED.with(Cell::get)
+}
+
+fn clear_active_traits() {
+    ACTIVE_TRAITS.with(|slot| {
+        slot.borrow_mut().take();
+    });
+}
+
+fn store_active_traits(traits: &UITraitCollection) {
+    ACTIVE_TRAITS.with(|slot| {
+        *slot.borrow_mut() = Some(traits.retain());
+    });
+}
+
+fn update_active_traits_from_view(view: &UIView) {
+    let traits = UITraitEnvironment::traitCollection(view);
+    store_active_traits(&traits);
 }
 
 /// The cross-thread half of `wake()`.
@@ -78,6 +124,7 @@ thread_local! {
 struct WakeState {
     pending: AtomicBool,
     backend: Mutex<usize>,
+    alive: Arc<AtomicBool>,
 }
 
 /// One open window: the root or dialog content view, its modal controller for
@@ -179,6 +226,14 @@ pub struct IosBackend {
     content_size_cache: Option<(i32, i32)>,
     /// Suppresses resize notifications during the initial `show_window` layout.
     main_showing: bool,
+    /// Keyboard frame currently covering the window, in screen coordinates.
+    keyboard_frame: Option<CGRect>,
+    /// Upward scroll of the main content view used when a focused widget would
+    /// otherwise remain behind the keyboard even after the content area shrank.
+    keyboard_content_shift: f64,
+    /// Reentrancy guard for `viewDidLayoutSubviews` feedback.
+    laying_out_content: bool,
+    keyboard_observer: Retained<targets::KeyboardObserver>,
 }
 
 /// Launch the rsfusion runner with the UIKit backend.
@@ -316,9 +371,11 @@ fn resolve_theme() -> crate::theme::Theme {
     let Some(_mtm) = MainThreadMarker::new() else {
         return crate::theme::Theme::light();
     };
-    // SAFETY: main thread and UIKit call; the trait collection is a snapshot
-    // owned by the returned Retained value.
-    let traits = unsafe { UITraitCollection::currentTraitCollection() };
+    let traits = ACTIVE_TRAITS
+        .with(|slot| slot.borrow().as_ref().map(|traits| traits.retain()))
+        // SAFETY: main thread and UIKit call; the trait collection is a
+        // snapshot owned by the returned Retained value.
+        .unwrap_or_else(|| unsafe { UITraitCollection::currentTraitCollection() });
     // SAFETY: main thread; the binding marks UIKit property getters unsafe.
     let dark = unsafe { traits.userInterfaceStyle() } == UIUserInterfaceStyle::Dark;
     let mut theme = if dark {
@@ -360,6 +417,42 @@ fn ios_font_metrics(font: &crate::canvas::FontSpec) -> crate::canvas::FontMetric
     widgets::font_metrics_canvas(font)
 }
 
+/// Retire a detached native callback until the next main-queue turn. Dropping it
+/// immediately from inside its own action callback could deallocate the
+/// Objective-C receiver while the message send is still on the stack.
+fn retire_callback(object: Box<dyn targets::BackendCallback>) {
+    RETIRED_CALLBACKS.with(|retired| retired.borrow_mut().push(object));
+    let schedule = RETIRE_SCHEDULED.with(|scheduled| {
+        if scheduled.get() {
+            false
+        } else {
+            scheduled.set(true);
+            true
+        }
+    });
+    if schedule {
+        // SAFETY: `_dispatch_main_q` is the process main queue, and the
+        // trampoline needs no context: it only drains a thread-local list.
+        let queue = unsafe { &_dispatch_main_q as *const c_void as *mut c_void };
+        unsafe { dispatch_async_f(queue, std::ptr::null_mut(), drain_retired_trampoline) };
+    }
+}
+
+extern "C" fn drain_retired_trampoline(_context: *mut c_void) {
+    let _ = crate::panic_guard::guard(|| {
+        RETIRE_SCHEDULED.with(|scheduled| scheduled.set(false));
+        let objects = RETIRED_CALLBACKS.with(|retired| std::mem::take(&mut *retired.borrow_mut()));
+        drop(objects);
+    });
+}
+
+fn clear_retired_callbacks() {
+    RETIRED_CALLBACKS.with(|retired| {
+        let objects = std::mem::take(&mut *retired.borrow_mut());
+        drop(objects);
+    });
+}
+
 /// One pending screenshot request, owned by the main-queue timer that fires it.
 struct SnapshotRequest {
     backend: usize,
@@ -368,22 +461,47 @@ struct SnapshotRequest {
 }
 
 /// Takes the capture and stops the run loop, so `run_event_loop` returns and
-/// `start_trampoline` exits the process.
+/// `start_trampoline` exits the process. A panic in the capture still stops the
+/// loop cleanly.
 extern "C" fn snapshot_trampoline(context: *mut c_void) {
+    // SAFETY: `context` came from `Box::into_raw` in `run_event_loop` and this
+    // is the one callback that reclaims it. Reclaiming does not run Rust code
+    // that can panic.
+    let request = unsafe { Box::from_raw(context as *mut SnapshotRequest) };
+    let alive = Arc::clone(&request.alive);
+    let backend = request.backend;
+    let path = request.path.clone();
     let _ = crate::panic_guard::guard(|| {
-        // SAFETY: `context` came from `Box::into_raw` in `run_event_loop` and
-        // this is the one callback that reclaims it.
-        let request = unsafe { Box::from_raw(context as *mut SnapshotRequest) };
-        if request.alive.load(Ordering::SeqCst) && request.backend != 0 {
-            // SAFETY: the alive flag is cleared in `IosBackend::drop` on this
-            // same main thread, and snapshot callbacks only run on the main
-            // thread, so a true flag guarantees the backend is still alive.
-            let backend = unsafe { &mut *(request.backend as *mut IosBackend) };
-            backend.write_snapshot(&request.path);
-            backend.quitting = true;
-            if let Some(run_loop) = CFRunLoop::main() {
-                run_loop.stop();
-            }
+        if !alive.load(Ordering::SeqCst) || backend == 0 {
+            return;
+        }
+        // SAFETY: the alive flag is cleared in `IosBackend::drop` on this
+        // same main thread, and snapshot callbacks only run on the main
+        // thread, so a true flag guarantees the backend is still alive.
+        let backend = unsafe { &mut *(backend as *mut IosBackend) };
+        let _ = crate::panic_guard::guard(|| backend.write_snapshot(&path));
+        backend.request_stop();
+    });
+}
+
+/// One pending lifecycle-stress timer, enabled only by
+/// `--rsfusion-ios-stress` / `RSFUSION_IOS_STRESS`.
+struct StressRequest {
+    backend: usize,
+    alive: Arc<AtomicBool>,
+}
+
+extern "C" fn stress_trampoline(context: *mut c_void) {
+    // SAFETY: `context` came from `Box::into_raw` in `run_event_loop` and is
+    // reclaimed exactly once here.
+    let request = unsafe { Box::from_raw(context as *mut StressRequest) };
+    let alive = request.alive;
+    let backend = request.backend;
+    let _ = crate::panic_guard::guard(|| {
+        if alive.load(Ordering::SeqCst) && backend != 0 {
+            // SAFETY: same main-thread liveness contract as the snapshot timer.
+            let backend = unsafe { &mut *(backend as *mut IosBackend) };
+            backend.request_stop();
         }
     });
 }
@@ -395,12 +513,16 @@ extern "C" fn wake_trampoline(context: *mut c_void) {
         // SAFETY: `context` came from `Arc::into_raw(Arc::clone(&state))` in
         // `post_wake`/`waker`.
         let state = unsafe { Arc::from_raw(context as *const WakeState) };
+        if !state.alive.load(Ordering::SeqCst) {
+            state.pending.store(false, Ordering::SeqCst);
+            return;
+        }
         state.pending.store(false, Ordering::SeqCst);
         let backend = match state.backend.lock() {
             Ok(slot) => *slot,
             Err(poisoned) => *poisoned.into_inner(),
         };
-        if backend != 0 {
+        if backend != 0 && state.alive.load(Ordering::SeqCst) {
             // SAFETY: the pointer is cleared under this mutex in
             // `IosBackend::drop`; both drop and this trampoline run on the main
             // thread, so a non-zero pointer is live.
@@ -415,6 +537,7 @@ impl IosBackend {
     pub fn new() -> Self {
         let mtm =
             MainThreadMarker::new().expect("the iOS backend must be created on the main thread");
+        QUIT_REQUESTED.with(|flag| flag.set(false));
         let _app = UIApplication::sharedApplication(mtm);
         let screen = UIScreen::mainScreen(mtm);
         let bounds = screen.bounds();
@@ -431,9 +554,49 @@ impl IosBackend {
         let content = UIView::initWithFrame(mtm.alloc::<UIView>(), bounds);
         content.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
         content.setAutoresizingMask(objc2_ui_kit::UIViewAutoresizing::None);
+        content.setClipsToBounds(true);
         root_view.addSubview(&content);
         window.setRootViewController(Some(&root_controller));
+        update_active_traits_from_view(&window);
 
+        let keyboard_observer = targets::KeyboardObserver::new(mtm);
+        let center = NSNotificationCenter::defaultCenter();
+        for name in [
+            // SAFETY: all of these are immutable UIKit notification constants.
+            unsafe { UIKeyboardWillChangeFrameNotification },
+            unsafe { UIKeyboardDidChangeFrameNotification },
+            unsafe { UIKeyboardWillShowNotification },
+            unsafe { UIKeyboardDidShowNotification },
+        ] {
+            // SAFETY: the observer implements `keyboardFrameChanged:` and stays
+            // retained by the backend for the whole run; selector-based
+            // notification observers are unretained.
+            unsafe {
+                center.addObserver_selector_name_object(
+                    support::as_object(&*keyboard_observer),
+                    objc2::sel!(keyboardFrameChanged:),
+                    Some(name),
+                    None,
+                );
+            }
+        }
+        for name in [
+            // SAFETY: immutable UIKit notification constants.
+            unsafe { UIKeyboardWillHideNotification },
+            unsafe { UIKeyboardDidHideNotification },
+        ] {
+            // SAFETY: as above; `keyboardHidden:` is implemented on the observer.
+            unsafe {
+                center.addObserver_selector_name_object(
+                    support::as_object(&*keyboard_observer),
+                    objc2::sel!(keyboardHidden:),
+                    Some(name),
+                    None,
+                );
+            }
+        }
+
+        let alive = Arc::new(AtomicBool::new(true));
         Self {
             mtm,
             main_window: window,
@@ -460,13 +623,18 @@ impl IosBackend {
             wake_state: Arc::new(WakeState {
                 pending: AtomicBool::new(false),
                 backend: Mutex::new(0),
+                alive: Arc::clone(&alive),
             }),
-            alive: Arc::new(AtomicBool::new(true)),
+            alive,
             root_id: None,
             quitting: false,
             window_of: HashMap::new(),
             content_size_cache: None,
             main_showing: false,
+            keyboard_frame: None,
+            keyboard_content_shift: 0.0,
+            laying_out_content: false,
+            keyboard_observer,
         }
     }
 
@@ -546,10 +714,25 @@ impl IosBackend {
         self.focused_widget = Some(id);
         let responder = self.focus_target(&view);
         let _ = responder.becomeFirstResponder();
+        self.ensure_focused_visible();
     }
 
-    pub(crate) fn set_focused_widget(&mut self, id: Option<EltId>) {
-        self.focused_widget = id;
+    /// Called by native text controls when editing begins.
+    pub(crate) fn on_widget_focus_begin(&mut self, id: EltId) {
+        self.focused_widget = Some(id);
+        self.ensure_focused_visible();
+    }
+
+    /// Called when an editor loses focus; release a keyboard-induced scroll
+    /// offset so the next layout starts from the normal content origin.
+    pub(crate) fn on_widget_focus_end(&mut self, id: EltId) {
+        if self.focused_widget == Some(id) {
+            self.focused_widget = None;
+            if self.keyboard_content_shift != 0.0 {
+                self.keyboard_content_shift = 0.0;
+                self.layout_content_view();
+            }
+        }
     }
 
     fn view_window_on_screen(&self, view: &UIView) -> bool {
@@ -660,14 +843,23 @@ impl IosBackend {
         // Let a splitter give a destroyed pane's space back while both views
         // are still reachable through `widgets`.
         widgets::forget_splitter_widget(self, id);
-        // Detach callbacks before tearing the view down: a late native action
-        // must not re-enter a backend whose widget is gone.
-        if let Some(objects) = self.targets.remove(&id) {
-            for object in objects {
+        // Detach the callback contexts first so no late action can re-enter a
+        // backend whose widget is being torn down. Keep the objects alive in
+        // `removed_targets` until the view has been disarmed below.
+        let removed_targets = if let Some(objects) = self.targets.remove(&id) {
+            for object in &objects {
                 let ptr = object.callback_ptr();
                 object.detach_backend();
                 self.object_ids.remove(&ptr);
             }
+            objects
+        } else {
+            Vec::new()
+        };
+        // Clear native delegates/targets/gesture recognizers and per-view
+        // backend pointers.
+        if let Some(view) = self.widgets.get(&id).cloned() {
+            widgets::detach_view(&view);
         }
         let was_window = self.kinds.get(&id) == Some(&WidgetKind::Window);
         if was_window {
@@ -679,23 +871,28 @@ impl IosBackend {
                             modal.accepted = false;
                         }
                     }
+                    controller.clear_backend();
+                    controller.set_key_commands(Vec::new());
                     let vc: &UIViewController = controller.as_super();
                     if vc.presentingViewController().is_some() {
                         vc.dismissViewControllerAnimated_completion(false, None);
                     }
-                    controller.clear_backend();
-                    controller.set_key_commands(Vec::new());
                 }
             }
             self.window_stack.retain(|&entry| entry != id);
             self.window_shortcuts.remove(&id);
+            if self.content_size_cache.is_some() {
+                self.content_size_cache = None;
+            }
         }
         let had_widget_shortcuts = self.widget_shortcuts.remove(&id).is_some();
         if self.focused_widget == Some(id) {
             self.focused_widget = None;
+            if self.keyboard_content_shift != 0.0 {
+                self.keyboard_content_shift = 0.0;
+            }
         }
         if let Some(view) = self.widgets.remove(&id) {
-            widgets::detach_view(&view);
             view.removeFromSuperview();
         }
         self.kinds.remove(&id);
@@ -706,6 +903,9 @@ impl IosBackend {
             self.pending_focus = None;
         }
         widgets::forget_widget(self, id);
+        for object in removed_targets {
+            retire_callback(object);
+        }
         if was_window || had_widget_shortcuts {
             chrome::shortcuts::refresh(self);
         }
@@ -879,7 +1079,7 @@ impl IosBackend {
                             self.pending_focus = None;
                         }
                         if self.focused_widget == Some(id) {
-                            self.focused_widget = None;
+                            self.on_widget_focus_end(id);
                         }
                         let responder = self.focus_target(&view);
                         if responder.isFirstResponder() {
@@ -892,15 +1092,54 @@ impl IosBackend {
         }
     }
 
+    fn top_content_inset(&self, root_view: &UIView) -> f64 {
+        let mut top = root_view.safeAreaInsets().top.max(0.0);
+        if let Some((true, toolbar_height)) = chrome::toolbar_layout() {
+            top += toolbar_height;
+        }
+        top
+    }
+
+    fn keyboard_overlap(&self, root_view: &UIView) -> f64 {
+        let Some(frame) = self.keyboard_frame else {
+            return 0.0;
+        };
+        let bounds = root_view.bounds();
+        if bounds.size.width <= 0.0 || bounds.size.height <= 0.0 {
+            return 0.0;
+        }
+        // Keyboard notification frames are in screen coordinates; an empty view
+        // argument converts from the window/screen coordinate space.
+        let in_root = root_view.convertRect_fromView(frame, None);
+        let keyboard_top = in_root.origin.y.max(bounds.origin.y);
+        let bottom = bounds.origin.y + bounds.size.height;
+        let overlap = bottom - keyboard_top;
+        if overlap.is_finite() {
+            overlap.clamp(0.0, bounds.size.height)
+        } else {
+            0.0
+        }
+    }
+
     fn layout_content_view(&mut self) -> (i32, i32) {
+        if self.laying_out_content {
+            return self.content_size_cache.unwrap_or((0, 0));
+        }
+        self.laying_out_content = true;
+        let result = self.layout_content_view_inner();
+        self.laying_out_content = false;
+        result
+    }
+
+    fn layout_content_view_inner(&mut self) -> (i32, i32) {
         let Some(root_view) = self.root_controller.view() else {
             return (0, 0);
         };
         let bounds = root_view.bounds();
         let insets = root_view.safeAreaInsets();
         let width = (bounds.size.width - insets.left - insets.right).max(0.0);
-        let mut top_inset = insets.top;
-        let mut bottom_inset = insets.bottom;
+        let mut top_inset = insets.top.max(0.0);
+        let mut bottom_inset = insets.bottom.max(0.0);
         if let Some((is_top, toolbar_height)) = chrome::toolbar_layout() {
             if is_top {
                 top_inset += toolbar_height;
@@ -908,49 +1147,183 @@ impl IosBackend {
                 bottom_inset += toolbar_height;
             }
         }
+        let keyboard_overlap = self.keyboard_overlap(&root_view);
+        if keyboard_overlap > 0.0 {
+            bottom_inset = bottom_inset.max(keyboard_overlap);
+        }
         let height = (bounds.size.height - top_inset - bottom_inset).max(0.0);
-        self.main_content.setFrame(CGRect::new(
-            CGPoint::new(insets.left, top_inset),
-            CGSize::new(width, height),
-        ));
+        let max_shift = top_inset.max(0.0);
+        self.keyboard_content_shift = self.keyboard_content_shift.clamp(0.0, max_shift);
+        let origin = CGPoint::new(
+            bounds.origin.x + insets.left,
+            bounds.origin.y + top_inset - self.keyboard_content_shift,
+        );
+        let target = CGRect::new(origin, CGSize::new(width, height));
+        let current = self.main_content.frame();
+        if (current.origin.x - target.origin.x).abs() > 0.01
+            || (current.origin.y - target.origin.y).abs() > 0.01
+            || (current.size.width - target.size.width).abs() > 0.01
+            || (current.size.height - target.size.height).abs() > 0.01
+        {
+            self.main_content.setFrame(target);
+        }
         chrome::layout_toolbar(&root_view);
         (width.round() as i32, height.round() as i32)
     }
 
+    /// Recompute the available content area and emit `Resized` when its size
+    /// changed. The frame is always updated even if the size did not change.
     pub(crate) fn refresh_content_layout(&mut self, notify: bool) {
         let size = self.layout_content_view();
-        if self.content_size_cache == Some(size) {
-            return;
-        }
-        let had_size = self.content_size_cache.is_some();
-        self.content_size_cache = Some(size);
-        if notify && had_size {
-            if let Some(root) = self.root_id {
-                self.fire_event(root, Event::Resized);
+        if self.content_size_cache != Some(size) {
+            let had_size = self.content_size_cache.is_some();
+            self.content_size_cache = Some(size);
+            if notify && had_size {
+                if let Some(root) = self.root_id {
+                    self.fire_event(root, Event::Resized);
+                }
             }
+        }
+        if self.keyboard_frame.is_some() {
+            self.ensure_focused_visible();
         }
     }
 
-    /// `viewDidLayoutSubviews:` — the safe area or screen size changed.
-    pub(crate) fn on_layout_change(&mut self) {
+    /// Keep the focused native responder above the keyboard. Layout normally
+    /// makes room by shrinking the content view; if a fixed/large widget still
+    /// extends below the keyboard, shift the content view up as a best-effort
+    /// fallback and clamp so its top never goes above the window.
+    pub(crate) fn ensure_focused_visible(&mut self) {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        let Some(root_view) = self.root_controller.view() else {
+            return;
+        };
+        let overlap = self.keyboard_overlap(&root_view);
+        if overlap <= 0.0 {
+            if self.keyboard_content_shift != 0.0 {
+                self.keyboard_content_shift = 0.0;
+                self.layout_content_view();
+            }
+            return;
+        }
+        let responder_frame = self.focused_widget.and_then(|id| {
+            let view = self.widgets.get(&id)?.clone();
+            let responder = self.focus_target(&view);
+            Some(responder.convertRect_toView(responder.bounds(), Some(&root_view)))
+        });
+        let Some(frame) = responder_frame else {
+            if self.keyboard_content_shift != 0.0 {
+                self.keyboard_content_shift = 0.0;
+                self.layout_content_view();
+            }
+            return;
+        };
+        let root_bounds = root_view.bounds();
+        let visible_bottom = root_bounds.origin.y + root_bounds.size.height - overlap;
+        // `frame` already includes the current content shift; undo it to find
+        // where the widget would sit in the unshifted content view.
+        let unshifted_bottom = frame.origin.y + self.keyboard_content_shift + frame.size.height;
+        let overflow = unshifted_bottom - visible_bottom;
+        let max_shift = self.top_content_inset(&root_view).max(0.0);
+        let desired = if overflow.is_finite() && overflow > 0.0 {
+            overflow.min(max_shift)
+        } else {
+            0.0
+        };
+        if (desired - self.keyboard_content_shift).abs() > 0.5 {
+            self.keyboard_content_shift = desired;
+            self.layout_content_view();
+        }
+    }
+
+    /// Called from the keyboard notification observer (main thread).
+    pub(crate) fn on_keyboard_frame(&mut self, frame: Option<CGRect>) {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        self.keyboard_frame = frame;
+        if self.keyboard_overlap_for_root() <= 0.0 {
+            self.keyboard_content_shift = 0.0;
+        }
         if !self.main_showing {
             return;
         }
         self.refresh_content_layout(true);
     }
 
-    /// `traitCollectionDidChange:` — refresh the theme snapshot and trigger a
-    /// layout/redraw pass so self-drawn widgets pick up light/dark changes.
-    pub(crate) fn on_trait_collection_change(&mut self) {
+    fn keyboard_overlap_for_root(&self) -> f64 {
         self.root_controller
             .view()
-            .map(|view| view.setBackgroundColor(Some(&UIColor::systemBackgroundColor())));
-        self.main_content
-            .setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+            .map(|view| self.keyboard_overlap(&view))
+            .unwrap_or(0.0)
+    }
+
+    /// `viewDidLayoutSubviews:` — the safe area or screen size changed.
+    pub(crate) fn on_layout_change(&mut self) {
+        if !self.main_showing || self.laying_out_content {
+            return;
+        }
+        self.refresh_content_layout(true);
+    }
+
+    /// `viewWillTransitionToSize:withTransitionCoordinator:` — orientation or
+    /// multitasking resize. UIKit delivers the final layout through
+    /// `viewDidLayoutSubviews`; refresh here as well so cached metrics are not
+    /// left stale for the transition's first frame.
+    pub(crate) fn on_interface_orientation_change(&mut self) {
+        if MainThreadMarker::new().is_none() || !self.main_showing {
+            return;
+        }
+        if let Some(root_view) = self.root_controller.view() {
+            update_active_traits_from_view(&root_view);
+            root_view.setNeedsLayout();
+            let _ = crate::theme::current();
+        }
+        self.refresh_content_layout(true);
+    }
+
+    /// `traitCollectionDidChange:` — refresh the active traits and theme
+    /// snapshot, repaint appearance-aware views and trigger a layout flush.
+    pub(crate) fn on_trait_collection_change(&mut self, traits: Option<&UITraitCollection>) {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        if let Some(traits) = traits {
+            store_active_traits(traits);
+        } else if let Some(root_view) = self.root_controller.view() {
+            update_active_traits_from_view(&root_view);
+        }
         let _ = crate::theme::current();
-        if let Some(root) = self.window_stack.last().copied().or(self.root_id) {
+        let background = UIColor::systemBackgroundColor();
+        if let Some(root_view) = self.root_controller.view() {
+            root_view.setBackgroundColor(Some(&background));
+            root_view.setNeedsDisplay();
+        }
+        self.main_content.setBackgroundColor(Some(&background));
+        for entry in self.windows.values() {
+            entry.content.setBackgroundColor(Some(&background));
+            entry.content.setNeedsDisplay();
+        }
+        for view in self.widgets.values() {
+            view.setNeedsDisplay();
+        }
+        for entry in self.windows.values() {
+            if let Some(controller) = &entry.controller {
+                if let Some(view) = controller.as_super().viewIfLoaded() {
+                    view.setBackgroundColor(Some(&background));
+                    view.setNeedsDisplay();
+                }
+            }
+        }
+        if !self.main_showing {
+            return;
+        }
+        if let Some(root) = self.root_id {
             self.fire_event(root, Event::Resized);
         }
+        self.ensure_focused_visible();
     }
 
     /// The innermost presented view controller, or `None` when the root view
@@ -985,6 +1358,9 @@ impl IosBackend {
     }
 
     fn post_wake(&self) {
+        if !self.alive.load(Ordering::SeqCst) {
+            return;
+        }
         let state = Arc::clone(&self.wake_state);
         let context = Arc::into_raw(state) as *mut c_void;
         // SAFETY: `_dispatch_main_q` is the process main queue and `context` is
@@ -993,11 +1369,12 @@ impl IosBackend {
         unsafe { dispatch_async_f(queue, context, wake_trampoline) };
     }
 
-    fn write_snapshot(&self, path: &std::path::Path) {
+    fn write_snapshot(&self, path: &Path) {
         let Some(root_view) = self.root_controller.view() else {
             eprintln!("rsfusion: snapshot: no root view");
             return;
         };
+        self.main_window.layoutIfNeeded();
         root_view.layoutIfNeeded();
         let bounds = root_view.bounds();
         if bounds.size.width <= 0.0 || bounds.size.height <= 0.0 {
@@ -1019,11 +1396,10 @@ impl IosBackend {
         // `PNGDataWithActions:` call and has the exact expected signature.
         let data: Retained<NSData> =
             unsafe { renderer.PNGDataWithActions(block2::RcBlock::as_ptr(&block)) };
-        let path_string = path.to_string_lossy();
-        let wrote = data.writeToFile_atomically(&support::ns_string(&path_string), true);
+        let (wrote, written_path) = write_png_robustly(&data, path);
         eprintln!(
             "rsfusion: snapshot {} ({} bytes, {} widgets, content {}x{}) wrote={}",
-            path.display(),
+            written_path.display(),
             data.length(),
             self.widgets.len(),
             bounds.size.width,
@@ -1031,22 +1407,85 @@ impl IosBackend {
             wrote
         );
     }
+
+    fn request_stop(&mut self) {
+        self.quitting = true;
+        QUIT_REQUESTED.with(|flag| flag.set(true));
+        if let Some(run_loop) = CFRunLoop::main() {
+            run_loop.stop();
+        } else if let Some(run_loop) = CFRunLoop::current() {
+            run_loop.stop();
+        }
+    }
+}
+
+/// Write `data` to `path`, creating missing parent directories. If that fails,
+/// fall back to the app's temporary directory so the harness still receives a
+/// PNG even when the caller passed a bad or unwritable path.
+fn write_png_robustly(data: &NSData, path: &Path) -> (bool, PathBuf) {
+    fn write_to(data: &NSData, path: &Path) -> bool {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        }
+        data.writeToFile_atomically(&support::ns_string(&path.to_string_lossy()), true)
+    }
+    if write_to(data, path) {
+        return (true, path.to_path_buf());
+    }
+    let mut fallback = snapshot_fallback_path();
+    if fallback == path {
+        fallback = fallback.with_file_name("rsfusion-snapshot-fallback.png");
+    }
+    if write_to(data, &fallback) {
+        eprintln!(
+            "rsfusion: snapshot: could not write {}, wrote {} instead",
+            path.display(),
+            fallback.display()
+        );
+        return (true, fallback);
+    }
+    eprintln!(
+        "rsfusion: snapshot: could not write {} or fallback {}",
+        path.display(),
+        fallback.display()
+    );
+    (false, path.to_path_buf())
 }
 
 impl Drop for IosBackend {
     fn drop(&mut self) {
-        // Stop any queued main-queue wake/snapshot block from touching us.
+        let _ = crate::panic_guard::guard(|| self.drop_inner());
+    }
+}
+
+impl IosBackend {
+    fn drop_inner(&mut self) {
+        // No callback or queued main-queue block may reach the backend after
+        // this point.
+        self.event_handler = None;
         self.alive.store(false, Ordering::SeqCst);
         match self.wake_state.backend.lock() {
             Ok(mut slot) => *slot = 0,
             Err(poisoned) => *poisoned.into_inner() = 0,
         }
-        // Remove modeless progress overlays and native chrome while the window
-        // hierarchy is still valid, and detach their targets.
-        dialogs::close_progress_dialogs();
-        chrome::shutdown();
-        // Detach every callback object and native view pointer before its
-        // storage goes away.
+        let center = NSNotificationCenter::defaultCenter();
+        // SAFETY: the observer was registered on the default center above and
+        // is still alive here; removeObserver detaches all its registrations.
+        unsafe { center.removeObserver(support::as_object(&*self.keyboard_observer)) };
+        self.keyboard_observer.clear_backend();
+        // Clear controller/page pointers before mutating the window hierarchy.
+        self.root_controller.clear_backend();
+        self.root_controller.set_key_commands(Vec::new());
+        for entry in self.windows.values() {
+            if let Some(controller) = &entry.controller {
+                controller.clear_backend();
+                controller.set_key_commands(Vec::new());
+            }
+        }
+        // Clear every raw backend pointer first, then disarm native callbacks
+        // and only afterwards drop the retained callback objects.
         for objects in self.targets.values() {
             for object in objects {
                 object.detach_backend();
@@ -1055,13 +1494,14 @@ impl Drop for IosBackend {
         for view in self.widgets.values() {
             widgets::detach_view(view);
         }
-        widgets::clear_side_tables();
-        self.root_controller.clear_backend();
-        self.root_controller.set_key_commands(Vec::new());
+        self.targets.clear();
+        self.object_ids.clear();
+        // Remove modeless progress overlays and native chrome while the window
+        // hierarchy is still valid, and detach their targets.
+        dialogs::close_progress_dialogs();
+        chrome::shutdown();
         for entry in self.windows.values() {
             if let Some(controller) = &entry.controller {
-                controller.clear_backend();
-                controller.set_key_commands(Vec::new());
                 if controller.as_super().presentingViewController().is_some() {
                     controller
                         .as_super()
@@ -1069,6 +1509,9 @@ impl Drop for IosBackend {
                 }
             }
         }
+        widgets::clear_side_tables();
+        clear_retired_callbacks();
+        clear_active_traits();
         self.modals.clear();
         self.main_window.setHidden(true);
         if self.main_window.rootViewController().is_some() {
@@ -1308,17 +1751,19 @@ impl Services for IosBackend {
     fn content_size(&self) -> Option<(i32, i32)> {
         let entry = self
             .window_stack
-            .last()
-            .and_then(|id| self.windows.get(id))?;
-        if !entry.on_screen {
-            return None;
-        }
+            .iter()
+            .rev()
+            .filter_map(|id| self.windows.get(id))
+            .find(|entry| entry.on_screen)?;
         let size = entry.content.bounds().size;
         let (width, height) = (size.width.round() as i32, size.height.round() as i32);
         (width > 0 && height > 0).then_some((width, height))
     }
 
     fn wake(&self) {
+        if !self.alive.load(Ordering::SeqCst) {
+            return;
+        }
         if self.wake_state.pending.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -1328,6 +1773,9 @@ impl Services for IosBackend {
     fn waker(&self) -> crate::mpsc::Waker {
         let state = Arc::clone(&self.wake_state);
         crate::mpsc::Waker::new(move || {
+            if !state.alive.load(Ordering::SeqCst) {
+                return;
+            }
             if state.pending.swap(true, Ordering::SeqCst) {
                 return;
             }
@@ -1342,6 +1790,9 @@ impl Services for IosBackend {
     fn exec_modal(&mut self, id: EltId) -> bool {
         if in_snapshot_mode() {
             eprintln!("rsfusion: snapshot: exec_modal skipped");
+            return false;
+        }
+        if self.quitting || quit_requested() {
             return false;
         }
         let mtm = self.mtm;
@@ -1391,7 +1842,7 @@ impl Services for IosBackend {
                 .rev()
                 .find(|modal| modal.window == id)
                 .map_or(true, |modal| modal.done);
-            if done || !self.windows.contains_key(&id) {
+            if done || !self.windows.contains_key(&id) || self.quitting || quit_requested() {
                 break;
             }
             dialogs::modal_slice(tick);
@@ -1455,10 +1906,10 @@ impl Services for IosBackend {
 
     fn quit(&mut self) {
         dialogs::close_progress_dialogs();
-        self.quitting = true;
-        if let Some(run_loop) = CFRunLoop::main() {
-            run_loop.stop();
+        if self.quitting {
+            return;
         }
+        self.request_stop();
     }
 }
 
@@ -1471,6 +1922,7 @@ impl Backend for IosBackend {
         // rest in its final stack slot, so its address is stable for the run.
         let ptr = self as *mut Self;
         self.root_controller.set_backend(ptr);
+        self.keyboard_observer.set_backend(ptr);
         for entry in self.windows.values() {
             if let Some(controller) = &entry.controller {
                 controller.set_backend(ptr);
@@ -1490,6 +1942,7 @@ impl Backend for IosBackend {
 
     fn unmask_event(&mut self, _id: EltId, _kind: EventKind) {}
 
+    #[allow(deprecated)]
     fn show_window(&mut self) {
         let Some(&id) = self.window_stack.first() else {
             return;
@@ -1497,55 +1950,129 @@ impl Backend for IosBackend {
         if let Some(entry) = self.windows.get_mut(&id) {
             entry.on_screen = true;
         }
-        self.main_window.makeKeyAndVisible();
-        if let Some(root_view) = self.root_controller.view() {
-            root_view.layoutIfNeeded();
+        let screen_bounds = UIScreen::mainScreen(self.mtm).bounds();
+        if screen_bounds.size.width > 0.0 && screen_bounds.size.height > 0.0 {
+            self.main_window.setFrame(screen_bounds);
         }
+        self.main_window.makeKeyAndVisible();
+        self.main_window.setNeedsLayout();
+        self.main_window.layoutIfNeeded();
+        if let Some(root_view) = self.root_controller.view() {
+            root_view.setNeedsLayout();
+            root_view.layoutIfNeeded();
+            update_active_traits_from_view(&root_view);
+        }
+        let _ = crate::theme::current();
         self.refresh_content_layout(false);
         self.main_showing = true;
         self.apply_pending_focus();
     }
 
     fn run_event_loop(&mut self) {
+        if self.quitting || quit_requested() {
+            return;
+        }
+        // SAFETY: main queue symbol; callers/trampolines own their contexts.
+        let queue = unsafe { &_dispatch_main_q as *const c_void as *mut c_void };
         if let Some(path) = snapshot_path() {
             let request = Box::into_raw(Box::new(SnapshotRequest {
                 backend: self as *mut Self as usize,
                 alive: Arc::clone(&self.alive),
                 path,
             })) as *mut c_void;
-            // SAFETY: main queue symbol and a leaked Box reclaimed by
-            // `snapshot_trampoline`.
-            let queue = unsafe { &_dispatch_main_q as *const c_void as *mut c_void };
             unsafe {
                 let when = dispatch_time(0, 500_000_000);
                 dispatch_after_f(when, queue, request, snapshot_trampoline);
             }
-            CFRunLoop::run();
-            return;
+        } else if stress_mode() {
+            let request = Box::into_raw(Box::new(StressRequest {
+                backend: self as *mut Self as usize,
+                alive: Arc::clone(&self.alive),
+            })) as *mut c_void;
+            unsafe {
+                let when = dispatch_time(0, 500_000_000);
+                dispatch_after_f(when, queue, request, stress_trampoline);
+            }
+            // Exercise the cross-thread wake path while the main loop runs.
+            let waker = self.waker();
+            let alive = Arc::clone(&self.alive);
+            std::thread::spawn(move || {
+                for _ in 0..200 {
+                    if !alive.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    waker.wake();
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            });
         }
-        if self.quitting {
-            return;
+        // Run the main run loop in short slices so the backend stays
+        // responsive even if CFRunLoopRun() would return early with no sources,
+        // while CFRunLoopStop() from `quit()` / the snapshot timer wakes a
+        // waiting slice immediately.
+        // SAFETY: `kCFRunLoopDefaultMode` is an immutable CoreFoundation
+        // constant referring to the current (main) run loop's default mode.
+        let mode = unsafe { kCFRunLoopDefaultMode };
+        while !self.quitting && !quit_requested() {
+            let result = CFRunLoop::run_in_mode(mode, 0.25, false);
+            if result == CFRunLoopRunResult::Finished {
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
-        CFRunLoop::run();
     }
 }
 
 /// Whether this run is the screenshot harness.
 fn in_snapshot_mode() -> bool {
-    snapshot_path().is_some()
+    snapshot_argument().is_some()
 }
 
-/// `--rsfusion-snapshot <path>` / `--rsfusion-snapshot=<path>` on the command
-/// line.
-fn snapshot_path() -> Option<PathBuf> {
+/// Parse the optional `--rsfusion-snapshot` command-line switch. The outer
+/// `None` means snapshot mode is not requested; `Some(None)` means the switch
+/// was present without a path, so the app-tmp fallback is used.
+fn snapshot_argument() -> Option<Option<PathBuf>> {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if let Some(path) = arg.strip_prefix("--rsfusion-snapshot=") {
-            return Some(PathBuf::from(path));
+            return Some((!path.is_empty()).then(|| PathBuf::from(path)));
         }
         if arg == "--rsfusion-snapshot" {
-            return args.next().map(PathBuf::from);
+            return Some(
+                args.next()
+                    .filter(|path| !path.is_empty())
+                    .map(PathBuf::from),
+            );
         }
     }
     None
+}
+
+fn snapshot_fallback_path() -> PathBuf {
+    let directory = NSTemporaryDirectory().to_string();
+    let base = if directory.is_empty() {
+        std::env::temp_dir()
+    } else {
+        PathBuf::from(directory)
+    };
+    base.join("rsfusion-snapshot.png")
+}
+
+/// `--rsfusion-snapshot <path>` / `--rsfusion-snapshot=<path>` on the command
+/// line, or an app-temporary-directory fallback when the path is omitted.
+fn snapshot_path() -> Option<PathBuf> {
+    snapshot_argument().map(|path| path.unwrap_or_else(snapshot_fallback_path))
+}
+
+/// Optional lifecycle stress mode (`--rsfusion-ios-stress` or a non-empty
+/// `RSFUSION_IOS_STRESS` environment variable): wakes the backend from a worker
+/// thread for a short burst and then stops the loop, exercising queued wake
+/// blocks and teardown without changing normal runs.
+fn stress_mode() -> bool {
+    if std::env::args()
+        .skip(1)
+        .any(|arg| arg == "--rsfusion-ios-stress")
+    {
+        return true;
+    }
+    std::env::var_os("RSFUSION_IOS_STRESS").is_some_and(|value| !value.is_empty() && value != "0")
 }

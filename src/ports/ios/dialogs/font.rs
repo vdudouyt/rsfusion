@@ -117,7 +117,7 @@ define_class!(
             table: &UITableView,
             index_path: &NSIndexPath,
         ) -> Retained<UITableViewCell> {
-            let mtm = MainThreadMarker::new().expect("font picker runs on the main thread");
+            let mtm = self.mtm();
             crate::panic_guard::guard(|| {
                 let row = index_path.row();
                 let family = usize::try_from(row)

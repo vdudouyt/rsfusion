@@ -22,7 +22,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_foundation::{NSObject, NSObjectProtocol};
-use objc2_ui_kit::{UIToolbar, UIView};
+use objc2_ui_kit::{UIControl, UIControlEvents, UIToolbar, UIView};
 
 use super::support;
 use super::IosBackend;
@@ -78,6 +78,9 @@ define_class!(
         #[unsafe(method(fire:))]
         fn fire(&self, _sender: &AnyObject) {
             support::guard_callback(|| {
+                if MainThreadMarker::new().is_none() {
+                    return;
+                }
                 let backend = self.ivars().backend.get();
                 if backend == 0 {
                     return;
@@ -136,11 +139,13 @@ pub(super) fn layout_toolbar(root_view: &UIView) {
         };
         let bounds = root_view.bounds();
         let insets = root_view.safeAreaInsets();
-        let x = insets.left;
+        let x = bounds.origin.x + insets.left;
         let width = (bounds.size.width - insets.left - insets.right).max(0.0);
         let y = match state.position {
-            ToolbarPosition::Top => insets.top,
-            ToolbarPosition::Bottom => bounds.size.height - insets.bottom - TOOLBAR_HEIGHT,
+            ToolbarPosition::Top => bounds.origin.y + insets.top,
+            ToolbarPosition::Bottom => {
+                bounds.origin.y + bounds.size.height - insets.bottom - TOOLBAR_HEIGHT
+            }
         };
         state.bar.setFrame(objc2_core_foundation::CGRect::new(
             objc2_core_foundation::CGPoint::new(x, y),
@@ -171,6 +176,25 @@ pub(super) fn store_toolbar(
 pub(super) fn clear_toolbar() {
     let previous = TOOLBAR.with(|toolbar| toolbar.borrow_mut().take());
     if let Some(state) = previous {
+        if let Some(items) = state.bar.items() {
+            for index in 0..items.count() {
+                let item = items.objectAtIndex(index);
+                if let Some(custom) = item.customView() {
+                    if let Some(control) = custom.downcast_ref::<UIControl>() {
+                        // SAFETY: main-thread UIKit call; clears all target
+                        // actions on the custom bar button before the target
+                        // object is retired.
+                        unsafe {
+                            control.removeTarget_action_forControlEvents(
+                                None,
+                                None,
+                                UIControlEvents::AllEvents,
+                            );
+                        }
+                    }
+                }
+            }
+        }
         for target in state.targets {
             target.clear_backend();
             RETIRED_TARGETS.with(|retired| retired.borrow_mut().push(target));

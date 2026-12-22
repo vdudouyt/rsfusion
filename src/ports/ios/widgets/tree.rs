@@ -137,6 +137,9 @@ define_class!(
         fn set_frame(&self, frame: CGRect) {
             let _: () = unsafe { msg_send![super(self), setFrame: frame] };
             support::guard_callback(|| {
+                if objc2::MainThreadMarker::new().is_none() {
+                    return;
+                }
                 let backend = self.ivars().backend.get();
                 if backend == 0 {
                     return;

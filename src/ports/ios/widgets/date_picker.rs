@@ -39,8 +39,8 @@ define_class!(
     impl DatePickerTarget {
         #[unsafe(method(dateChanged:))]
         fn date_changed(&self, sender: &UIDatePicker) {
-            let id = self.ivars().id;
             support::guard_callback(|| {
+                let id = self.ivars().id;
                 let text = format_date(&sender.date());
                 self.ivars().context.with(|backend| {
                     if backend.is_echoing() {

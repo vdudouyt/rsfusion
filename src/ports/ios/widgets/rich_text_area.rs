@@ -52,6 +52,7 @@ define_class!(
                 let html = html_from(&attributed);
                 let id = self.ivars().id;
                 self.ivars().context.with(|backend| {
+                    super::text_area::sync_placeholder(id);
                     if backend.is_echoing() {
                         return;
                     }
@@ -128,6 +129,7 @@ pub(super) fn create(backend: &mut IosBackend, id: EltId, parent: &UIView) -> Re
         right: 4.0,
     });
     text.setDataDetectorTypes(UIDataDetectorTypes::Link);
+    super::text_area::install_placeholder(mtm, id, &text);
 
     let delegate = RichTextAreaDelegate::new(mtm, backend as *mut IosBackend, id);
     // SAFETY: `delegate` is retained by the backend for the widget's lifetime
@@ -153,10 +155,20 @@ pub(super) fn apply(
     };
 
     match (prop, value) {
+        (PropKind::Geometry, PropValue::Rect(rect)) => {
+            view.setFrame(support::ui_rect(*rect));
+            super::text_area::layout_placeholder_public(id, text_view);
+            true
+        }
+        (PropKind::Placeholder, PropValue::Text(text)) => {
+            super::text_area::set_placeholder(id, text_view, text);
+            true
+        }
         (PropKind::Text, PropValue::Text(html)) => {
             let unchanged = backend.texts.get(&id) == Some(html);
             backend.texts.insert(id, html.clone());
             if unchanged {
+                super::text_area::sync_placeholder(id);
                 return true;
             }
             let Some(attributed) = html_to_attributed(html) else {
@@ -166,6 +178,7 @@ pub(super) fn apply(
             backend.suppress_echo = true;
             text_view.setAttributedText(Some(&attributed));
             backend.suppress_echo = previous;
+            super::text_area::sync_placeholder(id);
             true
         }
         _ => false,

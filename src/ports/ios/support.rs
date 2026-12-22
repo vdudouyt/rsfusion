@@ -5,8 +5,10 @@ use crate::types::{Color, QueryKind, Rect};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
-use objc2_foundation::NSString;
-use objc2_ui_kit::{NSTextAlignment, UIColor, UIView};
+use objc2_foundation::{NSNotification, NSString, NSValue};
+use objc2_ui_kit::{NSTextAlignment, UIColor, UIKeyboardFrameEndUserInfoKey, UIView};
+use std::ffi::c_void;
+use std::ptr::NonNull;
 
 /// An `NSString` for a Rust string.
 pub(super) fn ns_string(text: &str) -> Retained<NSString> {
@@ -107,6 +109,25 @@ pub(super) fn centered_frame(view: &UIView, rect: Rect) -> CGRect {
 /// `panic_guard::guard`.
 pub(super) fn guard_callback(f: impl FnOnce()) {
     let _ = crate::panic_guard::guard(f);
+}
+
+/// Extract the ending keyboard frame from a keyboard notification's
+/// `userInfo`. UIKit stores it as an `NSValue`-boxed `CGRect` in screen
+/// coordinates.
+pub(super) fn keyboard_end_frame(notification: &NSNotification) -> Option<CGRect> {
+    let info = notification.userInfo()?;
+    // SAFETY: `UIKeyboardFrameEndUserInfoKey` is an immutable UIKit constant.
+    let key: &NSString = unsafe { UIKeyboardFrameEndUserInfoKey };
+    let value = info.objectForKey(unsafe { as_object(key) })?;
+    let value = value.downcast_ref::<NSValue>()?;
+    let mut frame = CGRect::new(CGPoint::ZERO, CGSize::ZERO);
+    // SAFETY: the notification key is documented to carry a CGRect value, and
+    // `frame` is a properly aligned, live out-pointer of exactly that size.
+    unsafe {
+        let out = NonNull::new_unchecked(&mut frame as *mut CGRect as *mut c_void);
+        value.getValue_size(out, std::mem::size_of::<CGRect>());
+    }
+    Some(frame)
 }
 
 /// Erase the static type of an object for an untyped dictionary value.

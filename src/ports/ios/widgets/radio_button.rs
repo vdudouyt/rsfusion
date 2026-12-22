@@ -90,13 +90,9 @@ fn refresh_button(mtm: MainThreadMarker, button: &UIButton, id: EltId, checked: 
         "circle"
     };
     if let Some(image) = UIImage::systemImageNamed(&support::ns_string(symbol)) {
-        let tint = if checked {
-            UIColor::tintColor()
-        } else {
-            UIColor::labelColor()
-        };
-        let rendered =
-            image.imageWithTintColor_renderingMode(&tint, UIImageRenderingMode::AlwaysOriginal);
+        // Keep the symbol as a template image backed by a dynamic system color
+        // so a light/dark trait change updates it without rebuilding the button.
+        let rendered = image.imageWithRenderingMode(UIImageRenderingMode::AlwaysTemplate);
         config.setImage(Some(&rendered));
     }
     config.setBaseForegroundColor(Some(&UIColor::labelColor()));

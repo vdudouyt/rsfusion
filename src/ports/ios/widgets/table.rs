@@ -132,6 +132,9 @@ define_class!(
         fn set_frame(&self, frame: CGRect) {
             let _: () = unsafe { msg_send![super(self), setFrame: frame] };
             support::guard_callback(|| {
+                if objc2::MainThreadMarker::new().is_none() {
+                    return;
+                }
                 let backend = self.ivars().backend.get();
                 if backend == 0 {
                     return;
@@ -507,6 +510,7 @@ struct LayoutData {
     word_wrap: bool,
     show_grid: bool,
     header: bool,
+    scrollbar: bool,
     no_selection: bool,
     cells: HashMap<(usize, usize), EltId>,
     document: Retained<UIView>,
@@ -529,6 +533,7 @@ fn take_layout_data(id: EltId) -> Option<LayoutData> {
             word_wrap: state.word_wrap,
             show_grid: state.show_grid,
             header: state.header,
+            scrollbar: state.scrollbar,
             no_selection: state.no_selection,
             cells: state.cells.clone(),
             document,
@@ -699,7 +704,8 @@ fn layout_table(backend: &mut IosBackend, id: EltId, scroll: &UIScrollView) {
     data.document
         .setFrame(CGRect::new(CGPoint::ZERO, document_size));
     scroll.setContentSize(document_size);
-    scroll.setShowsHorizontalScrollIndicator(doc_width > viewport.width + 0.5);
+    scroll.setShowsVerticalScrollIndicator(data.scrollbar);
+    scroll.setShowsHorizontalScrollIndicator(data.scrollbar && doc_width > viewport.width + 0.5);
 
     let max_x = (doc_width - viewport.width.max(0.0)).max(0.0);
     let max_y = (doc_height - viewport.height.max(0.0)).max(0.0);
@@ -921,6 +927,9 @@ pub(super) fn apply(
         (PropKind::ScrollBar, PropValue::Bool(show)) => {
             with_state(id, |state| state.scrollbar = *show);
             scroll.setShowsVerticalScrollIndicator(*show);
+            if !*show {
+                scroll.setShowsHorizontalScrollIndicator(false);
+            }
             true
         }
         _ => false,

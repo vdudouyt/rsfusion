@@ -7,13 +7,16 @@
 use std::cell::{Cell, RefCell};
 
 use objc2::rc::{Allocated, Retained};
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
-use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSObject, NSObjectProtocol};
+use objc2_core_foundation::CGSize;
+use objc2_foundation::{
+    NSArray, NSDictionary, NSNotification, NSNumber, NSObject, NSObjectProtocol,
+};
 use objc2_ui_kit::{
     UIApplication, UIApplicationDelegate, UIApplicationLaunchOptionsKey, UIKeyCommand,
     UIScrollViewDelegate, UISlider, UISwitch, UITextField, UITextView, UITextViewDelegate,
-    UITraitCollection, UIViewController,
+    UITraitCollection, UITraitEnvironment, UIViewController, UIViewControllerTransitionCoordinator,
 };
 
 use super::{support, IosBackend};
@@ -51,6 +54,11 @@ impl CallbackContext {
     }
 
     pub(super) fn with<R>(&self, f: impl FnOnce(&mut IosBackend) -> R) -> Option<R> {
+        // UIKit owns these callback objects; refuse to touch the backend if a
+        // notification or selector somehow arrives off the main thread.
+        if MainThreadMarker::new().is_none() {
+            return None;
+        }
         let backend = self.backend.get();
         if backend == 0 {
             return None;
@@ -173,7 +181,7 @@ define_class!(
             support::guard_callback(|| {
                 self.ivars().context.with(|backend| {
                     if let Some(id) = backend.id_of_target(object) {
-                        backend.set_focused_widget(Some(id));
+                        backend.on_widget_focus_begin(id);
                         super::widgets::reapply_text_field_selection(backend, id, sender);
                     }
                 });
@@ -356,6 +364,9 @@ define_class!(
             support::guard_callback(|| {
                 let text = text_view.text().to_string();
                 self.ivars().context.with(|backend| {
+                    if let Some(id) = backend.id_of_target(object) {
+                        super::widgets::sync_text_placeholder(id);
+                    }
                     if backend.is_echoing() {
                         return;
                     }
@@ -370,7 +381,7 @@ define_class!(
             support::guard_callback(|| {
                 self.ivars().context.with(|backend| {
                     if let Some(id) = backend.id_of_target(object) {
-                        backend.set_focused_widget(Some(id));
+                        backend.on_widget_focus_begin(id);
                     }
                 });
             });
@@ -401,11 +412,72 @@ impl TextAreaDelegate {
 
 impl_backend_callback!(TextAreaDelegate);
 
+/// Receives UIKit keyboard frame/show/hide notifications on the main thread
+/// and forwards the ending frame to the backend for avoidance layout.
+pub(super) struct KeyboardObserverIvars {
+    context: CallbackContext,
+}
+
+define_class!(
+    /// Selector-based observer for the keyboard notifications.
+    // SAFETY: NSObject has no subclassing requirements, the class has no
+    // `Drop`, and UIKit posts keyboard notifications on the main thread.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = KeyboardObserverIvars]
+    pub(super) struct KeyboardObserver;
+
+    impl KeyboardObserver {
+        #[unsafe(method(keyboardFrameChanged:))]
+        fn frame_changed(&self, notification: &NSNotification) {
+            support::guard_callback(|| {
+                let Some(frame) = support::keyboard_end_frame(notification) else {
+                    return;
+                };
+                self.ivars()
+                    .context
+                    .with(|backend| backend.on_keyboard_frame(Some(frame)));
+            });
+        }
+
+        #[unsafe(method(keyboardHidden:))]
+        fn hidden(&self, _notification: &NSNotification) {
+            support::guard_callback(|| {
+                self.ivars()
+                    .context
+                    .with(|backend| backend.on_keyboard_frame(None));
+            });
+        }
+    }
+
+    unsafe impl NSObjectProtocol for KeyboardObserver {}
+);
+
+impl KeyboardObserver {
+    pub(super) fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(KeyboardObserverIvars {
+            context: CallbackContext::null(),
+        });
+        unsafe { msg_send![super(this), init] }
+    }
+
+    pub(super) fn set_backend(&self, backend: *mut IosBackend) {
+        self.ivars().context.set(backend);
+    }
+
+    pub(super) fn clear_backend(&self) {
+        self.ivars().context.clear();
+    }
+}
+
 /// Dispatch a UIKeyCommand action to the backend. The command carries the
 /// index of its binding in `propertyList`, so one fixed selector serves every
 /// dynamic shortcut without generating selectors at runtime.
 fn dispatch_key_command(sender: &UIKeyCommand, context: &CallbackContext) {
     support::guard_callback(|| {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
         let Some(property) = sender.propertyList() else {
             return;
         };
@@ -443,17 +515,39 @@ define_class!(
             });
         }
 
+        #[unsafe(method(viewWillTransitionToSize:withTransitionCoordinator:))]
+        fn view_will_transition_to_size(
+            &self,
+            _size: CGSize,
+            _coordinator: &ProtocolObject<dyn UIViewControllerTransitionCoordinator>,
+        ) {
+            support::guard_callback(|| {
+                self.ivars()
+                    .context
+                    .with(|backend| backend.on_interface_orientation_change());
+            });
+        }
+
         #[unsafe(method(traitCollectionDidChange:))]
         fn trait_collection_did_change(&self, _previous: Option<&UITraitCollection>) {
             support::guard_callback(|| {
-                self.ivars().context.with(|backend| backend.on_trait_collection_change());
+                let traits = self.traitCollection();
+                self.ivars()
+                    .context
+                    .with(|backend| backend.on_trait_collection_change(Some(&traits)));
             });
         }
 
         #[unsafe(method_id(keyCommands))]
         fn key_commands(&self) -> Retained<NSArray<UIKeyCommand>> {
-            let commands = self.ivars().commands.borrow();
-            NSArray::from_retained_slice(&commands)
+            crate::panic_guard::guard(|| {
+                let commands = self.ivars().commands.try_borrow().ok();
+                match commands {
+                    Some(commands) => NSArray::from_retained_slice(&commands),
+                    None => NSArray::from_retained_slice(&[]),
+                }
+            })
+            .unwrap_or_else(|| NSArray::from_retained_slice(&[]))
         }
 
         #[unsafe(method(triggerKeyCommand:))]
@@ -508,16 +602,23 @@ define_class!(
         #[unsafe(method(traitCollectionDidChange:))]
         fn trait_collection_did_change(&self, _previous: Option<&UITraitCollection>) {
             support::guard_callback(|| {
+                let traits = self.traitCollection();
                 self.ivars()
                     .context
-                    .with(|backend| backend.on_trait_collection_change());
+                    .with(|backend| backend.on_trait_collection_change(Some(&traits)));
             });
         }
 
         #[unsafe(method_id(keyCommands))]
         fn key_commands(&self) -> Retained<NSArray<UIKeyCommand>> {
-            let commands = self.ivars().commands.borrow();
-            NSArray::from_retained_slice(&commands)
+            crate::panic_guard::guard(|| {
+                let commands = self.ivars().commands.try_borrow().ok();
+                match commands {
+                    Some(commands) => NSArray::from_retained_slice(&commands),
+                    None => NSArray::from_retained_slice(&[]),
+                }
+            })
+            .unwrap_or_else(|| NSArray::from_retained_slice(&[]))
         }
 
         #[unsafe(method(triggerKeyCommand:))]

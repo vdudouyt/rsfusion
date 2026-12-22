@@ -41,11 +41,13 @@ use crate::tree::{EltId, WidgetKind};
 use crate::types::{PropKind, PropValue, QueryKind};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
+use objc2::MainThreadMarker;
 use objc2_core_foundation::{CGFloat, CGSize};
 use objc2_foundation::{NSAttributedStringKey, NSDictionary};
 use objc2_ui_kit::{
-    NSFontAttributeName, NSStringDrawing, UIButton, UIFont, UIFontWeightBold, UIFontWeightRegular,
-    UILabel, UITextField, UIView,
+    NSFontAttributeName, NSStringDrawing, UIButton, UIControl, UIControlEvents, UIFont,
+    UIFontWeightBold, UIFontWeightRegular, UILabel, UIScrollView, UITableView, UITextField,
+    UITextView, UIView,
 };
 
 pub(super) fn create_window(backend: &mut IosBackend, id: EltId) {
@@ -190,14 +192,67 @@ pub(super) fn forget_widget(backend: &mut IosBackend, id: EltId) {
     spin_box::forget(id);
     double_spin_box::forget(id);
     scroll_bar::forget(id);
+    button::forget(id);
+    text_area::forget_placeholder(id);
     self_drawn::forget(id);
 }
 
-/// Detach native views whose callback ivars point back at the backend.
+/// Refresh a text area's placeholder visibility after a user or programmatic
+/// text change.
+pub(super) fn sync_text_placeholder(id: EltId) {
+    text_area::sync_placeholder(id);
+}
+
+/// Detach native views whose callback ivars point back at the backend, and
+/// clear delegates/targets/gesture recognizers installed on UIKit objects before
+/// the retained callback objects are dropped. Recurses into composite widgets
+/// so nested controls (spin-box fields, check-box switches, table cell widgets)
+/// are covered as well.
 pub(super) fn detach_view(view: &UIView) {
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    detach_view_inner(view);
+}
+
+fn detach_view_inner(view: &UIView) {
     self_drawn::detach(view);
     table::detach(view);
     tree::detach(view);
+
+    if let Some(control) = view.downcast_ref::<UIControl>() {
+        // SAFETY: main-thread UIKit call; `nil` target/action clears every
+        // target-action pair registered for all events on this control.
+        unsafe {
+            control.removeTarget_action_forControlEvents(None, None, UIControlEvents::AllEvents);
+        }
+    }
+    if let Some(table) = view.downcast_ref::<UITableView>() {
+        table.setDataSource(None);
+    }
+    if let Some(scroll) = view.downcast_ref::<UIScrollView>() {
+        // SAFETY: main-thread UIKit call; nil clears the scroll/table delegate.
+        unsafe { scroll.setDelegate(None) };
+    }
+    if let Some(text_view) = view.downcast_ref::<UITextView>() {
+        // SAFETY: main-thread UIKit call; nil clears the text-view delegate.
+        unsafe { text_view.setDelegate(None) };
+    }
+    if let Some(field) = view.downcast_ref::<UITextField>() {
+        field.setDelegate(None);
+        field.setInputAccessoryView(None);
+    }
+    if let Some(recognizers) = view.gestureRecognizers() {
+        for index in 0..recognizers.count() {
+            let recognizer = recognizers.objectAtIndex(index);
+            recognizer.setDelegate(None);
+            view.removeGestureRecognizer(&recognizer);
+        }
+    }
+    let subviews = view.subviews();
+    for index in 0..subviews.count() {
+        detach_view_inner(&subviews.objectAtIndex(index));
+    }
 }
 
 /// Clear every widget side table when the backend shuts down.
@@ -213,6 +268,8 @@ pub(super) fn clear_side_tables() {
     spin_box::clear();
     double_spin_box::clear();
     scroll_bar::clear();
+    button::clear();
+    text_area::clear_placeholders();
     self_drawn::clear();
     splitter::clear();
 }

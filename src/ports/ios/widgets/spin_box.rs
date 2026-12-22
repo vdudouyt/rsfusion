@@ -88,9 +88,9 @@ define_class!(
     impl SpinBoxTarget {
         #[unsafe(method(stepperChanged:))]
         fn stepper_changed(&self, sender: &UIStepper) {
-            let id = self.ivars().id;
-            let value = sender.value().round() as i64;
             support::guard_callback(|| {
+                let id = self.ivars().id;
+                let value = sender.value().round() as i64;
                 self.ivars().context.with(|backend| {
                     if backend.is_echoing() {
                         return;
@@ -102,12 +102,12 @@ define_class!(
 
         #[unsafe(method(textEnded:))]
         fn text_ended(&self, sender: &UITextField) {
-            let id = self.ivars().id;
-            let text = sender
-                .text()
-                .map(|text| text.to_string())
-                .unwrap_or_default();
             support::guard_callback(|| {
+                let id = self.ivars().id;
+                let text = sender
+                    .text()
+                    .map(|text| text.to_string())
+                    .unwrap_or_default();
                 self.ivars().context.with(|backend| {
                     if backend.is_echoing() {
                         return;

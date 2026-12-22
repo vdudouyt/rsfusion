@@ -9,25 +9,62 @@ use super::super::{support, IosBackend};
 use crate::tree::EltId;
 use crate::types::{PropKind, PropValue};
 use objc2::rc::Retained;
+use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_ui_kit::{NSTextAlignment, UIColor, UIFont, UILabel, UIView};
+use objc2_foundation::NSObjectProtocol;
+use objc2_ui_kit::{NSTextAlignment, UIColor, UIFont, UILabel, UITraitCollection, UIView};
+
+define_class!(
+    /// Rounded group-box background whose Core Animation border colour tracks
+    /// the active trait collection when iOS switches between light and dark.
+    // SAFETY: UIView is main-thread-only, the class has no `Drop`, and the
+    // trait callback runs on the main thread.
+    #[unsafe(super(UIView))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = ()]
+    struct GroupBoxView;
+
+    impl GroupBoxView {
+        #[unsafe(method(traitCollectionDidChange:))]
+        fn trait_collection_did_change(&self, _previous: Option<&UITraitCollection>) {
+            support::guard_callback(|| {
+                let layer = self.layer();
+                let border = UIColor::separatorColor();
+                // SAFETY: main-thread UIKit accessor; the CGColor outlives the
+                // setter call.
+                let border_color = unsafe { border.CGColor() };
+                layer.setBorderColor(Some(&border_color));
+            });
+        }
+    }
+
+    unsafe impl NSObjectProtocol for GroupBoxView {}
+);
+
+impl GroupBoxView {
+    fn new(mtm: MainThreadMarker, frame: CGRect) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(());
+        unsafe { msg_send![super(this), initWithFrame: frame] }
+    }
+
+    fn sync_border_color(&self) {
+        let layer = self.layer();
+        let border = UIColor::separatorColor();
+        // SAFETY: main-thread UIKit accessor; the CGColor outlives the setter.
+        let border_color = unsafe { border.CGColor() };
+        layer.setBorderColor(Some(&border_color));
+    }
+}
 
 pub(super) fn create(backend: &mut IosBackend, _id: EltId, parent: &UIView) -> Retained<UIView> {
     let mtm = backend.mtm();
-    let container = UIView::initWithFrame(
-        mtm.alloc::<UIView>(),
-        CGRect::new(CGPoint::ZERO, CGSize::ZERO),
-    );
+    let container = GroupBoxView::new(mtm, CGRect::new(CGPoint::ZERO, CGSize::ZERO));
     container.setBackgroundColor(Some(&UIColor::secondarySystemFillColor()));
     container.setClipsToBounds(true);
     let layer = container.layer();
     layer.setCornerRadius(6.0);
     layer.setBorderWidth(1.0);
-    let border = UIColor::separatorColor();
-    // SAFETY: main-thread UIKit accessor; the returned CGColor is retained for
-    // the duration of the setter call.
-    let border_color = unsafe { border.CGColor() };
-    layer.setBorderColor(Some(&border_color));
+    container.sync_border_color();
 
     let label = UILabel::new(mtm);
     label.setText(Some(&support::ns_string("")));
@@ -43,7 +80,7 @@ pub(super) fn create(backend: &mut IosBackend, _id: EltId, parent: &UIView) -> R
     container.addSubview(&label);
 
     parent.addSubview(&container);
-    container
+    Retained::into_super(container)
 }
 
 fn label_of(view: &UIView) -> Option<Retained<UILabel>> {

@@ -15,7 +15,7 @@ use objc2_ui_kit::{UIAlertController, UIViewController};
 /// this loop because UIKit callbacks can re-enter the backend.
 pub(super) fn spin_until(done: &Cell<bool>) {
     let mut tick = 0u32;
-    while !done.get() {
+    while !done.get() && !super::super::quit_requested() {
         slice(tick);
         tick = tick.wrapping_add(1);
     }
@@ -46,7 +46,7 @@ pub(super) fn dismiss_controller(controller: &UIViewController, presenter: &UIVi
     // SAFETY: immutable CoreFoundation mode constant.
     let mode = unsafe { kCFRunLoopDefaultMode };
     for _ in 0..20 {
-        if presenter.presentedViewController().is_none() {
+        if presenter.presentedViewController().is_none() || super::super::quit_requested() {
             break;
         }
         CFRunLoop::run_in_mode(mode, 0.005, true);
@@ -56,6 +56,9 @@ pub(super) fn dismiss_controller(controller: &UIViewController, presenter: &UIVi
 /// Pump pending run-loop work once so a modeless progress overlay repaints and
 /// its Cancel button can react between two `set_value` calls.
 pub(super) fn pump_once() {
+    if super::super::quit_requested() {
+        return;
+    }
     // SAFETY: immutable CoreFoundation mode constant.
     let mode = unsafe { kCFRunLoopDefaultMode };
     CFRunLoop::run_in_mode(mode, 0.001, true);

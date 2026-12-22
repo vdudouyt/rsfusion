@@ -58,6 +58,14 @@ define_class!(
     struct SplitterView;
 
     impl SplitterView {
+        #[unsafe(method(traitCollectionDidChange:))]
+        fn trait_collection_did_change(
+            &self,
+            _previous: Option<&objc2_ui_kit::UITraitCollection>,
+        ) {
+            support::guard_callback(|| self.setNeedsDisplay());
+        }
+
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _rect: CGRect) {
             support::guard_callback(|| {

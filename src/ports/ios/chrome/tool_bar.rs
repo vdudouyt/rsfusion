@@ -30,6 +30,7 @@ use crate::tree::EltId;
 pub(crate) fn install(backend: &mut IosBackend, root: EltId, config: &ToolBarConfig) {
     super::clear_toolbar();
     if config.hidden {
+        backend.refresh_content_layout(true);
         return;
     }
     let mtm = backend.mtm();
@@ -118,6 +119,7 @@ pub(crate) fn install(backend: &mut IosBackend, root: EltId, config: &ToolBarCon
         items.push(bar_item);
     }
     if items.is_empty() {
+        backend.refresh_content_layout(true);
         return;
     }
 
@@ -132,6 +134,7 @@ pub(crate) fn install(backend: &mut IosBackend, root: EltId, config: &ToolBarCon
     let array = NSArray::from_retained_slice(&items);
     bar.setItems(Some(&array));
     let Some(root_view) = backend.root_controller.view() else {
+        backend.refresh_content_layout(true);
         return;
     };
     // Keep the bar above the content view in z-order.

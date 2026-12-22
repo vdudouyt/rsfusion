@@ -166,6 +166,14 @@ define_class!(
     struct ScrollBarView;
 
     impl ScrollBarView {
+        #[unsafe(method(traitCollectionDidChange:))]
+        fn trait_collection_did_change(
+            &self,
+            _previous: Option<&objc2_ui_kit::UITraitCollection>,
+        ) {
+            support::guard_callback(|| self.setNeedsDisplay());
+        }
+
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _rect: CGRect) {
             support::guard_callback(|| {
@@ -234,8 +242,8 @@ define_class!(
     impl ScrollBarTarget {
         #[unsafe(method(panChanged:))]
         fn pan_changed(&self, sender: &UIPanGestureRecognizer) {
-            let id = self.ivars().id;
             support::guard_callback(|| {
+                let id = self.ivars().id;
                 let Some(view) = sender.view() else {
                     return;
                 };
@@ -303,8 +311,8 @@ define_class!(
 
         #[unsafe(method(trackTapped:))]
         fn track_tapped(&self, sender: &UITapGestureRecognizer) {
-            let id = self.ivars().id;
             support::guard_callback(|| {
+                let id = self.ivars().id;
                 let Some(view) = sender.view() else {
                     return;
                 };

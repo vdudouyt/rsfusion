@@ -85,11 +85,18 @@ pub(super) fn clear() {
     });
 }
 
-/// Detach a destroyed view from its backend and drop its canvas state.
+/// Detach a destroyed view from its backend and drop its canvas and input
+/// state (including the retained input delegate/tokenizer references).
 pub(super) fn detach(view: &UIView) {
     if let Some(view) = view.downcast_ref::<SelfDrawnView>() {
-        view.ivars().backend.set(0);
-        let id = view.ivars().id;
+        let ivars = view.ivars();
+        ivars.backend.set(0);
+        let id = ivars.id;
+        ivars.active_touch.set(0);
+        ivars.marked_len.set(0);
+        ivars.preedit.borrow_mut().clear();
+        *ivars.input_delegate.borrow_mut() = None;
+        *ivars.tokenizer.borrow_mut() = None;
         forget(id);
     }
 }
@@ -128,6 +135,9 @@ impl SelfDrawnIvars {
     }
 
     fn with(&self, f: impl FnOnce(&mut IosBackend, EltId)) {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
         let backend = self.backend.get();
         if backend == 0 {
             return;
@@ -252,6 +262,7 @@ define_class!(
                 let became: bool = unsafe { msg_send![super(self), becomeFirstResponder] };
                 if became {
                     self.ivars().with(|backend, id| {
+                        backend.on_widget_focus_begin(id);
                         backend.fire_event(id, Event::Input(InputEvent::Focus(true)));
                     });
                 }
@@ -268,11 +279,20 @@ define_class!(
                 if resigned {
                     self.ivars().with(|backend, id| {
                         backend.fire_event(id, Event::Input(InputEvent::Focus(false)));
+                        backend.on_widget_focus_end(id);
                     });
                 }
                 resigned
             })
             .unwrap_or(false)
+        }
+
+        #[unsafe(method(traitCollectionDidChange:))]
+        fn trait_collection_did_change(
+            &self,
+            _previous: Option<&objc2_ui_kit::UITraitCollection>,
+        ) {
+            support::guard_callback(|| self.setNeedsDisplay());
         }
 
         #[unsafe(method(drawRect:))]
@@ -703,7 +723,8 @@ define_class!(
 
         #[unsafe(method_id(inputDelegate))]
         fn input_delegate(&self) -> Option<Retained<ProtocolObject<dyn UITextInputDelegate>>> {
-            self.ivars().input_delegate.borrow().clone()
+            crate::panic_guard::guard(|| self.ivars().input_delegate.try_borrow().ok()?.clone())
+                .flatten()
         }
 
         #[unsafe(method(setInputDelegate:))]

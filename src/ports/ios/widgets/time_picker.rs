@@ -39,8 +39,8 @@ define_class!(
     impl TimePickerTarget {
         #[unsafe(method(timeChanged:))]
         fn time_changed(&self, sender: &UIDatePicker) {
-            let id = self.ivars().id;
             support::guard_callback(|| {
+                let id = self.ivars().id;
                 let text = format_time(&sender.date());
                 self.ivars().context.with(|backend| {
                     if backend.is_echoing() {

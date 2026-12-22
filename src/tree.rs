@@ -76,7 +76,6 @@ impl WidgetKind {
             | WidgetKind::Image
             | WidgetKind::VLine
             | WidgetKind::Container
-            | WidgetKind::Splitter
             | WidgetKind::ScrollBar => Policy::Minimum,
             _ => Policy::Expanding,
         }
@@ -734,7 +733,8 @@ impl WidgetTree {
             let node = node.get_mut();
             node.widget_shortcuts.push(shortcut);
             let shortcuts = node.widget_shortcuts.clone();
-            self.updates.push(InboundUpdate::SetShortcuts { id, shortcuts });
+            self.updates
+                .push(InboundUpdate::SetShortcuts { id, shortcuts });
         }
     }
 
@@ -867,7 +867,10 @@ impl WidgetTree {
     pub fn contains(&self, id: EltId) -> bool {
         id.1 == self.seq
             && self.arena.get(id.0).is_some_and(|node| !node.is_removed())
-            && self.arena.get(id.0).is_some_and(|_| !id.0.is_removed(&self.arena))
+            && self
+                .arena
+                .get(id.0)
+                .is_some_and(|_| !id.0.is_removed(&self.arena))
     }
 
     /// Remove `id` and its whole subtree, telling the backend to destroy each

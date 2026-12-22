@@ -168,6 +168,11 @@ pub(super) fn reapply_text_field_selection(backend: &IosBackend, id: EltId, fiel
     text_field::reapply_selection(backend, id, field);
 }
 
+/// Refresh a Text label's wrapping after its text changed in place.
+pub(super) fn refresh_text(view: &UIView) {
+    text::refresh(view);
+}
+
 /// Place a widget whose frame is owned by a parent (a table cell, a splitter
 /// pane) instead of arriving through the normal Geometry prop. Runs the same
 /// internal layout its Geometry handler does so composite widgets keep their
@@ -177,7 +182,10 @@ pub(super) fn set_widget_frame(backend: &IosBackend, id: EltId, view: &UIView, f
         // Labels owned by a parent (table cells, splitter panes) keep the full
         // cell so an explicit `bgcolor=` fills it; UILabel already centres its
         // text vertically, matching the AppKit/Qt cell-widget frames.
-        Some(WidgetKind::Text) => view.setFrame(frame),
+        Some(WidgetKind::Text) => {
+            text::configure_frame(view, frame);
+            view.setFrame(frame);
+        }
         Some(WidgetKind::TextField | WidgetKind::ComboBox) => {
             view.setFrame(super::support::centered_frame_in(view, frame));
         }

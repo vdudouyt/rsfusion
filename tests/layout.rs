@@ -521,6 +521,30 @@ fn mobile_layout_shrinks_unexpanded_tracks_after_expanding_ones_hit_their_floor(
     );
 }
 
+#[test]
+fn mobile_layout_splitter_fills_available_space_for_fixed_panes() {
+    let mut f = Fixture::new();
+    f.backend.set_mobile_layout(true);
+    let root = f.container(None, "VStack");
+    let splitter = f.tree.add_node(WidgetKind::Splitter, Some(root));
+    f.tree.set_tag(splitter, "Splitter".to_string());
+    f.tree
+        .set_prop(splitter, PropKind::Orientation, PropValue::Bool(true));
+    let left = f.leaf(splitter, WidgetKind::Text, "Left");
+    let right = f.leaf(splitter, WidgetKind::Text, "Right");
+
+    let r = f.layout(root, 320, 480);
+
+    assert_eq!((r[&splitter].x, r[&splitter].y), (0, 0));
+    assert_eq!(
+        (r[&splitter].width, r[&splitter].height),
+        (320, 480),
+        "a splitter shares its fixed-size panes across the whole viewport"
+    );
+    assert!(r[&left].x + r[&left].width <= r[&right].x);
+    assert!(r[&right].x + r[&right].width <= 320);
+}
+
 // ── Table columns ─────────────────────────────────────────────────────────
 //
 // A `<Column weight="…">` is a share of the table's whole width, not of a surplus

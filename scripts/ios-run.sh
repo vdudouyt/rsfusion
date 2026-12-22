@@ -10,13 +10,25 @@
 # `--rsfusion-snapshot <path-inside-app-tmp>`. The PNG is copied out to
 # <outdir>/<example>.png. Set IOS_SIM_DEVICE to pick a specific simulator
 # (UDID or unique device name); otherwise a booted simulator or the first
-# available iPhone is used.
+# available iPhone is used. Set IOS_SIM_APPEARANCE=light|dark to switch the
+# simulator appearance for the run; the previous appearance is restored when
+# the script exits.
 #
 # Exit code is non-zero if the app did not produce a snapshot.
 set -euo pipefail
 
 name="${1:?usage: ios-run.sh <example> [outdir]}"
 out="${2:-/tmp/rsfusion-ios-shots}"
+appearance="${IOS_SIM_APPEARANCE:-}"
+if [ -n "$appearance" ]; then
+    case "$appearance" in
+        light|dark) ;;
+        *)
+            echo "ios-run: IOS_SIM_APPEARANCE must be 'light' or 'dark' (got '$appearance')" >&2
+            exit 1
+            ;;
+    esac
+fi
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
@@ -109,6 +121,26 @@ if ! xcrun simctl bootstatus "$device" -b >/dev/null; then
 fi
 open -a Simulator >/dev/null 2>&1 || true
 
+previous_appearance=""
+restore_appearance() {
+    if [ -n "${previous_appearance:-}" ]; then
+        xcrun simctl ui "$device" appearance "$previous_appearance" >/dev/null 2>&1 || true
+        previous_appearance=""
+    fi
+}
+trap restore_appearance EXIT
+if [ -n "$appearance" ]; then
+    previous_appearance="$(xcrun simctl ui "$device" appearance 2>/dev/null | tr -d '[:space:]' || true)"
+    case "$previous_appearance" in
+        light|dark) ;;
+        *) previous_appearance="" ;;
+    esac
+    if ! xcrun simctl ui "$device" appearance "$appearance" >/dev/null; then
+        echo "ios-run: warning: failed to set simulator appearance to $appearance" >&2
+        previous_appearance=""
+    fi
+fi
+
 echo "ios-run: installing $app"
 if ! xcrun simctl install "$device" "$app"; then
     echo "ios-run: failed to install $app on simulator $device" >&2
@@ -127,17 +159,25 @@ rm -f "$sim_png"
 png="$out/$name.png"
 rm -f "$png"
 
+log="$out/$name.log"
+rm -f "$log"
+
 echo "ios-run: launching $name"
 xcrun simctl terminate "$device" "$bundle_id" >/dev/null 2>&1 || true
-if ! xcrun simctl launch "$device" "$bundle_id" --rsfusion-snapshot "$sim_png" >/dev/null; then
-    echo "ios-run: failed to launch $bundle_id on simulator $device" >&2
-    exit 1
-fi
+# `--console` blocks until the app exits and captures its stdout/stderr; keep
+# it in the background so the snapshot poll and timeout still work as before.
+xcrun simctl launch --console "$device" "$bundle_id" --rsfusion-snapshot "$sim_png" >"$log" 2>&1 &
+launch_pid=$!
 
 found=0
+exited=0
 for _ in $(seq 1 120); do
     if [ -s "$sim_png" ]; then
         found=1
+        break
+    fi
+    if ! kill -0 "$launch_pid" 2>/dev/null; then
+        exited=1
         break
     fi
     sleep 0.25
@@ -145,7 +185,21 @@ done
 
 if [ "$found" -ne 1 ]; then
     xcrun simctl terminate "$device" "$bundle_id" >/dev/null 2>&1 || true
-    echo "ios-run: $name produced no snapshot in 30s (expected $sim_png)" >&2
+    kill "$launch_pid" 2>/dev/null || true
+    if [ "$exited" -eq 1 ]; then
+        launch_status=0
+        wait "$launch_pid" 2>/dev/null || launch_status=$?
+        echo "ios-run: $name exited before producing a snapshot (status $launch_status)" >&2
+    else
+        wait "$launch_pid" 2>/dev/null || true
+        echo "ios-run: $name produced no snapshot in 30s (expected $sim_png)" >&2
+    fi
+    if [ -s "$log" ]; then
+        echo "ios-run: captured app output ($log):" >&2
+        tail -n 40 "$log" >&2
+    else
+        echo "ios-run: no app output was captured" >&2
+    fi
     echo "ios-run: inspect simulator logs with: xcrun simctl spawn $device log stream --predicate 'process == \"$name\"'" >&2
     exit 1
 fi
@@ -153,4 +207,6 @@ fi
 cp "$sim_png" "$png"
 sleep 0.2
 xcrun simctl terminate "$device" "$bundle_id" >/dev/null 2>&1 || true
+wait "$launch_pid" 2>/dev/null || true
+rm -f "$log"
 echo "ios-run: $png"

@@ -9,11 +9,23 @@
 #     scripts/ios-run-interactive.sh counter /tmp/my-ios-apps
 #
 # Set IOS_SIM_DEVICE to pick a specific simulator (UDID or unique device name);
-# otherwise a booted simulator or the first available iPhone is used.
+# otherwise a booted simulator or the first available iPhone is used. Set
+# IOS_SIM_APPEARANCE=light|dark to switch the simulator appearance before launch;
+# unlike ios-run.sh it is left in that appearance for the interactive session.
 set -euo pipefail
 
 name="${1:?usage: ios-run-interactive.sh <example> [outdir]}"
 out="${2:-/tmp/rsfusion-ios-apps}"
+appearance="${IOS_SIM_APPEARANCE:-}"
+if [ -n "$appearance" ]; then
+    case "$appearance" in
+        light|dark) ;;
+        *)
+            echo "ios-run-interactive: IOS_SIM_APPEARANCE must be 'light' or 'dark' (got '$appearance')" >&2
+            exit 1
+            ;;
+    esac
+fi
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
@@ -105,6 +117,11 @@ if ! xcrun simctl bootstatus "$device" -b >/dev/null; then
     exit 1
 fi
 open -a Simulator >/dev/null 2>&1 || true
+if [ -n "$appearance" ]; then
+    if ! xcrun simctl ui "$device" appearance "$appearance" >/dev/null; then
+        echo "ios-run-interactive: warning: failed to set simulator appearance to $appearance" >&2
+    fi
+fi
 
 echo "ios-run-interactive: installing $app"
 if ! xcrun simctl install "$device" "$app"; then

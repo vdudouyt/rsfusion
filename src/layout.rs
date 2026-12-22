@@ -315,6 +315,13 @@ fn expands(tree: &WidgetTree, id: EltId, axis: Axis) -> bool {
             _ => declared == Policy::Expanding,
         };
     }
+    if node.kind == crate::tree::WidgetKind::Splitter {
+        // A splitter fills its container even when its panes are fixed-size
+        // labels, so the panes have room to share instead of collapsing onto
+        // their natural size. An explicit `hstretch`/`vstretch` or fixed size
+        // still wins.
+        return declared == Policy::Expanding;
+    }
     let children = visible_children(tree, id);
     if children.is_empty() {
         return declared == Policy::Expanding;

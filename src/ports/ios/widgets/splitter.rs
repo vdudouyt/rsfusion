@@ -182,6 +182,7 @@ pub(super) fn create(backend: &mut IosBackend, id: EltId, parent: &UIView) -> Re
     // backing store.
     view.setOpaque(false);
     view.setBackgroundColor(Some(&UIColor::clearColor()));
+    view.setClipsToBounds(true);
     view.setAutoresizesSubviews(false);
 
     let target = SplitterTarget::new(mtm, backend as *mut IosBackend, id);
@@ -238,6 +239,9 @@ pub(super) fn adopt(backend: &mut IosBackend, splitter: EltId, child: EltId) {
     });
 
     child_view.removeFromSuperview();
+    // A pane's content must stay inside its pane rectangle: labels wrap or
+    // truncate within the pane width and never paint across the divider.
+    child_view.setClipsToBounds(true);
     split_view.addSubview(&child_view);
     child_view.setHidden(false);
     if positioned {

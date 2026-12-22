@@ -7,7 +7,7 @@ A XUL-like native look and feel reactive UI framework
 * Uses real native widgets for rendering
 * Compact, declarative XML-like DSL inspired by XUL
 * Angular-like 2-way data binding, following the **MVVC** pattern
-* Supports Windows, Linux (through the minimal subset of Qt5) and macOS
+* Supports Windows, Linux (through the minimal subset of Qt5), macOS and iOS
 * Small binary footprint
 
 ## Getting started
@@ -45,3 +45,41 @@ fn main() {
     rsfusion::runner::run(GreeterView::default());
 }
 ```
+
+## iOS Simulator development
+
+The iOS port uses native UIKit widgets. Build and run it on a Mac with Xcode
+and an iOS Simulator runtime installed, plus the Rust simulator target:
+
+```nohighlight
+$ rustup target add x86_64-apple-ios
+```
+
+Snapshot an example to a PNG and exit:
+
+```nohighlight
+$ scripts/ios-run.sh counter /tmp/rsfusion-ios-shots
+```
+
+Or build the `.app` and run it interactively in the Simulator:
+
+```nohighlight
+$ scripts/ios-run-interactive.sh counter /tmp/rsfusion-ios-apps
+```
+
+Both scripts use `IOS_SIM_DEVICE` to select a simulator by UDID or unique name
+(otherwise a booted simulator, or the first available iPhone, is used).
+`IOS_SIM_APPEARANCE=light|dark` switches the simulator appearance for the run;
+`ios-run.sh` restores the previous appearance afterwards. `ios-run.sh` exits
+non-zero and prints captured app output when the example crashes or produces no
+snapshot.
+
+iOS/mobile differences:
+
+* No app menu bar or system tray (`MenuBar`/`TrayIcon` are not available on iOS).
+* Dialogs are presented as UIKit sheets/full-screen controllers; `save_file_dialog`
+  returns a path inside the app's sandbox container.
+* `Splitter` and `ScrollBar` are custom UIKit views; the splitter uses a pan
+  gesture on its dividers and clips pane content to each pane.
+* Compact stacks keep their natural size on the phone viewport while expanding
+  widgets (tables, text areas, splitters, spacers) fill the available space.

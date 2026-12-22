@@ -1639,6 +1639,7 @@ impl IosBackend {
                             if !unchanged || label.text().is_none() {
                                 label.setText(Some(&support::ns_string(text)));
                             }
+                            widgets::refresh_text(&view);
                         }
                     }
                     _ => {}

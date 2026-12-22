@@ -11,16 +11,18 @@
 //! runner in a thread-local, lets a small Rust `UIApplicationDelegate` finish
 //! launch, and then schedules the runner as a one-shot CoreFoundation timer
 //! callout on the main run loop once `UIApplicationMain` is running its main
-//! loop. The callout must not be a libdispatch main-queue block: the serial
-//! main queue cannot drain another block while that block is executing, which
-//! would starve snapshot timers, cross-thread wakes, and deferred UIKit jobs
-//! during nested run-loop spins. The runner owns `IosBackend` on its stack
-//! while `run_event_loop` pumps the main run loop in nested slices; `quit()`
-//! and the snapshot timer stop it cleanly through `CFRunLoopStop`, and the
-//! keyboard notification observer is removed in `IosBackend::drop`.
-//! Native callbacks carry a raw backend pointer that is always cleared before
-//! the backend or its widget goes away, and every callback body catches panics
-//! so they never unwind into Objective-C.
+//! loop. All other main-thread scheduling also uses main-run-loop callouts
+//! (a pre-created `CFRunLoopSource` for cross-thread wakes and one-shot
+//! `CFRunLoopTimer`s for deferred UIKit jobs, snapshots and stress runs) rather
+//! than libdispatch main-queue blocks: the serial main queue cannot drain a
+//! block while another block is executing, which would starve nested modal
+//! loops. The runner owns `IosBackend` on its stack while `run_event_loop`
+//! pumps the main run loop in nested slices; `quit()` and the snapshot timer
+//! stop it cleanly through `CFRunLoopStop`, and the keyboard notification
+//! observer is removed in `IosBackend::drop`. Native callbacks carry a raw
+//! backend pointer that is always cleared before the backend or its widget goes
+//! away, and every callback body catches panics so they never unwind into
+//! Objective-C.
 //!
 //! Retina: geometry is in points, matching both the layout pass and UIKit, so
 //! nothing here scales coordinates. Trait changes refresh the active theme and
@@ -35,8 +37,8 @@
 //! that a nested `CFRunLoop` could run while a callback is still on the stack.
 //! Synchronous UIKit callbacks that could otherwise re-enter an active
 //! `&mut IosBackend` borrow (layout, keyboard notifications, focus/selection
-//! changes) are coalesced into a deferred main-queue job carrying the backend's
-//! alive flag.
+//! changes) are queued as deferred main-run-loop timer callouts carrying the
+//! backend's alive flag.
 //!
 //! Remaining caveat: the shared runner re-enters the installed event handler via
 //! a raw `*mut IosBackend` during native callbacks and nested modal loops. That
@@ -59,8 +61,9 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{ClassType, MainThreadMarker, Message};
 use objc2_core_foundation::{
-    kCFRunLoopCommonModes, kCFRunLoopDefaultMode, CFAbsoluteTimeGetCurrent, CFRunLoop,
-    CFRunLoopRunResult, CFRunLoopTimer, CFRunLoopTimerContext, CGFloat, CGPoint, CGRect, CGSize,
+    kCFRunLoopCommonModes, kCFRunLoopDefaultMode, CFAbsoluteTimeGetCurrent, CFRetained, CFRunLoop,
+    CFRunLoopRunResult, CFRunLoopSource, CFRunLoopSourceContext, CFRunLoopTimer,
+    CFRunLoopTimerContext, CGFloat, CGPoint, CGRect, CGSize,
 };
 use objc2_foundation::{NSData, NSNotificationCenter, NSString, NSTemporaryDirectory, NSURL};
 use objc2_ui_kit::{
@@ -81,21 +84,6 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-
-extern "C" {
-    /// The main dispatch queue. `dispatch_get_main_queue()` is an inline C
-    /// function in `<dispatch/dispatch.h>`, so the symbol it stands for is the
-    /// queue itself.
-    static _dispatch_main_q: c_void;
-    fn dispatch_async_f(queue: *mut c_void, context: *mut c_void, work: extern "C" fn(*mut c_void));
-    fn dispatch_after_f(
-        when: u64,
-        queue: *mut c_void,
-        context: *mut c_void,
-        work: extern "C" fn(*mut c_void),
-    );
-    fn dispatch_time(when: u64, delta: i64) -> u64;
-}
 
 thread_local! {
     /// The view runner waiting for UIKit to finish launching.
@@ -128,7 +116,7 @@ thread_local! {
     static DEFERRED_JOBS: RefCell<Vec<DeferredJob>> = RefCell::new(Vec::new());
     static DEFERRED_SCHEDULED: Cell<bool> = const { Cell::new(false) };
     /// Live backend handle registered by `set_event_handler`; used to stamp
-    /// deferred main-queue jobs with an alive flag.
+    /// deferred main-run-loop jobs with an alive flag.
     static ACTIVE_BACKEND: RefCell<Option<(usize, Arc<AtomicBool>)>> = RefCell::new(None);
 }
 
@@ -207,6 +195,30 @@ fn update_active_traits_from_view(view: &UIView) {
     store_active_traits(&traits);
 }
 
+/// A pre-created main-run-loop source plus the main run loop it is attached to.
+///
+/// Only `CFRunLoopSourceSignal` and `CFRunLoopWakeUp` are ever called from
+/// other threads (both are thread-safe); creation, attachment, removal and
+/// invalidation all happen on the main thread. Access from other threads is
+/// serialized by the `Mutex` in [`WakeState`], and the backend takes this out
+/// of that mutex before invalidating it so its CoreFoundation references are
+/// released on the main thread.
+struct MainLoopWake {
+    source: CFRetained<CFRunLoopSource>,
+    run_loop: CFRetained<CFRunLoop>,
+}
+
+// SAFETY: see the type comment: cross-thread access is mutex-serialized and
+// only invokes the documented thread-safe signal/wake-up APIs.
+unsafe impl Send for MainLoopWake {}
+
+impl MainLoopWake {
+    fn signal(&self) {
+        self.source.signal();
+        self.run_loop.wake_up();
+    }
+}
+
 /// The cross-thread half of `wake()`.
 ///
 /// `backend` is an `Option<usize>`/`usize` rather than a raw pointer so the
@@ -216,6 +228,40 @@ struct WakeState {
     pending: AtomicBool,
     backend: Mutex<usize>,
     alive: Arc<AtomicBool>,
+    /// Source attached to the main run loop in common modes. `None` before
+    /// setup or after the backend's drop invalidates it.
+    wake: Mutex<Option<MainLoopWake>>,
+}
+
+impl WakeState {
+    fn signal(&self) {
+        let wake = match self.wake.lock() {
+            Ok(slot) => slot,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(wake) = wake.as_ref() {
+            wake.signal();
+        }
+    }
+
+    fn detach_source(&self) {
+        let wake = {
+            let mut slot = match self.wake.lock() {
+                Ok(slot) => slot,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            slot.take()
+        };
+        if let Some(wake) = wake {
+            let mode = unsafe { kCFRunLoopCommonModes };
+            if let Some(run_loop) = CFRunLoop::main() {
+                run_loop.remove_source(Some(&wake.source), mode);
+            }
+            wake.source.invalidate();
+            // `wake` is dropped here, on the main thread, after the source is
+            // no longer reachable from the run loop.
+        }
+    }
 }
 
 /// One open window: the root or dialog content view, its modal controller for
@@ -225,8 +271,12 @@ struct WindowEntry {
     controller: Option<Retained<targets::DialogViewController>>,
     on_screen: bool,
     /// Declared content size of a dialog window (also the preferred size of
-    /// its form sheet). The main window uses the safe-area content view instead.
-    size: (i32, i32),
+    /// its form sheet), kept separate from the layout bounds in `content.frame`.
+    /// The main window uses the safe-area content view instead.
+    declared_size: (i32, i32),
+    /// Upward offset of the content view inside its window's root view for
+    /// focused-widget keyboard avoidance. Zero for an unfocused window.
+    keyboard_shift: f64,
 }
 
 /// One running `exec_modal` loop. Nested dialogs push onto this stack.
@@ -240,18 +290,17 @@ struct ModalState {
 /// Apply a dialog's declared content size and choose a presentation style:
 /// small dialogs use a form sheet, while dialogs nearly as large as the screen
 /// present full screen. `preferredContentSize` lets iPad/compact presentations
-/// size themselves while the content view always keeps the rsfusion layout
-/// size.
+/// size themselves. This deliberately does not touch `content.frame`:
+/// `layout_dialog_window` is the sole writer of the content view's layout
+/// bounds (safe-area origin, size and keyboard shrink).
 #[allow(deprecated)]
 fn configure_dialog_content(
     controller: &targets::DialogViewController,
-    content: &UIView,
     size: (i32, i32),
     mtm: MainThreadMarker,
 ) {
     let width = size.0.max(1) as CGFloat;
     let height = size.1.max(1) as CGFloat;
-    content.setFrame(CGRect::new(CGPoint::ZERO, CGSize::new(width, height)));
     let vc: &UIViewController = controller.as_super();
     vc.setPreferredContentSize(CGSize::new(width, height));
     let screen = UIScreen::mainScreen(mtm).bounds();
@@ -306,7 +355,7 @@ pub struct IosBackend {
     event_handler: Option<Box<dyn FnMut(&mut IosBackend, EltId, Event)>>,
     pending_outbound: Vec<OutboundUpdate>,
     wake_state: Arc<WakeState>,
-    /// Shared with queued snapshot/wake blocks so a late main-queue block never
+    /// Shared with main-run-loop callouts so a late timer/source callback never
     /// dereferences a dropped backend.
     alive: Arc<AtomicBool>,
     root_id: Option<EltId>,
@@ -319,9 +368,6 @@ pub struct IosBackend {
     main_showing: bool,
     /// Keyboard frame currently covering the window, in screen coordinates.
     keyboard_frame: Option<CGRect>,
-    /// Upward scroll of the main content view used when a focused widget would
-    /// otherwise remain behind the keyboard even after the content area shrank.
-    keyboard_content_shift: f64,
     /// Reentrancy guard for `viewDidLayoutSubviews` feedback.
     laying_out_content: bool,
     keyboard_observer: Retained<targets::KeyboardObserver>,
@@ -353,8 +399,9 @@ pub fn run<V: crate::runner::IntoView + 'static>(view: V) {
 /// the main run loop rather than a libdispatch main-queue block. Once
 /// `application:didFinishLaunchingWithOptions:` returns, `UIApplicationMain`
 /// enters its main run loop; the timer fires there and calls `run_with`, whose
-/// nested `run_event_loop` slices can then freely drain the main dispatch queue
-/// (snapshot timers, mpsc wakes, deferred UIKit jobs) and UIKit event sources.
+/// nested `run_event_loop` slices then service the other main-run-loop callouts
+/// (snapshot/stress timers, mpsc wake sources, deferred UIKit jobs) as well as
+/// UIKit event sources.
 fn dispatch_pending_run() {
     let pending = PENDING_RUN.with(|slot| slot.borrow_mut().take());
     let Some(run) = pending else {
@@ -395,12 +442,12 @@ fn dispatch_pending_run() {
         std::process::exit(1);
     };
 
-    // SAFETY: both are immutable CoreFoundation mode constants for the main
-    // thread's run loop. Adding to common modes covers UIKit's tracking/main
-    // modes, while default mode covers a loop running its ordinary mode.
+    // SAFETY: immutable CoreFoundation common-modes constant for the main
+    // thread's run loop. Common modes include the default mode, so the timer is
+    // serviced both by `CFRunLoopRunInMode(kCFRunLoopDefaultMode, ...)` and by
+    // UIKit's tracking/main modes without registering the timer twice.
     unsafe {
         run_loop.add_timer(Some(&timer), kCFRunLoopCommonModes);
-        run_loop.add_timer(Some(&timer), kCFRunLoopDefaultMode);
     }
     // The run loop retains scheduled timers, so dropping `timer` after adding
     // it is safe. Wake a main loop that may already be waiting.
@@ -557,9 +604,9 @@ fn ios_font_metrics(font: &crate::canvas::FontSpec) -> crate::canvas::FontMetric
 }
 
 /// Queue a detached native callback for safe release. It is dropped only when
-/// both the callback-depth and backend-busy counters reach zero, so neither a
-/// nested run loop nor a nested dispatch pump can deallocate the receiver while
-/// its method frame is still active.
+/// both the callback-depth and backend-busy counters reach zero, so a nested
+/// run loop cannot deallocate the receiver while its method frame is still
+/// active.
 fn retire_callback(object: Box<dyn targets::BackendCallback>) {
     RETIRED_CALLBACKS.with(|retired| retired.borrow_mut().push(object));
     drain_retired_if_safe();
@@ -611,10 +658,137 @@ struct DeferredContext {
     alive: Arc<AtomicBool>,
 }
 
+thread_local! {
+    /// The one-shot main-run-loop timer currently carrying a deferred batch.
+    static DEFERRED_TIMER: RefCell<Option<OneShotTimer<DeferredContext>>> =
+        RefCell::new(None);
+}
+
+/// Shared context of an owned one-shot main-run-loop timer. The callback and
+/// the timer's owner both hold an `Arc`; whichever takes the payload first
+/// frees it exactly once, and the `fired` flag decides which side still owns
+/// the raw callback reference.
+struct TimerSlot<T> {
+    payload: Mutex<Option<Box<T>>>,
+    fired: AtomicBool,
+}
+
+/// A one-shot `CFRunLoopTimer` attached to the main run loop in common modes.
+///
+/// Contexts are owned/freed exactly once: when the timer fires, its callback
+/// reconstructs the raw `Arc` clone and takes the payload; if the owner drops
+/// the timer before it fires, `Drop` removes/invalidates the timer, reclaims
+/// the raw `Arc`, and drops the payload. `fired` prevents double reclamation.
+struct OneShotTimer<T> {
+    timer: CFRetained<CFRunLoopTimer>,
+    slot: Arc<TimerSlot<T>>,
+    raw: *const TimerSlot<T>,
+}
+
+impl<T> OneShotTimer<T> {
+    fn schedule(
+        delay: f64,
+        payload: T,
+        callback: unsafe extern "C-unwind" fn(*mut CFRunLoopTimer, *mut c_void),
+    ) -> Option<Self> {
+        let run_loop = CFRunLoop::main()?;
+        let slot = Arc::new(TimerSlot {
+            payload: Mutex::new(Some(Box::new(payload))),
+            fired: AtomicBool::new(false),
+        });
+        let raw = Arc::into_raw(Arc::clone(&slot));
+        let mut timer_context = CFRunLoopTimerContext {
+            version: 0,
+            info: raw as *mut c_void,
+            retain: None,
+            release: None,
+            copyDescription: None,
+        };
+        let fire_date = CFAbsoluteTimeGetCurrent() + delay.max(0.0);
+        // SAFETY: `timer_context` is valid for the duration of the create call
+        // and the callback signature matches `CFRunLoopTimerCallBack`.
+        let timer = unsafe {
+            CFRunLoopTimer::new(
+                None,
+                fire_date,
+                0.0,
+                0,
+                0,
+                Some(callback),
+                &mut timer_context,
+            )
+        };
+        let Some(timer) = timer else {
+            // SAFETY: the raw Arc clone was never handed to a timer, so reclaim
+            // it exactly once.
+            drop(unsafe { Arc::from_raw(raw) });
+            return None;
+        };
+        // SAFETY: immutable CoreFoundation common-modes constant; attaching on
+        // the main thread is required and every caller runs there.
+        let mode = unsafe { kCFRunLoopCommonModes };
+        run_loop.add_timer(Some(&timer), mode);
+        // A newly added timer with an immediate fire date should not wait for a
+        // sleeping run loop pass.
+        run_loop.wake_up();
+        Some(Self { timer, slot, raw })
+    }
+}
+
+impl<T> Drop for OneShotTimer<T> {
+    fn drop(&mut self) {
+        let mode = unsafe { kCFRunLoopCommonModes };
+        if self.timer.is_valid() {
+            if let Some(run_loop) = CFRunLoop::main() {
+                run_loop.remove_timer(Some(&self.timer), mode);
+            }
+            self.timer.invalidate();
+        }
+        if !self.slot.fired.swap(true, Ordering::SeqCst) {
+            // SAFETY: the timer callback never ran, so this owner still holds
+            // the raw Arc clone handed to the timer context.
+            drop(unsafe { Arc::from_raw(self.raw) });
+        }
+        let payload = match self.slot.payload.lock() {
+            Ok(mut slot) => slot.take(),
+            Err(poisoned) => poisoned.into_inner().take(),
+        };
+        drop(payload);
+    }
+}
+
+/// Invalidate a one-shot timer from inside its own callback so it can never
+/// fire again, even if CoreFoundation's interval handling changes.
+fn invalidate_timer(timer: *mut CFRunLoopTimer) {
+    // SAFETY: CoreFoundation passes the live timer that invoked the callback.
+    if let Some(timer) = unsafe { timer.as_ref() } {
+        timer.invalidate();
+    }
+}
+
+/// Reconstruct the raw `Arc` clone passed as timer context, mark the timer as
+/// fired, and move its payload out (if any). The local `Arc` is dropped before
+/// returning while the owner keeps the slot alive.
+unsafe fn take_timer_payload<T>(context: *mut c_void) -> Option<T> {
+    if context.is_null() {
+        return None;
+    }
+    // SAFETY: `context` came from `Arc::into_raw(Arc::clone(&slot))` in
+    // `OneShotTimer::schedule` and is consumed exactly once here.
+    let slot = unsafe { Arc::from_raw(context as *const TimerSlot<T>) };
+    slot.fired.store(true, Ordering::SeqCst);
+    let payload = match slot.payload.lock() {
+        Ok(mut slot) => slot.take(),
+        Err(poisoned) => poisoned.into_inner().take(),
+    };
+    payload.map(|boxed| *boxed)
+}
+
 /// Run `job` against the backend unless a short backend call is currently on
-/// the stack. In that case it is queued for the next safe main-queue turn,
-/// stamped with the backend's alive flag so a late block can never dereference
-/// a dropped backend.
+/// the stack or deferred jobs are already queued/scheduled. In those cases it
+/// is appended to preserve FIFO ordering and scheduled as a main-run-loop timer
+/// callout, stamped with the backend's alive flag so a late callback can never
+/// dereference a dropped backend.
 pub(super) fn defer_backend_call(
     backend: *mut IosBackend,
     job: impl FnOnce(&mut IosBackend) + 'static,
@@ -622,7 +796,10 @@ pub(super) fn defer_backend_call(
     if backend.is_null() {
         return;
     }
-    if BACKEND_BUSY.with(Cell::get) == 0 {
+    let pending =
+        DEFERRED_SCHEDULED.with(Cell::get) || DEFERRED_JOBS.with(|jobs| !jobs.borrow().is_empty());
+    if BACKEND_BUSY.with(Cell::get) == 0 && !pending {
+        let _busy = BackendBusyGuard::enter();
         // SAFETY: callers only pass a non-null pointer obtained from a live
         // callback context on the main thread.
         unsafe { job(&mut *backend) };
@@ -648,7 +825,7 @@ pub(super) fn defer_backend_call(
 fn maybe_schedule_deferred() {
     // Only a short backend borrow prevents executing a deferred job; a nested
     // run-loop slice keeps its own callback scope for retirement safety, but a
-    // top-level main-queue block may still drain the queue.
+    // main-run-loop timer callout may still drain the queue.
     if BACKEND_BUSY.with(Cell::get) != 0 {
         return;
     }
@@ -665,62 +842,116 @@ fn maybe_schedule_deferred() {
         return;
     };
     DEFERRED_SCHEDULED.with(|scheduled| scheduled.set(true));
-    let context = Box::into_raw(Box::new(DeferredContext { backend, alive })) as *mut c_void;
-    // SAFETY: `_dispatch_main_q` is the process main queue; the trampoline
-    // reclaims the boxed context exactly once.
-    let queue = unsafe { &_dispatch_main_q as *const c_void as *mut c_void };
-    unsafe { dispatch_async_f(queue, context, deferred_trampoline) };
+    let timer =
+        OneShotTimer::schedule(0.0, DeferredContext { backend, alive }, deferred_trampoline);
+    match timer {
+        Some(timer) => {
+            DEFERRED_TIMER.with(|slot| {
+                *slot.borrow_mut() = Some(timer);
+            });
+        }
+        None => {
+            DEFERRED_SCHEDULED.with(|scheduled| scheduled.set(false));
+            eprintln!("rsfusion: failed to schedule the deferred main-run-loop timer");
+        }
+    }
 }
 
-extern "C" fn deferred_trampoline(context: *mut c_void) {
-    // SAFETY: `context` was created by `maybe_schedule_deferred` and is
-    // reclaimed exactly once by this trampoline.
-    let context = unsafe { Box::from_raw(context as *mut DeferredContext) };
-    let _ = crate::panic_guard::guard(|| {
-        if !context.alive.load(Ordering::SeqCst) {
-            return;
-        }
-        DEFERRED_SCHEDULED.with(|scheduled| scheduled.set(false));
-        if BACKEND_BUSY.with(Cell::get) != 0 {
-            return;
-        }
-        let jobs = DEFERRED_JOBS.with(|queue| {
-            let mut queue = queue.borrow_mut();
-            let mut ready = Vec::new();
-            let mut rest = Vec::new();
-            for job in queue.drain(..) {
-                if !job.alive.load(Ordering::SeqCst) {
-                    continue;
-                }
-                if job.backend == context.backend {
-                    ready.push(job);
-                } else {
-                    rest.push(job);
-                }
+fn take_deferred_jobs(backend: usize) -> Vec<DeferredJob> {
+    DEFERRED_JOBS.with(|queue| {
+        let mut queue = queue.borrow_mut();
+        let mut ready = Vec::new();
+        let mut rest = Vec::new();
+        for job in queue.drain(..) {
+            if !job.alive.load(Ordering::SeqCst) {
+                continue;
             }
-            *queue = rest;
-            ready
-        });
+            if job.backend == backend {
+                ready.push(job);
+            } else {
+                rest.push(job);
+            }
+        }
+        *queue = rest;
+        ready
+    })
+}
+
+fn requeue_deferred_jobs(rest: Vec<DeferredJob>) {
+    if rest.is_empty() {
+        return;
+    }
+    DEFERRED_JOBS.with(|queue| {
+        let mut queue = queue.borrow_mut();
+        let mut combined: Vec<DeferredJob> = rest
+            .into_iter()
+            .filter(|job| job.alive.load(Ordering::SeqCst))
+            .collect();
+        combined.extend(queue.drain(..));
+        *queue = combined;
+    });
+}
+
+fn run_deferred_jobs(backend: &mut IosBackend, backend_addr: usize, jobs: Vec<DeferredJob>) {
+    let mut iter = jobs.into_iter();
+    while let Some(job) = iter.next() {
+        if !job.alive.load(Ordering::SeqCst) {
+            continue;
+        }
+        if job.backend != backend_addr {
+            let mut rest = vec![job];
+            rest.extend(iter);
+            requeue_deferred_jobs(rest);
+            return;
+        }
+        let run = job.run;
+        // Catch a panic per job so the remaining jobs are re-queued instead of
+        // being dropped by the unwinding frame.
+        let result = crate::panic_guard::guard(|| run(&mut *backend));
+        if result.is_none() {
+            requeue_deferred_jobs(iter.collect());
+            return;
+        }
+    }
+}
+
+unsafe extern "C-unwind" fn deferred_trampoline(timer: *mut CFRunLoopTimer, context: *mut c_void) {
+    invalidate_timer(timer);
+    // SAFETY: `context` is the timer slot installed by `OneShotTimer::schedule`.
+    let Some(request) = (unsafe { take_timer_payload::<DeferredContext>(context) }) else {
+        return;
+    };
+    support::guard_callback(|| {
+        DEFERRED_SCHEDULED.with(|scheduled| scheduled.set(false));
+        if !request.alive.load(Ordering::SeqCst) {
+            return;
+        }
+        if BACKEND_BUSY.with(Cell::get) != 0 {
+            // The active backend guard will reschedule once it drops.
+            return;
+        }
+        let jobs = take_deferred_jobs(request.backend);
         if jobs.is_empty() {
             maybe_schedule_deferred();
             return;
         }
-        let _scope = CallbackScope::enter();
+        let _busy = BackendBusyGuard::enter();
         // SAFETY: the alive flag is cleared only in `IosBackend::drop` on the
         // same main thread, so a true flag guarantees the pointer is live.
-        let backend = unsafe { &mut *(context.backend as *mut IosBackend) };
-        for job in jobs {
-            (job.run)(backend);
-        }
+        let backend = unsafe { &mut *(request.backend as *mut IosBackend) };
+        run_deferred_jobs(backend, request.backend, jobs);
     });
 }
 
 fn clear_deferred_jobs() {
     DEFERRED_JOBS.with(|jobs| jobs.borrow_mut().clear());
     DEFERRED_SCHEDULED.with(|scheduled| scheduled.set(false));
+    DEFERRED_TIMER.with(|slot| {
+        slot.borrow_mut().take();
+    });
 }
 
-/// One pending screenshot request, owned by the main-queue timer that fires it.
+/// One pending screenshot request owned by its main-run-loop timer.
 struct SnapshotRequest {
     backend: usize,
     alive: Arc<AtomicBool>,
@@ -730,24 +961,22 @@ struct SnapshotRequest {
 /// Takes the capture and stops the run loop, so `run_event_loop` returns and
 /// the startup timer callout exits the process. A panic in the capture still
 /// stops the loop cleanly.
-extern "C" fn snapshot_trampoline(context: *mut c_void) {
-    // SAFETY: `context` came from `Box::into_raw` in `run_event_loop` and this
-    // is the one callback that reclaims it. Reclaiming does not run Rust code
-    // that can panic.
-    let request = unsafe { Box::from_raw(context as *mut SnapshotRequest) };
-    let alive = Arc::clone(&request.alive);
-    let backend = request.backend;
-    let path = request.path.clone();
+unsafe extern "C-unwind" fn snapshot_trampoline(timer: *mut CFRunLoopTimer, context: *mut c_void) {
+    invalidate_timer(timer);
+    // SAFETY: `context` is the timer slot installed by `OneShotTimer::schedule`.
+    let Some(request) = (unsafe { take_timer_payload::<SnapshotRequest>(context) }) else {
+        return;
+    };
     support::guard_callback(|| {
-        if !alive.load(Ordering::SeqCst) || backend == 0 {
+        if !request.alive.load(Ordering::SeqCst) || request.backend == 0 {
             return;
         }
         let _busy = BackendBusyGuard::enter();
         // SAFETY: the alive flag is cleared in `IosBackend::drop` on this
         // same main thread, and snapshot callbacks only run on the main
         // thread, so a true flag guarantees the backend is still alive.
-        let backend = unsafe { &mut *(backend as *mut IosBackend) };
-        let _ = crate::panic_guard::guard(|| backend.write_snapshot(&path));
+        let backend = unsafe { &mut *(request.backend as *mut IosBackend) };
+        let _ = crate::panic_guard::guard(|| backend.write_snapshot(&request.path));
         backend.request_stop();
     });
 }
@@ -759,28 +988,32 @@ struct StressRequest {
     alive: Arc<AtomicBool>,
 }
 
-extern "C" fn stress_trampoline(context: *mut c_void) {
-    // SAFETY: `context` came from `Box::into_raw` in `run_event_loop` and is
-    // reclaimed exactly once here.
-    let request = unsafe { Box::from_raw(context as *mut StressRequest) };
-    let alive = request.alive;
-    let backend = request.backend;
+unsafe extern "C-unwind" fn stress_trampoline(timer: *mut CFRunLoopTimer, context: *mut c_void) {
+    invalidate_timer(timer);
+    // SAFETY: `context` is the timer slot installed by `OneShotTimer::schedule`.
+    let Some(request) = (unsafe { take_timer_payload::<StressRequest>(context) }) else {
+        return;
+    };
     support::guard_callback(|| {
-        if alive.load(Ordering::SeqCst) && backend != 0 {
+        if request.alive.load(Ordering::SeqCst) && request.backend != 0 {
             // SAFETY: same main-thread liveness contract as the snapshot timer.
-            let backend = unsafe { &mut *(backend as *mut IosBackend) };
+            let backend = unsafe { &mut *(request.backend as *mut IosBackend) };
             backend.request_stop();
         }
     });
 }
 
-/// Runs on the main queue. Rebuilds the `Arc` the sender leaked into the
-/// dispatch context and hands the wake-up to the backend, if it is still alive.
-extern "C" fn wake_trampoline(context: *mut c_void) {
+/// Runs from the pre-created main-run-loop wake source. The source context is
+/// the backend-owned `WakeState`; worker threads only signal the source and
+/// wake the main run loop.
+unsafe extern "C-unwind" fn wake_source_perform(info: *mut c_void) {
     support::guard_callback(|| {
-        // SAFETY: `context` came from `Arc::into_raw(Arc::clone(&state))` in
-        // `post_wake`/`waker`.
-        let state = unsafe { Arc::from_raw(context as *const WakeState) };
+        if info.is_null() {
+            return;
+        }
+        // SAFETY: `info` points at the backend's `WakeState`, which stays alive
+        // until `IosBackend::drop` detaches and invalidates this source.
+        let state = unsafe { &*(info as *const WakeState) };
         if !state.alive.load(Ordering::SeqCst) {
             state.pending.store(false, Ordering::SeqCst);
             return;
@@ -796,6 +1029,47 @@ extern "C" fn wake_trampoline(context: *mut c_void) {
             defer_backend_call(backend as *mut IosBackend, |backend| backend.on_wake());
         }
     });
+}
+
+/// Build the wake state and attach its pre-created source to the main run loop.
+/// Must run on the main thread while `IosBackend` is being constructed.
+fn new_wake_state(alive: &Arc<AtomicBool>) -> Arc<WakeState> {
+    let state = Arc::new(WakeState {
+        pending: AtomicBool::new(false),
+        backend: Mutex::new(0),
+        alive: Arc::clone(alive),
+        wake: Mutex::new(None),
+    });
+    let run_loop = CFRunLoop::main().expect("the iOS main run loop must exist");
+    let mut context = CFRunLoopSourceContext {
+        version: 0,
+        info: Arc::as_ptr(&state) as *mut c_void,
+        retain: None,
+        release: None,
+        copyDescription: None,
+        equal: None,
+        hash: None,
+        schedule: None,
+        cancel: None,
+        perform: Some(wake_source_perform),
+    };
+    // SAFETY: `context.info` points at `state`'s stable Arc allocation, which
+    // stays alive until after `detach_source` removes and invalidates the
+    // source in `IosBackend::drop`; `perform` matches the callback type.
+    let source = unsafe { CFRunLoopSource::new(None, 0, &mut context) }
+        .expect("failed to create the iOS main-run-loop wake source");
+    // SAFETY: immutable CoreFoundation common-modes constant; attaching on the
+    // main thread is required and `new_wake_state` runs there.
+    let mode = unsafe { kCFRunLoopCommonModes };
+    run_loop.add_source(Some(&source), mode);
+    {
+        let mut slot = match state.wake.lock() {
+            Ok(slot) => slot,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *slot = Some(MainLoopWake { source, run_loop });
+    }
+    state
 }
 
 impl IosBackend {
@@ -863,6 +1137,7 @@ impl IosBackend {
         }
 
         let alive = Arc::new(AtomicBool::new(true));
+        let wake_state = new_wake_state(&alive);
         Self {
             mtm,
             main_window: window,
@@ -886,11 +1161,7 @@ impl IosBackend {
             pending_focus: None,
             event_handler: None,
             pending_outbound: Vec::new(),
-            wake_state: Arc::new(WakeState {
-                pending: AtomicBool::new(false),
-                backend: Mutex::new(0),
-                alive: Arc::clone(&alive),
-            }),
+            wake_state,
             alive,
             root_id: None,
             quitting: false,
@@ -898,7 +1169,6 @@ impl IosBackend {
             content_size_cache: None,
             main_showing: false,
             keyboard_frame: None,
-            keyboard_content_shift: 0.0,
             laying_out_content: false,
             keyboard_observer,
         }
@@ -977,10 +1247,32 @@ impl IosBackend {
         let Some(view) = self.widgets.get(&id).cloned() else {
             return;
         };
+        let window = self.window_of.get(&id).copied();
+        if self.focused_widget != Some(id) {
+            self.release_previous_window_shift(window);
+        }
         self.focused_widget = Some(id);
         let responder = self.focus_target(&view);
         let _ = responder.becomeFirstResponder();
         self.ensure_focused_visible();
+    }
+
+    /// Release the keyboard shift of the previously focused widget's window when
+    /// focus moves to a widget in another window.
+    fn release_previous_window_shift(&mut self, new_window: Option<EltId>) {
+        let Some(previous) = self.focused_widget else {
+            return;
+        };
+        let Some(previous_window) = self.window_of.get(&previous).copied() else {
+            return;
+        };
+        if Some(previous_window) == new_window {
+            return;
+        }
+        if self.window_shift(previous_window) != 0.0 {
+            self.set_window_shift(previous_window, 0.0);
+            self.relayout_window(previous_window, false);
+        }
     }
 
     /// Called by native text controls when editing begins.
@@ -988,20 +1280,69 @@ impl IosBackend {
         if !self.widgets.contains_key(&id) {
             return;
         }
+        let window = self.window_of.get(&id).copied();
+        if self.focused_widget != Some(id) {
+            self.release_previous_window_shift(window);
+        }
         self.focused_widget = Some(id);
         self.ensure_focused_visible();
     }
 
-    /// Called when an editor loses focus; release a keyboard-induced scroll
-    /// offset so the next layout starts from the normal content origin.
+    /// Called when an editor loses focus; release that widget window's
+    /// keyboard-induced shift so the next layout starts from the normal origin.
     pub(crate) fn on_widget_focus_end(&mut self, id: EltId) {
         if self.focused_widget == Some(id) {
             self.focused_widget = None;
-            if self.keyboard_content_shift != 0.0 {
-                self.keyboard_content_shift = 0.0;
-                self.layout_content_view();
+            if let Some(window_id) = self.window_of.get(&id).copied() {
+                if self.window_shift(window_id) != 0.0 {
+                    self.set_window_shift(window_id, 0.0);
+                    self.relayout_window(window_id, false);
+                }
             }
         }
+    }
+
+    fn main_window_id(&self) -> Option<EltId> {
+        self.window_stack.iter().copied().find(|id| {
+            self.windows
+                .get(id)
+                .is_some_and(|entry| entry.controller.is_none())
+        })
+    }
+
+    fn window_shift(&self, id: EltId) -> f64 {
+        self.windows
+            .get(&id)
+            .map_or(0.0, |entry| entry.keyboard_shift)
+    }
+
+    fn set_window_shift(&mut self, id: EltId, shift: f64) -> bool {
+        let Some(entry) = self.windows.get_mut(&id) else {
+            return false;
+        };
+        if (entry.keyboard_shift - shift).abs() <= f64::EPSILON {
+            return false;
+        }
+        entry.keyboard_shift = shift;
+        true
+    }
+
+    fn relayout_window(&mut self, window_id: EltId, notify: bool) {
+        let is_dialog = self
+            .windows
+            .get(&window_id)
+            .is_some_and(|entry| entry.controller.is_some());
+        if is_dialog {
+            self.layout_dialog_window(window_id, notify);
+        } else {
+            let _ = self.layout_content_view();
+        }
+    }
+
+    fn has_on_screen_dialog(&self) -> bool {
+        self.windows
+            .values()
+            .any(|entry| entry.on_screen && entry.controller.is_some())
     }
 
     fn view_window_on_screen(&self, view: &UIView) -> bool {
@@ -1019,12 +1360,38 @@ impl IosBackend {
     }
 
     fn apply_pending_focus(&mut self) {
-        let Some(id) = self.pending_focus.take() else {
+        let Some(id) = self.pending_focus else {
             return;
         };
-        if self.widgets.contains_key(&id) {
-            self.focus_widget(id);
+        if !self.widgets.contains_key(&id) {
+            self.pending_focus = None;
+            return;
         }
+        let Some(window_id) = self.window_of.get(&id).copied() else {
+            return;
+        };
+        let Some(entry) = self.windows.get(&window_id) else {
+            return;
+        };
+        if !entry.on_screen {
+            return;
+        }
+        let ready = if let Some(controller) = &entry.controller {
+            // A dialog must have its view attached to a window before we
+            // consume its pending focus; consuming early loses the responder.
+            controller
+                .as_super()
+                .viewIfLoaded()
+                .and_then(|view| view.window())
+                .is_some()
+        } else {
+            self.main_content.window().is_some()
+        };
+        if !ready {
+            return;
+        }
+        self.pending_focus = None;
+        self.focus_widget(id);
     }
 
     fn native_parent(&self) -> Option<Retained<UIView>> {
@@ -1048,14 +1415,15 @@ impl IosBackend {
             content.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
             content.setAutoresizingMask(objc2_ui_kit::UIViewAutoresizing::None);
             root_view.addSubview(&content);
-            configure_dialog_content(&controller, &content, (320, 200), mtm);
+            configure_dialog_content(&controller, (320, 200), mtm);
             self.windows.insert(
                 id,
                 WindowEntry {
                     content: content.clone(),
                     controller: Some(controller),
                     on_screen: false,
-                    size: (320, 200),
+                    declared_size: (320, 200),
+                    keyboard_shift: 0.0,
                 },
             );
             self.window_stack.push(id);
@@ -1071,7 +1439,8 @@ impl IosBackend {
                     content: self.main_content.clone(),
                     controller: None,
                     on_screen: false,
-                    size: (0, 0),
+                    declared_size: (0, 0),
+                    keyboard_shift: 0.0,
                 },
             );
             self.window_stack.push(id);
@@ -1158,8 +1527,8 @@ impl IosBackend {
         let had_widget_shortcuts = self.widget_shortcuts.remove(&id).is_some();
         if self.focused_widget == Some(id) {
             self.focused_widget = None;
-            if self.keyboard_content_shift != 0.0 {
-                self.keyboard_content_shift = 0.0;
+            if let Some(window_id) = self.window_of.get(&id).copied() {
+                self.set_window_shift(window_id, 0.0);
             }
         }
         if let Some(view) = self.widgets.remove(&id) {
@@ -1206,14 +1575,26 @@ impl IosBackend {
                 }
                 (PropKind::Geometry, PropValue::Rect(rect)) => {
                     if self.window_stack.first() != Some(&id) {
-                        let mtm = self.mtm;
-                        let size = (rect.width.max(1), rect.height.max(1));
-                        let configured = self.windows.get_mut(&id).map(|entry| {
-                            entry.size = size;
-                            (entry.content.clone(), entry.controller.clone())
+                        let presented = self.windows.get(&id).is_some_and(|entry| {
+                            entry.on_screen
+                                || entry.controller.as_ref().is_some_and(|controller| {
+                                    controller.as_super().presentingViewController().is_some()
+                                })
                         });
-                        if let Some((content, Some(controller))) = configured {
-                            configure_dialog_content(&controller, &content, size, mtm);
+                        // Once a dialog has been presented, layout-driven root
+                        // Geometry must not overwrite its declared size,
+                        // preferredContentSize/presentation style or the
+                        // safe-area/keyboard frame owned by layout_dialog_window.
+                        if !presented {
+                            let mtm = self.mtm;
+                            let size = (rect.width.max(1), rect.height.max(1));
+                            let controller = self.windows.get_mut(&id).and_then(|entry| {
+                                entry.declared_size = size;
+                                entry.controller.clone()
+                            });
+                            if let Some(controller) = controller {
+                                configure_dialog_content(&controller, size, mtm);
+                            }
                         }
                     }
                 }
@@ -1424,10 +1805,15 @@ impl IosBackend {
         }
         let height = (bounds.size.height - top_inset - bottom_inset).max(0.0);
         let max_shift = top_inset.max(0.0);
-        self.keyboard_content_shift = self.keyboard_content_shift.clamp(0.0, max_shift);
+        let main_window = self.main_window_id();
+        let current_shift = main_window.map_or(0.0, |id| self.window_shift(id));
+        let shift = current_shift.clamp(0.0, max_shift);
+        if let Some(id) = main_window {
+            self.set_window_shift(id, shift);
+        }
         let origin = CGPoint::new(
             bounds.origin.x + insets.left,
-            bounds.origin.y + top_inset - self.keyboard_content_shift,
+            bounds.origin.y + top_inset - shift,
         );
         let target = CGRect::new(origin, CGSize::new(width, height));
         let current = self.main_content.frame();
@@ -1463,13 +1849,19 @@ impl IosBackend {
     /// Fit a presented dialog's content view inside its controller's safe area
     /// and above the keyboard. Unlike the main window, the dialog controller's
     /// root view is the presented sheet/full-screen surface, so its own bounds
-    /// and safe-area insets define the available rectangle.
+    /// and safe-area insets define the available rectangle. This is the sole
+    /// writer of a dialog content view's frame: the safe-area origin is always
+    /// recomputed on the main thread and keyboard avoidance shifts it upward
+    /// without resetting it to the root origin.
     pub(crate) fn layout_dialog_window(&mut self, id: EltId, notify: bool) {
-        let Some((content, controller)) = self.windows.get(&id).and_then(|entry| {
-            entry
-                .controller
-                .as_ref()
-                .map(|controller| (entry.content.clone(), controller.clone()))
+        let Some((content, controller, current_shift)) = self.windows.get(&id).and_then(|entry| {
+            entry.controller.as_ref().map(|controller| {
+                (
+                    entry.content.clone(),
+                    controller.clone(),
+                    entry.keyboard_shift,
+                )
+            })
         }) else {
             return;
         };
@@ -1482,8 +1874,11 @@ impl IosBackend {
         }
         let insets = root_view.safeAreaInsets();
         let keyboard_overlap = self.keyboard_overlap(&root_view);
+        let max_shift = insets.top.max(0.0);
+        let shift = current_shift.clamp(0.0, max_shift);
+        self.set_window_shift(id, shift);
         let x = bounds.origin.x + insets.left.max(0.0);
-        let y = bounds.origin.y + insets.top.max(0.0);
+        let y = bounds.origin.y + insets.top.max(0.0) - shift;
         let width = (bounds.size.width - insets.left.max(0.0) - insets.right.max(0.0)).max(0.0);
         let bottom = insets.bottom.max(0.0).max(keyboard_overlap);
         let height = (bounds.size.height - insets.top.max(0.0) - bottom).max(0.0);
@@ -1511,50 +1906,81 @@ impl IosBackend {
 
     /// Keep the focused native responder above the keyboard. Layout normally
     /// makes room by shrinking the content view; if a fixed/large widget still
-    /// extends below the keyboard, shift the content view up as a best-effort
-    /// fallback and clamp so its top never goes above the window.
+    /// extends below the keyboard, shift the content view of the window that
+    /// owns the focused widget (main window or presented dialog controller
+    /// root), leaving the other windows untouched.
     pub(crate) fn ensure_focused_visible(&mut self) {
         if MainThreadMarker::new().is_none() {
             return;
         }
-        let Some(root_view) = self.root_controller.view() else {
+        let Some(focused_id) = self.focused_widget else {
             return;
         };
+        let Some(view) = self.widgets.get(&focused_id).cloned() else {
+            return;
+        };
+        let Some(window_id) = self
+            .window_of
+            .get(&focused_id)
+            .copied()
+            .or_else(|| self.main_window_id())
+        else {
+            return;
+        };
+        let Some(entry) = self.windows.get(&window_id) else {
+            return;
+        };
+        if !entry.on_screen {
+            return;
+        }
+        let controller = entry.controller.clone();
+        let is_dialog = controller.is_some();
+        if !is_dialog && self.has_on_screen_dialog() {
+            // Keep the main content behind a modal dialog unaffected while
+            // the dialog owns focus/keyboard avoidance.
+            return;
+        }
+        let root_view = if let Some(controller) = controller {
+            match controller.as_super().viewIfLoaded() {
+                Some(view) => view,
+                None => return,
+            }
+        } else {
+            match self.root_controller.view() {
+                Some(view) => view,
+                None => return,
+            }
+        };
         let overlap = self.keyboard_overlap(&root_view);
+        let current_shift = self.window_shift(window_id);
         if overlap <= 0.0 {
-            if self.keyboard_content_shift != 0.0 {
-                self.keyboard_content_shift = 0.0;
-                self.layout_content_view();
+            if current_shift != 0.0 {
+                self.set_window_shift(window_id, 0.0);
+                self.relayout_window(window_id, false);
             }
             return;
         }
-        let responder_frame = self.focused_widget.and_then(|id| {
-            let view = self.widgets.get(&id)?.clone();
-            let responder = self.focus_target(&view);
-            Some(responder.convertRect_toView(responder.bounds(), Some(&root_view)))
-        });
-        let Some(frame) = responder_frame else {
-            if self.keyboard_content_shift != 0.0 {
-                self.keyboard_content_shift = 0.0;
-                self.layout_content_view();
-            }
-            return;
-        };
+        let responder = self.focus_target(&view);
+        let frame = responder.convertRect_toView(responder.bounds(), Some(&root_view));
         let root_bounds = root_view.bounds();
         let visible_bottom = root_bounds.origin.y + root_bounds.size.height - overlap;
         // `frame` already includes the current content shift; undo it to find
         // where the widget would sit in the unshifted content view.
-        let unshifted_bottom = frame.origin.y + self.keyboard_content_shift + frame.size.height;
+        let unshifted_bottom = frame.origin.y + current_shift + frame.size.height;
         let overflow = unshifted_bottom - visible_bottom;
-        let max_shift = self.top_content_inset(&root_view).max(0.0);
+        let max_shift = if is_dialog {
+            root_view.safeAreaInsets().top.max(0.0)
+        } else {
+            self.top_content_inset(&root_view).max(0.0)
+        };
         let desired = if overflow.is_finite() && overflow > 0.0 {
             overflow.min(max_shift)
         } else {
             0.0
         };
-        if (desired - self.keyboard_content_shift).abs() > 0.5 {
-            self.keyboard_content_shift = desired;
-            self.layout_content_view();
+        if (desired - current_shift).abs() > 0.5 {
+            self.set_window_shift(window_id, desired);
+            self.relayout_window(window_id, false);
         }
     }
 
@@ -1564,20 +1990,49 @@ impl IosBackend {
             return;
         }
         self.keyboard_frame = frame;
-        if self.keyboard_overlap_for_root() <= 0.0 {
-            self.keyboard_content_shift = 0.0;
-        }
-        if self.main_showing {
-            self.refresh_content_layout(true);
-        }
         let dialogs: Vec<EltId> = self
             .windows
             .iter()
             .filter(|(_, entry)| entry.on_screen && entry.controller.is_some())
             .map(|(&id, _)| id)
             .collect();
-        for id in dialogs {
-            self.layout_dialog_window(id, true);
+        if !dialogs.is_empty() {
+            // A presented dialog owns the keyboard and avoidance. Re-layout
+            // only the dialogs so the main content behind the modal stays put.
+            for id in dialogs {
+                let overlap = self
+                    .windows
+                    .get(&id)
+                    .and_then(|entry| entry.controller.as_ref())
+                    .and_then(|controller| controller.as_super().viewIfLoaded())
+                    .map(|view| self.keyboard_overlap(&view))
+                    .unwrap_or(0.0);
+                if overlap <= 0.0 {
+                    self.set_window_shift(id, 0.0);
+                }
+                self.layout_dialog_window(id, true);
+            }
+            if self.keyboard_frame.is_some() {
+                self.ensure_focused_visible();
+            } else if self.main_showing {
+                // Keyboard hid while the dialog is up: restore the main content
+                // area if an earlier keyboard state had shrunk it.
+                if let Some(main) = self.main_window_id() {
+                    self.set_window_shift(main, 0.0);
+                }
+                self.refresh_content_layout(true);
+            }
+            return;
+        }
+        if self.keyboard_overlap_for_root() <= 0.0 {
+            if let Some(main) = self.main_window_id() {
+                self.set_window_shift(main, 0.0);
+            }
+        }
+        if self.main_showing {
+            self.refresh_content_layout(true);
+        } else if self.keyboard_frame.is_some() {
+            self.ensure_focused_visible();
         }
     }
 
@@ -1717,16 +2172,11 @@ impl IosBackend {
         if !self.alive.load(Ordering::SeqCst) {
             return;
         }
-        let state = Arc::clone(&self.wake_state);
-        let context = Arc::into_raw(state) as *mut c_void;
-        // SAFETY: `_dispatch_main_q` is the process main queue and `context` is
-        // a leaked Arc pointer reclaimed by `wake_trampoline`.
-        let queue = unsafe { &_dispatch_main_q as *const c_void as *mut c_void };
-        unsafe { dispatch_async_f(queue, context, wake_trampoline) };
+        self.wake_state.signal();
     }
 
-    /// Force a fresh main-queue Tick even if the coalescing latch is set. Used
-    /// at modal boundaries so a dialog's initial drain and the main view's
+    /// Force a fresh main-run-loop Tick even if the coalescing latch is set.
+    /// Used at modal boundaries so a dialog's initial drain and the main view's
     /// post-dialog drain cannot be swallowed by an earlier pending wake.
     fn force_wake(&self) {
         if !self.alive.load(Ordering::SeqCst) {
@@ -1835,14 +2285,15 @@ impl Drop for IosBackend {
 
 impl IosBackend {
     fn drop_inner(&mut self) {
-        // No callback or queued main-queue block may reach the backend after
-        // this point.
+        // No callback or queued main-run-loop callout may reach the backend
+        // after this point.
         self.event_handler = None;
         self.alive.store(false, Ordering::SeqCst);
         match self.wake_state.backend.lock() {
             Ok(mut slot) => *slot = 0,
             Err(poisoned) => *poisoned.into_inner() = 0,
         }
+        self.wake_state.detach_source();
         let own_ptr = self as *mut IosBackend as usize;
         ACTIVE_BACKEND.with(|slot| {
             let mut slot = slot.borrow_mut();
@@ -2162,11 +2613,9 @@ impl Services for IosBackend {
             if state.pending.swap(true, Ordering::SeqCst) {
                 return;
             }
-            let context = Arc::into_raw(Arc::clone(&state)) as *mut c_void;
-            // SAFETY: main queue symbol plus a leaked Arc reclaimed by the
-            // trampoline.
-            let queue = unsafe { &_dispatch_main_q as *const c_void as *mut c_void };
-            unsafe { dispatch_async_f(queue, context, wake_trampoline) };
+            // The pre-created source is attached to the main run loop; the
+            // waker only uses the thread-safe signal + wake-up pair.
+            state.signal();
         })
     }
 
@@ -2182,9 +2631,10 @@ impl Services for IosBackend {
         let configured = self.windows.get_mut(&id).and_then(|entry| {
             let controller = entry.controller.clone()?;
             entry.on_screen = true;
-            Some((entry.content.clone(), controller, entry.size))
+            entry.keyboard_shift = 0.0;
+            Some((controller, entry.declared_size))
         });
-        let Some((content, controller, size)) = configured else {
+        let Some((controller, size)) = configured else {
             return false;
         };
         let Some(presenter) = self.top_presenter() else {
@@ -2195,7 +2645,7 @@ impl Services for IosBackend {
         };
         {
             let _busy = BackendBusyGuard::enter();
-            configure_dialog_content(&controller, &content, size, mtm);
+            configure_dialog_content(&controller, size, mtm);
             if controller.as_super().presentingViewController().is_some() {
                 if let Some(entry) = self.windows.get_mut(&id) {
                     entry.on_screen = false;
@@ -2229,7 +2679,7 @@ impl Services for IosBackend {
             self.apply_pending_focus();
         }
 
-        let mut tick = 0u32;
+        let started = CFAbsoluteTimeGetCurrent();
         let mut saw_presented = false;
         loop {
             let done = self
@@ -2260,7 +2710,7 @@ impl Services for IosBackend {
                     }
                 }
                 break;
-            } else if tick >= 50 {
+            } else if CFAbsoluteTimeGetCurrent() - started >= 0.5 {
                 // Presentation itself failed; do not spin forever.
                 for modal in &mut self.modals {
                     if modal.window == id && !modal.done {
@@ -2270,12 +2720,16 @@ impl Services for IosBackend {
                 }
                 break;
             }
-            dialogs::modal_slice(tick);
-            tick = tick.wrapping_add(1);
+            dialogs::modal_slice();
             if self.windows.contains_key(&id) && self.modals.iter().any(|m| m.window == id) {
                 self.layout_dialog_window(id, true);
             }
-            if self.pending_focus.is_some() && attached {
+            let has_window = controller
+                .as_super()
+                .viewIfLoaded()
+                .and_then(|view| view.window())
+                .is_some();
+            if self.pending_focus.is_some() && attached && has_window {
                 self.apply_pending_focus();
             }
         }
@@ -2288,11 +2742,12 @@ impl Services for IosBackend {
         let accepted = state.as_ref().is_some_and(|modal| modal.accepted);
         if let Some(entry) = self.windows.get_mut(&id) {
             entry.on_screen = false;
+            entry.keyboard_shift = 0.0;
         }
         dialogs::dismiss_controller(controller.as_super(), &presenter);
         // Re-post a wake after the dialog unwinds; the runner restores the main
-        // active view before this main-queue block runs, so worker messages sent
-        // to the main view during the modal are not stranded.
+        // active view before this main-run-loop wake callback runs, so worker
+        // messages sent to the main view during the modal are not stranded.
         self.force_wake();
         accepted
     }
@@ -2402,26 +2857,34 @@ impl Backend for IosBackend {
         if self.quitting || quit_requested() {
             return;
         }
-        // SAFETY: main queue symbol; callers/trampolines own their contexts.
-        let queue = unsafe { &_dispatch_main_q as *const c_void as *mut c_void };
+        // Delayed harness callouts are one-shot timers on the main run loop;
+        // these local owners cancel and free unfired timers on early exit.
+        let mut snapshot_timer = None;
+        let mut stress_timer = None;
         if let Some(path) = snapshot_path() {
-            let request = Box::into_raw(Box::new(SnapshotRequest {
-                backend: self as *mut Self as usize,
-                alive: Arc::clone(&self.alive),
-                path,
-            })) as *mut c_void;
-            unsafe {
-                let when = dispatch_time(0, 500_000_000);
-                dispatch_after_f(when, queue, request, snapshot_trampoline);
+            snapshot_timer = OneShotTimer::schedule(
+                0.5,
+                SnapshotRequest {
+                    backend: self as *mut Self as usize,
+                    alive: Arc::clone(&self.alive),
+                    path,
+                },
+                snapshot_trampoline,
+            );
+            if snapshot_timer.is_none() {
+                eprintln!("rsfusion: failed to schedule the snapshot main-run-loop timer");
             }
         } else if stress_mode() {
-            let request = Box::into_raw(Box::new(StressRequest {
-                backend: self as *mut Self as usize,
-                alive: Arc::clone(&self.alive),
-            })) as *mut c_void;
-            unsafe {
-                let when = dispatch_time(0, 500_000_000);
-                dispatch_after_f(when, queue, request, stress_trampoline);
+            stress_timer = OneShotTimer::schedule(
+                0.5,
+                StressRequest {
+                    backend: self as *mut Self as usize,
+                    alive: Arc::clone(&self.alive),
+                },
+                stress_trampoline,
+            );
+            if stress_timer.is_none() {
+                eprintln!("rsfusion: failed to schedule the stress main-run-loop timer");
             }
             // Exercise the cross-thread wake path while the main loop runs.
             let waker = self.waker();
@@ -2436,9 +2899,10 @@ impl Backend for IosBackend {
                 }
             });
         }
-        // Run the main run loop in nested, short slices so dispatch main-queue
-        // work (snapshot `dispatch_after`, cross-thread wakes, deferred UIKit
-        // callbacks) and UIKit event sources keep running. `kCFRunLoopCommonModes`
+        let _keep_timers = (snapshot_timer, stress_timer);
+        // Run the main run loop in nested, short slices so main-run-loop
+        // callouts (snapshot/stress/deferred timers and cross-thread wake
+        // source) and UIKit event sources keep running. `kCFRunLoopCommonModes`
         // is a pseudo-mode that CFRunLoopRunInMode rejects, but the default mode
         // is one of the common modes, so sources registered for common modes are
         // serviced here too. `CFRunLoopStop()` from `quit()` / the snapshot timer
@@ -2502,7 +2966,7 @@ fn snapshot_path() -> Option<PathBuf> {
 /// Optional lifecycle stress mode (`--rsfusion-ios-stress` or a non-empty
 /// `RSFUSION_IOS_STRESS` environment variable): wakes the backend from a worker
 /// thread for a short burst and then stops the loop, exercising queued wake
-/// blocks and teardown without changing normal runs.
+/// source signals and teardown without changing normal runs.
 fn stress_mode() -> bool {
     if std::env::args()
         .skip(1)

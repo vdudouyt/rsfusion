@@ -148,6 +148,9 @@ pub(super) fn apply(
                 _ if count > 0 => 0,
                 _ => -1,
             };
+            TAB_SELECTED.with(|stored| {
+                stored.borrow_mut().insert(id, selected);
+            });
             quiet(backend, || {
                 bar.removeAllSegments();
                 for (index, label) in tabs.iter().enumerate() {

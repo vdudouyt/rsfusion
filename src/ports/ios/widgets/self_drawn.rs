@@ -871,27 +871,15 @@ define_class!(
             let _retained_self = support::retain_receiver(self);
             guarded(
                 || CGRect::new(CGPoint::new(4.0, 4.0), CGSize::new(1.0, 18.0)),
-                || {
-                    let bounds = self.bounds();
-                    let y = (bounds.size.height - 22.0).max(4.0);
-                    let local = CGRect::new(CGPoint::new(4.0, y), CGSize::new(1.0, 18.0));
-                    // UIKit expects firstRectForRange in screen coordinates (for
-                    // IME candidate placement); convert local -> window -> screen.
-                    if let Some(window) = self.window() {
-                        let in_window = self.convertRect_toView(local, None);
-                        window.convertRect_toWindow(in_window, None)
-                    } else {
-                        local
-                    }
-                },
+                || local_caret_rect(self.bounds()),
             )
         }
 
         #[unsafe(method(caretRectForPosition:))]
         fn caret_rect_for_position(&self, _position: &UITextPosition) -> CGRect {
             guarded(
-                || CGRect::new(CGPoint::ZERO, CGSize::ZERO),
                 || CGRect::new(CGPoint::new(4.0, 4.0), CGSize::new(1.0, 18.0)),
+                || local_caret_rect(self.bounds()),
             )
         }
 
@@ -953,6 +941,15 @@ define_class!(
     unsafe impl NSObjectProtocol for SelfDrawnView {}
     unsafe impl UITextInputTraits for SelfDrawnView {}
 );
+
+/// Caret rectangle in the text input view's local coordinates. Both
+/// `caretRectForPosition:` and `firstRectForRange:` return view-local rects
+/// (UIKit converts them for IME placement itself); returning screen coordinates
+/// here would apply the window transform twice.
+fn local_caret_rect(bounds: CGRect) -> CGRect {
+    let y = (bounds.size.height - 22.0).max(4.0);
+    CGRect::new(CGPoint::new(4.0, y), CGSize::new(1.0, 18.0))
+}
 
 /// Small helper for value-returning native callbacks: catch panics and return
 /// a caller-supplied fallback instead of unwinding through Objective-C.

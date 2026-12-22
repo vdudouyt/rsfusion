@@ -121,6 +121,28 @@ define_class!(
                 });
             });
         }
+
+        #[unsafe(method(editingBegan:))]
+        fn editing_began(&self, _sender: &UITextField) {
+            let _retained_self = support::retain_receiver(self);
+            let id = self.ivars().id;
+            support::guard_callback(|| {
+                self.ivars().context.defer(move |backend| {
+                    backend.on_widget_focus_begin(id);
+                });
+            });
+        }
+
+        #[unsafe(method(editingEnded:))]
+        fn editing_ended(&self, _sender: &UITextField) {
+            let _retained_self = support::retain_receiver(self);
+            let id = self.ivars().id;
+            support::guard_callback(|| {
+                self.ivars().context.defer(move |backend| {
+                    backend.on_widget_focus_end(id);
+                });
+            });
+        }
     }
 
     unsafe impl NSObjectProtocol for SpinBoxTarget {}
@@ -225,6 +247,16 @@ pub(super) fn create(backend: &mut IosBackend, id: EltId, parent: &UIView) -> Re
             Some(&target),
             sel!(textEnded:),
             UIControlEvents::EditingDidEnd | UIControlEvents::EditingDidEndOnExit,
+        );
+        field.addTarget_action_forControlEvents(
+            Some(&target),
+            sel!(editingBegan:),
+            UIControlEvents::EditingDidBegin,
+        );
+        field.addTarget_action_forControlEvents(
+            Some(&target),
+            sel!(editingEnded:),
+            UIControlEvents::EditingDidEnd,
         );
         stepper.addTarget_action_forControlEvents(
             Some(&target),

@@ -10,10 +10,12 @@
 //! `UIDocumentPickerViewController` export requires an existing file and copies
 //! a placeholder before the caller has data to write. Instead, this adapter
 //! returns a unique writable path in the app's Documents directory (falling
-//! back to the temporary directory when Documents is unavailable). The caller
-//! writes the file there; the app can later share/export that URL with
-//! `UIDocumentPickerViewController`. The requested extension is used for the
-//! suggested filename.
+//! back to the temporary directory when Documents is unavailable) and
+//! atomically creates/reserves that empty file with `create_new` so concurrent
+//! saves cannot race for the same path. The caller writes the file there; the
+//! app can later share/export that URL with `UIDocumentPickerViewController`.
+//! The first extension from the filter is used for the suggested filename;
+//! when the filter provides no extension pattern, no extension is forced.
 //!
 //! Extension filters are parsed with the same `*.ext` tokenizer as the AppKit
 //! port. `UIDocumentPicker` takes UTIs rather than globs, so known groups are
@@ -122,14 +124,16 @@ pub(super) fn open(backend: &mut IosBackend, _title: &str, filter: &str) -> Opti
     Some(copied)
 }
 
-/// Return a unique writable sandbox path for the caller to write. iOS cannot
-/// hand back a future document-picker destination URL, so this deliberately
-/// avoids the misleading "export an empty placeholder" flow; see the module
-/// docs for the documented deviation.
+/// Atomically reserve and create a unique writable sandbox path for the caller
+/// to write. The file is created empty with `create_new`, so concurrent saves
+/// cannot select the same path. The first extension from `filter` suggests the
+/// filename extension; without a filter extension the filename has no forced
+/// extension. iOS cannot hand back a future document-picker destination URL, so
+/// this deliberately avoids the misleading "export an empty placeholder" flow;
+/// see the module docs for the documented deviation.
 pub(super) fn save(backend: &mut IosBackend, title: &str, filter: &str) -> Option<PathBuf> {
     let _ = backend;
     let extensions = parse_extensions(filter);
-    let extension = extensions.first().map_or("dat", String::as_str);
     let stem = {
         let cleaned: String = title
             .chars()
@@ -148,10 +152,13 @@ pub(super) fn save(backend: &mut IosBackend, title: &str, filter: &str) -> Optio
             trimmed.to_string()
         }
     };
-    let filename = format!("{stem}.{extension}");
+    let filename = match extensions.first() {
+        Some(extension) => format!("{stem}.{extension}"),
+        None => stem,
+    };
     let directory = documents_dir().unwrap_or_else(work_dir);
     std::fs::create_dir_all(&directory).ok()?;
-    Some(unique_path(&directory, &filename))
+    reserve_unique_path(&directory, &filename)
 }
 
 /// The app's Documents directory, the writable sandbox location exposed to the
@@ -251,8 +258,8 @@ fn work_dir() -> PathBuf {
     PathBuf::from(base).join("rsfusion-dialogs")
 }
 
-fn unique_path(dir: &Path, name: &str) -> PathBuf {
-    let mut clean: String = name
+fn sanitize_file_name(name: &str) -> String {
+    let clean: String = name
         .chars()
         .map(|c| match c {
             '/' | '\\' | '\0' => '_',
@@ -260,13 +267,17 @@ fn unique_path(dir: &Path, name: &str) -> PathBuf {
         })
         .collect();
     if clean.is_empty() || clean == "." || clean == ".." {
-        clean = "file".to_string();
+        "file".to_string()
+    } else {
+        clean
     }
-    let direct = dir.join(&clean);
-    if !direct.exists() {
-        return direct;
-    }
-    let path = Path::new(&clean);
+}
+
+fn split_candidate(clean: &str, counter: Option<u64>) -> String {
+    let Some(counter) = counter else {
+        return clean.to_string();
+    };
+    let path = Path::new(clean);
     let stem = path
         .file_stem()
         .map(|value| value.to_string_lossy().to_string())
@@ -274,17 +285,49 @@ fn unique_path(dir: &Path, name: &str) -> PathBuf {
     let ext = path
         .extension()
         .map(|value| value.to_string_lossy().to_string());
+    match &ext {
+        Some(ext) => format!("{stem}-{counter}.{ext}"),
+        None => format!("{stem}-{counter}"),
+    }
+}
+
+fn unique_path(dir: &Path, name: &str) -> PathBuf {
+    let clean = sanitize_file_name(name);
+    let direct = dir.join(&clean);
+    if !direct.exists() {
+        return direct;
+    }
     let mut counter = 1u64;
     loop {
-        let candidate_name = match &ext {
-            Some(ext) => format!("{stem}-{counter}.{ext}"),
-            None => format!("{stem}-{counter}"),
-        };
-        let candidate = dir.join(candidate_name);
+        let candidate = dir.join(split_candidate(&clean, Some(counter)));
         if !candidate.exists() {
             return candidate;
         }
         counter = counter.wrapping_add(1).max(1);
+    }
+}
+
+/// Atomically create a new empty file in `dir`, retrying with `-1`, `-2`, ...
+/// suffixes if a candidate already exists; an existing file is never reused.
+fn reserve_unique_path(dir: &Path, name: &str) -> Option<PathBuf> {
+    let clean = sanitize_file_name(name);
+    let mut counter: Option<u64> = None;
+    loop {
+        let candidate = dir.join(split_candidate(&clean, counter));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(_) => return Some(candidate),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                counter = Some(match counter {
+                    Some(value) => value.wrapping_add(1).max(1),
+                    None => 1,
+                });
+            }
+            Err(_) => return None,
+        }
     }
 }
 

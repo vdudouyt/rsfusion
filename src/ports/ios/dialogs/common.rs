@@ -7,7 +7,7 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_core_foundation::{
-    kCFRunLoopCommonModes, kCFRunLoopDefaultMode, CFRunLoop, CGPoint, CGRect, CGSize,
+    kCFRunLoopDefaultMode, CFAbsoluteTimeGetCurrent, CFRunLoop, CGPoint, CGRect, CGSize,
 };
 use objc2_foundation::{NSObject, NSObjectProtocol};
 use objc2_ui_kit::{
@@ -17,21 +17,22 @@ use objc2_ui_kit::{
 
 use super::super::{support, BackendBusyGuard};
 
-/// Single-slice spin used by all dialog loops. Running the inner run-loop pump
-/// inside a callback-depth scope prevents nested run loops from dropping retired
-/// ObjC receivers while their method frame is still on the stack.
-pub(super) fn slice(tick: u32) {
-    // SAFETY: these are immutable CoreFoundation mode constants; both refer to
-    // the main thread's run loop, which every dialog runs on.
-    let mode = unsafe {
-        if tick & 1 == 0 {
-            kCFRunLoopDefaultMode
-        } else {
-            kCFRunLoopCommonModes
-        }
-    };
+/// Run one short default-mode slice of the main run loop. Running the inner
+/// pump inside a callback-depth scope prevents nested run loops from dropping
+/// retired ObjC receivers while their method frame is still on the stack.
+/// `kCFRunLoopCommonModes` must never be passed to `run_in_mode`; the default
+/// mode is itself a common mode, so common-mode sources/timers are serviced.
+fn pump(seconds: f64, return_after_source_handled: bool) {
+    // SAFETY: `kCFRunLoopDefaultMode` is an immutable CoreFoundation mode
+    // constant for the main thread's run loop, which every dialog runs on.
+    let mode = unsafe { kCFRunLoopDefaultMode };
     let _scope = super::super::CallbackScope::enter();
-    CFRunLoop::run_in_mode(mode, 0.01, false);
+    CFRunLoop::run_in_mode(mode, seconds, return_after_source_handled);
+}
+
+/// Single default-mode slice used by all dialog loops.
+pub(super) fn slice() {
+    pump(0.01, false);
 }
 
 struct DismissObserverIvars {
@@ -77,7 +78,6 @@ pub(super) fn spin_presented(
     presenter: &UIViewController,
     done: &Cell<bool>,
 ) {
-    let mut tick = 0u32;
     let presented_by_presenter = || {
         presenter
             .presentedViewController()
@@ -87,12 +87,13 @@ pub(super) fn spin_presented(
     };
     let mut saw_presented =
         controller.presentingViewController().is_some() || presented_by_presenter();
-    let mut presenter_lost = 0u32;
+    let started = CFAbsoluteTimeGetCurrent();
+    let mut presenter_lost_since: Option<f64> = None;
     while !done.get() && !super::super::quit_requested() {
         let attached = controller.presentingViewController().is_some() || presented_by_presenter();
         if attached {
             saw_presented = true;
-            presenter_lost = 0;
+            presenter_lost_since = None;
         } else if saw_presented {
             // Externally dismissed: resolve as cancelled.
             done.set(true);
@@ -103,23 +104,23 @@ pub(super) fn spin_presented(
             .and_then(|view| view.window())
             .is_none()
         {
-            presenter_lost += 1;
-            if presenter_lost >= 3 {
+            let lost_at = *presenter_lost_since.get_or_insert_with(|| CFAbsoluteTimeGetCurrent());
+            if CFAbsoluteTimeGetCurrent() - lost_at >= 0.03 {
                 done.set(true);
                 break;
             }
         } else {
-            presenter_lost = 0;
+            presenter_lost_since = None;
         }
-        if !saw_presented && tick >= 50 {
+        let now = CFAbsoluteTimeGetCurrent();
+        if !saw_presented && now - started >= 0.5 {
             // The presentation never took effect (invalid presenter, missing
             // window, ...); do not hang waiting for a completion that will not
             // arrive.
             done.set(true);
             break;
         }
-        slice(tick);
-        tick = tick.wrapping_add(1);
+        slice();
     }
 }
 
@@ -182,14 +183,15 @@ pub(super) fn dismiss_controller(controller: &UIViewController, presenter: &UIVi
     if controller.presentingViewController().is_some() {
         controller.dismissViewControllerAnimated_completion(false, None);
     }
-    // SAFETY: immutable CoreFoundation mode constant.
-    let mode = unsafe { kCFRunLoopDefaultMode };
+    let started = CFAbsoluteTimeGetCurrent();
     for _ in 0..20 {
-        if presenter.presentedViewController().is_none() || super::super::quit_requested() {
+        if presenter.presentedViewController().is_none()
+            || super::super::quit_requested()
+            || CFAbsoluteTimeGetCurrent() - started >= 0.1
+        {
             break;
         }
-        let _scope = super::super::CallbackScope::enter();
-        CFRunLoop::run_in_mode(mode, 0.005, true);
+        pump(0.005, true);
     }
 }
 
@@ -199,10 +201,7 @@ pub(super) fn pump_once() {
     if super::super::quit_requested() {
         return;
     }
-    // SAFETY: immutable CoreFoundation mode constant.
-    let mode = unsafe { kCFRunLoopDefaultMode };
-    let _scope = super::super::CallbackScope::enter();
-    CFRunLoop::run_in_mode(mode, 0.001, true);
+    pump(0.001, true);
 }
 
 /// Anchor an action sheet's iPad popover to the presenter's content view. On

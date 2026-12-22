@@ -73,7 +73,7 @@ impl CallbackContext {
     }
 
     /// Run `f` now when no short backend call is active, otherwise queue it on
-    /// the backend's deferred main-queue queue with an alive check. Used for
+    /// the backend's deferred main-run-loop queue with an alive check. Used for
     /// callbacks UIKit can invoke synchronously from inside a backend call
     /// (focus changes, layout, keyboard notifications, trait changes).
     pub(super) fn defer(&self, f: impl FnOnce(&mut IosBackend) + 'static) -> bool {

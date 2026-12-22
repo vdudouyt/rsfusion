@@ -1008,6 +1008,7 @@ pub(super) fn forget(backend: &mut IosBackend, id: EltId) {
         }
         for row_view in &state.row_views {
             row_view.removeFromSuperview();
+            super::super::retire_native_object(row_view.clone());
         }
         if let Some(header) = &state.header_view {
             header.removeFromSuperview();

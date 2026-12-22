@@ -6,6 +6,10 @@
 //! action handler is a `block2::RcBlock` guarded by `catch_unwind`; it writes
 //! its outcome into an `Rc<Cell<…>>` slot and sets the `done` flag that the
 //! nested run loop waits on.
+//!
+//! `input_int` ignores its `step` argument: `UIAlertController` has no stepper
+//! accessory, so the typed integer is parsed directly and clamped to
+//! `min..=max` (the AppKit/Qt ports expose the stepper increment).
 
 use std::cell::{Cell, RefCell};
 use std::ptr::NonNull;
@@ -157,6 +161,9 @@ pub(super) fn text(
     value
 }
 
+/// Single-field integer prompt. The alert has no stepper accessory, so `step`
+/// is intentionally ignored; the entered value is parsed and clamped to
+/// `min..=max`.
 pub(super) fn int(
     backend: &mut IosBackend,
     title: &str,
@@ -166,6 +173,8 @@ pub(super) fn int(
     max: i64,
     step: i64,
 ) -> Option<i64> {
+    // UIAlertController has no stepper; `step` only affects native stepper
+    // increments in the AppKit/Qt ports.
     let _ = step;
     let Some(presenter) = backend.top_presenter() else {
         return None;

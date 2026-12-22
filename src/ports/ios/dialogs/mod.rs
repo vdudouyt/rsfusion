@@ -188,9 +188,9 @@ pub(super) fn close_progress_dialogs() {
     progress::close_all();
 }
 
-/// One short slice of the main run loop for the custom modal dialog loop.
-pub(super) fn modal_slice(tick: u32) {
-    common::slice(tick);
+/// One short default-mode slice of the main run loop for custom modal dialogs.
+pub(super) fn modal_slice() {
+    common::slice();
 }
 
 /// Dismiss a modal controller without animation and wait briefly for UIKit to

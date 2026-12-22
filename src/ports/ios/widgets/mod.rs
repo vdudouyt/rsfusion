@@ -5,9 +5,21 @@
 //! window-absolute (top-left) rectangles in points.
 
 pub(super) mod button;
+mod check_box;
 mod container;
+mod group_box;
+mod h_line;
+mod hyperlink;
+mod image;
 mod placeholder;
+mod progress_bar;
+mod radio_button;
+mod slider;
+mod spacer;
 mod text;
+mod text_area;
+mod text_field;
+mod v_line;
 mod window;
 
 use super::IosBackend;
@@ -20,7 +32,7 @@ use objc2_core_foundation::{CGFloat, CGSize};
 use objc2_foundation::{NSAttributedStringKey, NSDictionary};
 use objc2_ui_kit::{
     NSFontAttributeName, NSStringDrawing, UIButton, UIFont, UIFontWeightBold, UIFontWeightRegular,
-    UILabel, UIView,
+    UILabel, UITextField, UIView,
 };
 
 pub(super) fn create_window(backend: &mut IosBackend, id: EltId) {
@@ -38,29 +50,27 @@ pub(super) fn create(
         WidgetKind::Container => container::create(backend, id, parent),
         WidgetKind::Button => button::create(backend, id, parent),
         WidgetKind::Text => text::create(backend, id, parent),
+        WidgetKind::TextField => text_field::create(backend, id, parent),
+        WidgetKind::TextArea => text_area::create(backend, id, parent),
+        WidgetKind::CheckBox => check_box::create(backend, id, parent),
+        WidgetKind::RadioButton => radio_button::create(backend, id, parent),
+        WidgetKind::ProgressBar => progress_bar::create(backend, id, parent),
+        WidgetKind::Image => image::create(backend, id, parent),
+        WidgetKind::Slider => slider::create(backend, id, parent),
+        WidgetKind::Hyperlink => hyperlink::create(backend, id, parent),
+        WidgetKind::GroupBox => group_box::create(backend, id, parent),
+        WidgetKind::HLine => h_line::create(backend, id, parent),
+        WidgetKind::VLine => v_line::create(backend, id, parent),
+        WidgetKind::Spacer => spacer::create(backend, id, parent),
         // Placeholders until their native UIKit implementations land:
-        // TextField, TextArea, Table, ComboBox, CheckBox, ProgressBar, TabBar,
-        // Image, Slider, RadioButton, SpinBox, Hyperlink, DatePicker, ListBox,
-        // GroupBox, HLine, VLine, Spacer, SelfDrawn, Splitter, Tree,
-        // RichTextArea, DoubleSpinBox, ScrollBar, TimePicker.
-        WidgetKind::TextField
-        | WidgetKind::TextArea
-        | WidgetKind::Table
+        // Table, ComboBox, TabBar, SpinBox, DatePicker, ListBox, SelfDrawn,
+        // Splitter, Tree, RichTextArea, DoubleSpinBox, ScrollBar, TimePicker.
+        WidgetKind::Table
         | WidgetKind::ComboBox
-        | WidgetKind::CheckBox
-        | WidgetKind::ProgressBar
         | WidgetKind::TabBar
-        | WidgetKind::Image
-        | WidgetKind::Slider
-        | WidgetKind::RadioButton
         | WidgetKind::SpinBox
-        | WidgetKind::Hyperlink
         | WidgetKind::DatePicker
         | WidgetKind::ListBox
-        | WidgetKind::GroupBox
-        | WidgetKind::HLine
-        | WidgetKind::VLine
-        | WidgetKind::Spacer
         | WidgetKind::SelfDrawn
         | WidgetKind::Splitter
         | WidgetKind::Tree
@@ -81,10 +91,41 @@ pub(super) fn apply(
     match backend.kind_of(id) {
         Some(WidgetKind::Button) => button::apply(backend, id, view, prop, value),
         Some(WidgetKind::Text) => text::apply(backend, id, view, prop, value),
+        Some(WidgetKind::TextField) => text_field::apply(backend, id, view, prop, value),
+        Some(WidgetKind::TextArea) => text_area::apply(backend, id, view, prop, value),
         Some(WidgetKind::Container) => container::apply(backend, id, view, prop, value),
+        Some(WidgetKind::CheckBox) => check_box::apply(backend, id, view, prop, value),
+        Some(WidgetKind::RadioButton) => radio_button::apply(backend, id, view, prop, value),
+        Some(WidgetKind::ProgressBar) => progress_bar::apply(backend, id, view, prop, value),
+        Some(WidgetKind::Slider) => slider::apply(backend, id, view, prop, value),
+        Some(WidgetKind::Hyperlink) => hyperlink::apply(backend, id, view, prop, value),
+        Some(WidgetKind::Image) => image::apply(backend, id, view, prop, value),
+        Some(WidgetKind::GroupBox) => group_box::apply(backend, id, view, prop, value),
+        Some(WidgetKind::HLine) => h_line::apply(backend, id, view, prop, value),
+        Some(WidgetKind::VLine) => v_line::apply(backend, id, view, prop, value),
+        Some(WidgetKind::Spacer) => spacer::apply(backend, id, view, prop, value),
         // Placeholders and Window nodes fall through to the shared handler.
         Some(_) | None => false,
     }
+}
+
+/// Re-assert a text field's stored selection when editing begins.
+pub(super) fn reapply_text_field_selection(backend: &IosBackend, id: EltId, field: &UITextField) {
+    text_field::reapply_selection(backend, id, field);
+}
+
+/// Drop per-widget side-table entries when a node is destroyed.
+pub(super) fn forget_widget(id: EltId) {
+    image::forget(id);
+    hyperlink::forget(id);
+    radio_button::forget(id);
+}
+
+/// Clear every widget side table when the backend shuts down.
+pub(super) fn clear_side_tables() {
+    image::clear();
+    hyperlink::clear();
+    radio_button::clear();
 }
 
 /// Widget-specific measurement; returning `None` lets the backend fall back to
@@ -106,6 +147,14 @@ pub(super) fn query(
             let size = label.sizeThatFits(CGSize::new(10_000.0, 10_000.0));
             size_of(size, what)
         }
+        Some(WidgetKind::TextField) => text_field::query(backend, id, view, what),
+        Some(WidgetKind::TextArea) => text_area::query(backend, id, view, what),
+        Some(WidgetKind::CheckBox) => check_box::query(backend, id, view, what),
+        Some(WidgetKind::RadioButton) => radio_button::query(backend, id, view, what),
+        Some(WidgetKind::Slider) => slider::query(backend, id, view, what),
+        Some(WidgetKind::ProgressBar) => progress_bar::query(backend, id, view, what),
+        Some(WidgetKind::Hyperlink) => hyperlink::query(backend, id, view, what),
+        Some(WidgetKind::Image) => image::query(backend, id, view, what),
         _ => None,
     }
 }

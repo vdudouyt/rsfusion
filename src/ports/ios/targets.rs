@@ -11,7 +11,8 @@ use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_foundation::{NSDictionary, NSObject, NSObjectProtocol};
 use objc2_ui_kit::{
-    UIApplication, UIApplicationDelegate, UIApplicationLaunchOptionsKey, UIViewController,
+    UIApplication, UIApplicationDelegate, UIApplicationLaunchOptionsKey, UIScrollViewDelegate,
+    UISlider, UISwitch, UITextField, UITextView, UITextViewDelegate, UIViewController,
 };
 
 use super::{support, IosBackend};
@@ -105,6 +106,243 @@ impl ActionTarget {
         self.ivars().context.clear();
     }
 }
+
+/// The type-erased handle the backend keeps for every native callback object.
+/// UIKit delegates, targets and actions are unretained/weak, so the backend owns
+/// them and clears their backend pointer when the widget or backend goes away.
+pub(super) trait BackendCallback {
+    fn callback_ptr(&self) -> usize;
+    fn attach_backend(&self, backend: *mut IosBackend);
+    fn detach_backend(&self);
+}
+
+macro_rules! impl_backend_callback {
+    ($ty:ty) => {
+        impl BackendCallback for Retained<$ty> {
+            fn callback_ptr(&self) -> usize {
+                Retained::as_ptr(self) as usize
+            }
+
+            fn attach_backend(&self, backend: *mut IosBackend) {
+                self.set_backend(backend);
+            }
+
+            fn detach_backend(&self) {
+                self.clear_backend();
+            }
+        }
+    };
+}
+
+impl_backend_callback!(ActionTarget);
+
+// Reports `UITextField` edits made through `UIControlEvents::EditingChanged`.
+define_class!(
+    /// The `EditingChanged` target of a text field.
+    // SAFETY: NSObject has no subclassing requirements, the class has no `Drop`,
+    // and UIKit drives the action on the main thread.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = TargetIvars]
+    pub(super) struct TextChangedTarget;
+
+    impl TextChangedTarget {
+        #[unsafe(method(textChanged:))]
+        fn text_changed(&self, sender: &UITextField) {
+            let object = self as *const Self as usize;
+            support::guard_callback(|| {
+                let text = sender
+                    .text()
+                    .map(|text| text.to_string())
+                    .unwrap_or_default();
+                self.ivars().context.with(|backend| {
+                    if backend.is_echoing() {
+                        return;
+                    }
+                    backend.fire_target_event(object, Event::TextChanged(text));
+                });
+            });
+        }
+
+        #[unsafe(method(editingDidBegin:))]
+        fn editing_began(&self, sender: &UITextField) {
+            let object = self as *const Self as usize;
+            support::guard_callback(|| {
+                self.ivars().context.with(|backend| {
+                    if let Some(id) = backend.id_of_target(object) {
+                        super::widgets::reapply_text_field_selection(backend, id, sender);
+                    }
+                });
+            });
+        }
+    }
+
+    unsafe impl NSObjectProtocol for TextChangedTarget {}
+);
+
+impl TextChangedTarget {
+    pub(super) fn new(mtm: MainThreadMarker, backend: *mut IosBackend) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(TargetIvars {
+            context: CallbackContext::new(backend),
+        });
+        unsafe { msg_send![super(this), init] }
+    }
+
+    pub(super) fn set_backend(&self, backend: *mut IosBackend) {
+        self.ivars().context.set(backend);
+    }
+
+    pub(super) fn clear_backend(&self) {
+        self.ivars().context.clear();
+    }
+}
+
+impl_backend_callback!(TextChangedTarget);
+
+define_class!(
+    /// The `ValueChanged` target of a check box's switch.
+    // SAFETY: NSObject has no subclassing requirements, the class has no `Drop`,
+    // and UIKit drives the action on the main thread.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = TargetIvars]
+    pub(super) struct CheckBoxTarget;
+
+    impl CheckBoxTarget {
+        #[unsafe(method(checkBoxChanged:))]
+        fn toggled(&self, sender: &UISwitch) {
+            let object = self as *const Self as usize;
+            support::guard_callback(|| {
+                let checked = sender.isOn();
+                self.ivars().context.with(|backend| {
+                    if backend.is_echoing() {
+                        return;
+                    }
+                    backend.fire_target_event(object, Event::CheckToggled(checked));
+                });
+            });
+        }
+    }
+
+    unsafe impl NSObjectProtocol for CheckBoxTarget {}
+);
+
+impl CheckBoxTarget {
+    pub(super) fn new(mtm: MainThreadMarker, backend: *mut IosBackend) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(TargetIvars {
+            context: CallbackContext::new(backend),
+        });
+        unsafe { msg_send![super(this), init] }
+    }
+
+    pub(super) fn set_backend(&self, backend: *mut IosBackend) {
+        self.ivars().context.set(backend);
+    }
+
+    pub(super) fn clear_backend(&self) {
+        self.ivars().context.clear();
+    }
+}
+
+impl_backend_callback!(CheckBoxTarget);
+
+define_class!(
+    /// The `ValueChanged` target of a slider.
+    // SAFETY: NSObject has no subclassing requirements, the class has no `Drop`,
+    // and UIKit drives the action on the main thread.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = TargetIvars]
+    pub(super) struct SliderTarget;
+
+    impl SliderTarget {
+        #[unsafe(method(sliderChanged:))]
+        fn value_changed(&self, sender: &UISlider) {
+            let object = self as *const Self as usize;
+            support::guard_callback(|| {
+                // The widget model is integral, matching the AppKit and Qt5
+                // slider ports, so the continuous float value is rounded.
+                let value = sender.value().round() as i64;
+                self.ivars().context.with(|backend| {
+                    if backend.is_echoing() {
+                        return;
+                    }
+                    backend.fire_target_event(object, Event::ValueChanged(value));
+                });
+            });
+        }
+    }
+
+    unsafe impl NSObjectProtocol for SliderTarget {}
+);
+
+impl SliderTarget {
+    pub(super) fn new(mtm: MainThreadMarker, backend: *mut IosBackend) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(TargetIvars {
+            context: CallbackContext::new(backend),
+        });
+        unsafe { msg_send![super(this), init] }
+    }
+
+    pub(super) fn set_backend(&self, backend: *mut IosBackend) {
+        self.ivars().context.set(backend);
+    }
+
+    pub(super) fn clear_backend(&self) {
+        self.ivars().context.clear();
+    }
+}
+
+impl_backend_callback!(SliderTarget);
+
+define_class!(
+    /// Reports every user edit in a text area as `Event::TextChanged`.
+    // SAFETY: NSObject has no subclassing requirements and the class has no
+    // `Drop`; the protocols require main-thread-only use, which it declares.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = TargetIvars]
+    pub(super) struct TextAreaDelegate;
+
+    impl TextAreaDelegate {
+        #[unsafe(method(textViewDidChange:))]
+        fn text_changed(&self, text_view: &UITextView) {
+            let object = self as *const Self as usize;
+            support::guard_callback(|| {
+                let text = text_view.text().to_string();
+                self.ivars().context.with(|backend| {
+                    if backend.is_echoing() {
+                        return;
+                    }
+                    backend.fire_target_event(object, Event::TextChanged(text));
+                });
+            });
+        }
+    }
+
+    unsafe impl NSObjectProtocol for TextAreaDelegate {}
+    unsafe impl UIScrollViewDelegate for TextAreaDelegate {}
+    unsafe impl UITextViewDelegate for TextAreaDelegate {}
+);
+
+impl TextAreaDelegate {
+    pub(super) fn new(mtm: MainThreadMarker, backend: *mut IosBackend) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(TargetIvars {
+            context: CallbackContext::new(backend),
+        });
+        unsafe { msg_send![super(this), init] }
+    }
+
+    pub(super) fn set_backend(&self, backend: *mut IosBackend) {
+        self.ivars().context.set(backend);
+    }
+
+    pub(super) fn clear_backend(&self) {
+        self.ivars().context.clear();
+    }
+}
+
+impl_backend_callback!(TextAreaDelegate);
 
 pub(super) struct ControllerIvars {
     context: CallbackContext,

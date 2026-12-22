@@ -6,7 +6,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
 use objc2_foundation::NSString;
-use objc2_ui_kit::{UIColor, UIView};
+use objc2_ui_kit::{NSTextAlignment, UIColor, UIView};
 
 /// An `NSString` for a Rust string.
 pub(super) fn ns_string(text: &str) -> Retained<NSString> {
@@ -64,6 +64,28 @@ pub(super) fn fallback_query(kind: Option<WidgetKind>, what: QueryKind) -> (i32,
             _ => (40, 20),
         },
     }
+}
+
+/// Parse the portable `left`/`right`/`center` alignment spelling.
+pub(super) fn parse_alignment(value: &str) -> NSTextAlignment {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "center" | "centre" => NSTextAlignment::Center,
+        "right" | "end" => NSTextAlignment::Right,
+        "natural" => NSTextAlignment::Natural,
+        _ => NSTextAlignment::Left,
+    }
+}
+
+/// The pixel dimensions in a PNG's IHDR chunk. Embedded icons are PNGs, and
+/// UIKit's `UIImage` does not expose the pixel dimensions of a 1x bitmap.
+pub(super) fn png_pixels(bytes: &[u8]) -> Option<(u32, u32)> {
+    const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+    if bytes.len() < 24 || &bytes[..8] != SIGNATURE || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let width = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+    let height = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+    Some((width, height))
 }
 
 /// The frame a single-line label should occupy inside the cell the layout gave

@@ -31,8 +31,9 @@ use objc2::{ClassType, MainThreadMarker};
 use objc2_core_foundation::{CFRunLoop, CGFloat, CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSData, NSString, NSURL};
 use objc2_ui_kit::{
-    UIApplication, UIButton, UIButtonConfiguration, UIButtonType, UIColor, UIControl,
-    UIGraphicsImageRenderer, UIGraphicsImageRendererContext, UILabel, UIPasteboard, UIScreen,
+    NSObjectUIAccessibility, UIApplication, UIButton, UIButtonConfiguration, UIButtonType, UIColor,
+    UIControl, UIControlContentHorizontalAlignment, UIControlState, UIGraphicsImageRenderer,
+    UIGraphicsImageRendererContext, UILabel, UIPasteboard, UIScreen, UITextField, UITextView,
     UITraitCollection, UIUserInterfaceStyle, UIView, UIViewController, UIWindow,
 };
 use std::cell::RefCell;
@@ -100,11 +101,20 @@ pub struct IosBackend {
     /// Last text sent to each widget, kept for future text controls and to
     /// avoid redundant writes to labels/buttons.
     texts: HashMap<EltId, String>,
-    /// Native target/action objects kept alive while their widget exists;
-    /// `UIControl`'s target property is unretained.
-    targets: HashMap<EltId, Vec<Retained<targets::ActionTarget>>>,
+    /// Native targets/delegates kept alive while their widget exists;
+    /// `UIControl` targets and UIKit delegates are unretained.
+    targets: HashMap<EltId, Vec<Box<dyn targets::BackendCallback>>>,
     /// The node each retained target belongs to, keyed by its address.
     object_ids: HashMap<usize, EltId>,
+    /// Set while a programmatic text write runs, so a field's callback does
+    /// not report the echo back as a user edit.
+    suppress_echo: bool,
+    /// The selection each text field was last told to show. Kept because the
+    /// model's text can arrive after `selrange=`, and setting text drops the
+    /// native selection.
+    sel_ranges: HashMap<EltId, SelRange>,
+    /// A `focus` request waiting for its window to be shown.
+    pending_focus: Option<EltId>,
     event_handler: Option<Box<dyn FnMut(&mut IosBackend, EltId, Event)>>,
     pending_outbound: Vec<OutboundUpdate>,
     wake_state: Arc<WakeState>,
@@ -387,6 +397,9 @@ impl IosBackend {
             texts: HashMap::new(),
             targets: HashMap::new(),
             object_ids: HashMap::new(),
+            suppress_echo: false,
+            sel_ranges: HashMap::new(),
+            pending_focus: None,
             event_handler: None,
             pending_outbound: Vec::new(),
             wake_state: Arc::new(WakeState {
@@ -410,12 +423,16 @@ impl IosBackend {
         self.kinds.get(&id).copied()
     }
 
-    /// Keep a native target/action object alive for `id` and teach the callback
-    /// dispatcher which node it belongs to.
-    fn retain_target(&mut self, id: EltId, target: Retained<targets::ActionTarget>) {
-        let ptr = Retained::as_ptr(&target) as usize;
+    /// Keep a native target/delegate object alive for `id` and teach the
+    /// callback dispatcher which node it belongs to.
+    fn retain_target<T: targets::BackendCallback + 'static>(&mut self, id: EltId, target: T) {
+        let ptr = target.callback_ptr();
         self.object_ids.insert(ptr, id);
-        self.targets.entry(id).or_default().push(target);
+        self.targets.entry(id).or_default().push(Box::new(target));
+    }
+
+    pub(crate) fn is_echoing(&self) -> bool {
+        self.suppress_echo
     }
 
     /// The node a retained target belongs to, for callbacks that only carry the
@@ -444,6 +461,53 @@ impl IosBackend {
     pub fn fire_target_event(&mut self, object: usize, event: Event) {
         if let Some(id) = self.id_of_target(object) {
             self.fire_event(id, event);
+        }
+    }
+
+    /// The responder behind a widget: text areas and composite controls keep
+    /// their editable view in a child, so unwrap to the view UIKit accepts.
+    fn focus_target(&self, view: &Retained<UIView>) -> Retained<UIView> {
+        if view.downcast_ref::<UITextField>().is_some()
+            || view.downcast_ref::<UITextView>().is_some()
+        {
+            return view.clone();
+        }
+        let subviews = view.subviews();
+        for index in 0..subviews.count() {
+            let child = subviews.objectAtIndex(index);
+            if child.downcast_ref::<UITextField>().is_some()
+                || child.downcast_ref::<UITextView>().is_some()
+            {
+                return child;
+            }
+        }
+        view.clone()
+    }
+
+    fn focus_widget(&mut self, id: EltId) {
+        let Some(view) = self.widgets.get(&id).cloned() else {
+            return;
+        };
+        let responder = self.focus_target(&view);
+        let _ = responder.becomeFirstResponder();
+    }
+
+    fn view_window_on_screen(&self, view: &UIView) -> bool {
+        let Some(window) = view.window() else {
+            return false;
+        };
+        let ptr = Retained::as_ptr(&window) as usize;
+        self.windows
+            .values()
+            .any(|entry| entry.on_screen && Retained::as_ptr(&entry.window) as usize == ptr)
+    }
+
+    fn apply_pending_focus(&mut self) {
+        let Some(id) = self.pending_focus.take() else {
+            return;
+        };
+        if self.widgets.contains_key(&id) {
+            self.focus_widget(id);
         }
     }
 
@@ -521,6 +585,15 @@ impl IosBackend {
     }
 
     fn destroy_widget(&mut self, id: EltId) {
+        // Detach callbacks before tearing the view down: a late native action
+        // must not re-enter a backend whose widget is gone.
+        if let Some(objects) = self.targets.remove(&id) {
+            for object in objects {
+                let ptr = object.callback_ptr();
+                object.detach_backend();
+                self.object_ids.remove(&ptr);
+            }
+        }
         let was_window = self.kinds.get(&id) == Some(&WidgetKind::Window);
         if was_window {
             if let Some(entry) = self.windows.remove(&id) {
@@ -536,14 +609,12 @@ impl IosBackend {
         }
         self.kinds.remove(&id);
         self.texts.remove(&id);
+        self.sel_ranges.remove(&id);
         self.window_of.remove(&id);
-        if let Some(objects) = self.targets.remove(&id) {
-            for object in objects {
-                let ptr = Retained::as_ptr(&object) as usize;
-                object.clear_backend();
-                self.object_ids.remove(&ptr);
-            }
+        if self.pending_focus == Some(id) {
+            self.pending_focus = None;
         }
+        widgets::forget_widget(id);
     }
 
     fn apply_prop(&mut self, id: EltId, prop: PropKind, value: PropValue) {
@@ -600,12 +671,40 @@ impl IosBackend {
             (PropKind::Enabled, PropValue::Bool(enabled)) => {
                 if let Some(control) = view.downcast_ref::<UIControl>() {
                     control.setEnabled(*enabled);
+                } else if let Some(text_view) = view.downcast_ref::<UITextView>() {
+                    text_view.setEditable(*enabled);
+                    text_view.setSelectable(*enabled);
+                    text_view.setUserInteractionEnabled(*enabled);
+                } else if let Some(label) = view.downcast_ref::<UILabel>() {
+                    label.setEnabled(*enabled);
                 } else {
                     view.setUserInteractionEnabled(*enabled);
                 }
             }
             (PropKind::Visible, PropValue::Bool(visible)) => {
                 view.setHidden(!visible);
+            }
+            (PropKind::FgColor, PropValue::Color(color)) => {
+                let ui_color = if *color == Color::Inherit {
+                    None
+                } else {
+                    Some(support::ui_color(*color))
+                };
+                if let Some(label) = view.downcast_ref::<UILabel>() {
+                    // SAFETY: main-thread UIKit call; UILabel has no locking.
+                    unsafe { label.setTextColor(ui_color.as_deref()) };
+                } else if let Some(field) = view.downcast_ref::<UITextField>() {
+                    field.setTextColor(ui_color.as_deref());
+                } else if let Some(text_view) = view.downcast_ref::<UITextView>() {
+                    text_view.setTextColor(ui_color.as_deref());
+                } else if let Some(button) = view.downcast_ref::<UIButton>() {
+                    if let Some(config) = button.configuration() {
+                        config.setBaseForegroundColor(ui_color.as_deref());
+                        button.setConfiguration(Some(&config));
+                    } else {
+                        button.setTitleColor_forState(ui_color.as_deref(), UIControlState::Normal);
+                    }
+                }
             }
             (PropKind::BgColor, PropValue::Color(color)) => {
                 if *color == Color::Inherit {
@@ -614,8 +713,50 @@ impl IosBackend {
                     view.setBackgroundColor(Some(&support::ui_color(*color)));
                 }
             }
-            (PropKind::Tooltip, PropValue::Text(_)) => {
-                // Accessibility/tooltip mapping is a later pass.
+            (PropKind::Align, PropValue::Text(align)) => {
+                let text_alignment = support::parse_alignment(align);
+                if let Some(label) = view.downcast_ref::<UILabel>() {
+                    label.setTextAlignment(text_alignment);
+                } else if let Some(field) = view.downcast_ref::<UITextField>() {
+                    field.setTextAlignment(text_alignment);
+                } else if let Some(text_view) = view.downcast_ref::<UITextView>() {
+                    text_view.setTextAlignment(text_alignment);
+                } else if let Some(control) = view.downcast_ref::<UIControl>() {
+                    let horizontal = match align.trim().to_ascii_lowercase().as_str() {
+                        "center" | "centre" => UIControlContentHorizontalAlignment::Center,
+                        "right" | "end" => UIControlContentHorizontalAlignment::Right,
+                        _ => UIControlContentHorizontalAlignment::Left,
+                    };
+                    control.setContentHorizontalAlignment(horizontal);
+                }
+            }
+            (PropKind::Tooltip, PropValue::Text(text)) => {
+                if let Some(control) = view.downcast_ref::<UIControl>() {
+                    control.setToolTip(Some(&support::ns_string(text)));
+                }
+                view.setAccessibilityHint(Some(&support::ns_string(text)), self.mtm);
+            }
+            (PropKind::Focus, PropValue::Bool(focused)) => {
+                if !matches!(
+                    kind,
+                    WidgetKind::Window | WidgetKind::Container | WidgetKind::Spacer
+                ) {
+                    if *focused {
+                        if self.view_window_on_screen(&view) {
+                            self.focus_widget(id);
+                        } else {
+                            self.pending_focus = Some(id);
+                        }
+                    } else {
+                        if self.pending_focus == Some(id) {
+                            self.pending_focus = None;
+                        }
+                        let responder = self.focus_target(&view);
+                        if responder.isFirstResponder() {
+                            let _ = responder.resignFirstResponder();
+                        }
+                    }
+                }
             }
             _ => {}
         }
@@ -724,9 +865,10 @@ impl Drop for IosBackend {
         // Detach every callback object before its storage goes away.
         for objects in self.targets.values() {
             for object in objects {
-                object.clear_backend();
+                object.detach_backend();
             }
         }
+        widgets::clear_side_tables();
         self.root_controller.clear_backend();
         for entry in self.windows.values() {
             entry.window.setHidden(true);
@@ -1024,7 +1166,7 @@ impl Backend for IosBackend {
         self.root_controller.set_backend(ptr);
         for objects in self.targets.values() {
             for object in objects {
-                object.set_backend(ptr);
+                object.attach_backend(ptr);
             }
         }
         match self.wake_state.backend.lock() {
@@ -1049,6 +1191,7 @@ impl Backend for IosBackend {
         }
         self.refresh_content_layout(false);
         self.main_showing = true;
+        self.apply_pending_focus();
     }
 
     fn run_event_loop(&mut self) {

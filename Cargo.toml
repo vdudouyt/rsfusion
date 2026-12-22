@@ -95,20 +95,27 @@ objc2-core-foundation = { version = "0.3.2", features = [
     "CFCGTypes",
     "CFRunLoop",
 ] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
+    "objc2-core-graphics",
+] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSArray",
     "NSAttributedString",
     "NSData",
     "NSDictionary",
     "NSObject",
+    "NSRange",
     "NSString",
     "NSURL",
+    "NSValue",
     "std",
 ] }
 objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "block2",
     "std",
     "objc2-core-foundation",
+    "objc2-core-graphics",
+    "objc2-quartz-core",
     "NSAttributedString",
     "NSStringDrawing",
     "NSText",
@@ -122,15 +129,26 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "UIGeometry",
     "UIGraphicsImageRenderer",
     "UIGraphicsRenderer",
+    "UIImage",
+    "UIImageView",
     "UIInterface",
     "UILabel",
     "UIPasteboard",
+    "UIProgressView",
     "UIResponder",
     "UIScreen",
+    "UIScrollView",
+    "UISlider",
+    "UISwitch",
+    "UITextField",
+    "UITextInput",
+    "UITextInputTraits",
+    "UITextView",
     "UITraitCollection",
     "UIView",
     "UIViewController",
     "UIWindow",
+    "UIAccessibility",
 ] }
 
 # The Win32 port's native dependencies. The `windows` crate gives the generated

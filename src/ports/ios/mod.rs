@@ -626,7 +626,7 @@ impl IosBackend {
         if self.pending_focus == Some(id) {
             self.pending_focus = None;
         }
-        widgets::forget_widget(id);
+        widgets::forget_widget(self, id);
     }
 
     fn apply_prop(&mut self, id: EltId, prop: PropKind, value: PropValue) {
@@ -931,7 +931,12 @@ impl Services for IosBackend {
                     id,
                     prop: (kind, value),
                 } => self.apply_prop(id, kind, value),
-                InboundUpdate::SetCell { .. } => {}
+                InboundUpdate::SetCell {
+                    table,
+                    child,
+                    row,
+                    column,
+                } => widgets::set_table_cell(self, table, child, row, column),
                 InboundUpdate::SetShortcuts { .. } => {}
             }
         }

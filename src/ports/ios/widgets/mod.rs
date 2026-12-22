@@ -10,12 +10,12 @@ mod combo_box;
 mod container;
 mod date_picker;
 mod double_spin_box;
+mod grid;
 mod group_box;
 mod h_line;
 mod hyperlink;
 mod image;
 mod list_box;
-mod placeholder;
 mod progress_bar;
 mod radio_button;
 mod rich_text_area;
@@ -26,10 +26,12 @@ mod spacer;
 mod spin_box;
 mod splitter;
 mod tab_bar;
+mod table;
 mod text;
 mod text_area;
 mod text_field;
 mod time_picker;
+mod tree;
 mod v_line;
 mod window;
 
@@ -84,9 +86,8 @@ pub(super) fn create(
         WidgetKind::SelfDrawn => self_drawn::create(backend, id, parent),
         WidgetKind::Splitter => splitter::create(backend, id, parent),
         WidgetKind::RichTextArea => rich_text_area::create(backend, id, parent),
-        // Placeholders until their native UIKit implementations land:
-        // Table, Tree.
-        WidgetKind::Table | WidgetKind::Tree => placeholder::create(backend, id, parent),
+        WidgetKind::Table => table::create(backend, id, parent),
+        WidgetKind::Tree => tree::create(backend, id, parent),
     }
 }
 
@@ -124,7 +125,9 @@ pub(super) fn apply(
         Some(WidgetKind::SelfDrawn) => self_drawn::apply(backend, id, view, prop, value),
         Some(WidgetKind::Splitter) => splitter::apply(backend, id, view, prop, value),
         Some(WidgetKind::RichTextArea) => rich_text_area::apply(backend, id, view, prop, value),
-        // Placeholders and Window nodes fall through to the shared handler.
+        Some(WidgetKind::Table) => table::apply(backend, id, view, prop, value),
+        Some(WidgetKind::Tree) => tree::apply(backend, id, view, prop, value),
+        // Window nodes fall through to the shared handler.
         Some(_) | None => false,
     }
 }
@@ -163,8 +166,21 @@ pub(super) fn reapply_text_field_selection(backend: &IosBackend, id: EltId, fiel
     text_field::reapply_selection(backend, id, field);
 }
 
+/// Place a native child widget into a table cell.
+pub(super) fn set_table_cell(
+    backend: &mut IosBackend,
+    table: EltId,
+    child: EltId,
+    row: usize,
+    column: usize,
+) {
+    table::set_cell(backend, table, child, row, column);
+}
+
 /// Drop per-widget side-table entries when a node is destroyed.
-pub(super) fn forget_widget(id: EltId) {
+pub(super) fn forget_widget(backend: &mut IosBackend, id: EltId) {
+    table::forget(backend, id);
+    tree::forget(id);
     image::forget(id);
     hyperlink::forget(id);
     radio_button::forget(id);
@@ -180,10 +196,14 @@ pub(super) fn forget_widget(id: EltId) {
 /// Detach native views whose callback ivars point back at the backend.
 pub(super) fn detach_view(view: &UIView) {
     self_drawn::detach(view);
+    table::detach(view);
+    tree::detach(view);
 }
 
 /// Clear every widget side table when the backend shuts down.
 pub(super) fn clear_side_tables() {
+    table::clear();
+    tree::clear();
     image::clear();
     hyperlink::clear();
     radio_button::clear();
@@ -233,6 +253,8 @@ pub(super) fn query(
         Some(WidgetKind::TimePicker) => time_picker::query(backend, id, view, what),
         Some(WidgetKind::ScrollBar) => scroll_bar::query(backend, id, view, what),
         Some(WidgetKind::RichTextArea) => rich_text_area::query(backend, id, view, what),
+        Some(WidgetKind::Table) => table::query(backend, id, view, what),
+        Some(WidgetKind::Tree) => tree::query(backend, id, view, what),
         Some(WidgetKind::Splitter) => splitter::query(backend, id, view, what),
         Some(WidgetKind::SelfDrawn) => self_drawn::query(backend, id, view, what),
         _ => None,

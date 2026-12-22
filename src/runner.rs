@@ -65,8 +65,22 @@ pub fn run<V: IntoView + 'static>(view: V) {
 
 /// Run with the platform's normal backend.
 ///
+/// On iOS this enters UIKit's `UIApplicationMain` and mounts the view once
+/// UIKit reports that launch has finished.
+#[cfg(target_os = "ios")]
+pub fn run<V: IntoView + 'static>(view: V) {
+    crate::ports::ios::run(view);
+}
+
+/// Run with the platform's normal backend.
+///
 /// With Qt5 available this is exactly `run_with(view, Qt5Backend::new())`.
-#[cfg(all(not(target_os = "macos"), not(target_os = "windows"), rsfusion_qt5))]
+#[cfg(all(
+    not(target_os = "macos"),
+    not(target_os = "windows"),
+    not(target_os = "ios"),
+    rsfusion_qt5
+))]
 pub fn run<V: IntoView + 'static>(view: V) {
     run_with(view, crate::ports::qt5::Qt5Backend::new());
 }
@@ -78,6 +92,7 @@ pub fn run<V: IntoView + 'static>(view: V) {
 #[cfg(all(
     not(target_os = "macos"),
     not(target_os = "windows"),
+    not(target_os = "ios"),
     not(rsfusion_qt5)
 ))]
 pub fn run<V: IntoView + 'static>(view: V) {

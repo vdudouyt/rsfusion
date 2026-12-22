@@ -86,6 +86,53 @@ objc2-app-kit = { version = "0.3.2", features = [
     "block2",
 ] }
 
+# The iOS port's native dependencies. UIKit is the only widget toolkit; the
+# feature list is kept here so the port's modules never touch the manifest.
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6.5"
+block2 = "0.6.2"
+objc2-core-foundation = { version = "0.3.2", features = [
+    "CFCGTypes",
+    "CFRunLoop",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "NSArray",
+    "NSAttributedString",
+    "NSData",
+    "NSDictionary",
+    "NSObject",
+    "NSString",
+    "NSURL",
+    "std",
+] }
+objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
+    "block2",
+    "std",
+    "objc2-core-foundation",
+    "NSAttributedString",
+    "NSStringDrawing",
+    "NSText",
+    "UIApplication",
+    "UIButton",
+    "UIButtonConfiguration",
+    "UIColor",
+    "UIControl",
+    "UIFont",
+    "UIFontDescriptor",
+    "UIGeometry",
+    "UIGraphicsImageRenderer",
+    "UIGraphicsRenderer",
+    "UIInterface",
+    "UILabel",
+    "UIPasteboard",
+    "UIResponder",
+    "UIScreen",
+    "UITraitCollection",
+    "UIView",
+    "UIViewController",
+    "UIWindow",
+] }
+
 # The Win32 port's native dependencies. The `windows` crate gives the generated
 # bindings and safe wrappers for windowing, GDI and the common controls;
 # `windows-sys` covers the large shell/dialog surfaces that only a few calls

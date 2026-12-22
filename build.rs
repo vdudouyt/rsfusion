@@ -102,6 +102,11 @@ fn main() {
             write_dummy_qt5_sizes();
         }
         println!("cargo:rerun-if-changed=build.rs");
+    } else if target_os == "ios" {
+        // No Qt headers on iOS; the Rust side only needs the size constants to
+        // type-check, and the real backend links UIKit through objc2.
+        write_dummy_qt5_sizes();
+        println!("cargo:rerun-if-changed=build.rs");
     } else if target_os == "windows" {
         write_dummy_qt5_sizes();
         build_win32_manifest();

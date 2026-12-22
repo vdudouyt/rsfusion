@@ -13,6 +13,8 @@ pub mod active;
 #[cfg(target_os = "macos")]
 pub mod appkit;
 pub mod dummy;
+#[cfg(target_os = "ios")]
+pub mod ios;
 #[cfg(all(target_os = "linux", rsfusion_qt5))]
 pub mod qt5;
 #[cfg(target_os = "windows")]

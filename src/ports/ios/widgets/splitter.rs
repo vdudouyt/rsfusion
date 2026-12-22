@@ -879,7 +879,9 @@ define_class!(
                 }
             });
         }
+    }
 
+    unsafe impl UIGestureRecognizerDelegate for SplitterTarget {
         #[unsafe(method(gestureRecognizerShouldBegin:))]
         fn should_begin(&self, recognizer: &UIGestureRecognizer) -> bool {
             let _retained_self = support::retain_receiver(self);
@@ -898,7 +900,6 @@ define_class!(
     }
 
     unsafe impl NSObjectProtocol for SplitterTarget {}
-    unsafe impl UIGestureRecognizerDelegate for SplitterTarget {}
 );
 
 impl SplitterTarget {

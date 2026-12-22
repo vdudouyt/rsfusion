@@ -48,7 +48,7 @@ define_class!(
     #[ivars = DismissObserverIvars]
     struct DismissObserver;
 
-    impl DismissObserver {
+    unsafe impl UIAdaptivePresentationControllerDelegate for DismissObserver {
         #[unsafe(method(presentationControllerDidDismiss:))]
         fn did_dismiss(&self, _controller: &UIPresentationController) {
             let _retained_self = support::retain_receiver(self);
@@ -59,7 +59,6 @@ define_class!(
     }
 
     unsafe impl NSObjectProtocol for DismissObserver {}
-    unsafe impl UIAdaptivePresentationControllerDelegate for DismissObserver {}
 );
 
 impl DismissObserver {

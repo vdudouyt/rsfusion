@@ -58,7 +58,7 @@ define_class!(
     #[ivars = PickerDelegateIvars]
     struct PickerDelegate;
 
-    impl PickerDelegate {
+    unsafe impl UIDocumentPickerDelegate for PickerDelegate {
         #[unsafe(method(documentPicker:didPickDocumentsAtURLs:))]
         fn did_pick(&self, _controller: &UIDocumentPickerViewController, urls: &NSArray<NSURL>) {
             let _retained_self = support::retain_receiver(self);
@@ -77,7 +77,9 @@ define_class!(
             support::guard_callback(|| {});
             self.ivars().done.set(true);
         }
+    }
 
+    unsafe impl UIAdaptivePresentationControllerDelegate for PickerDelegate {
         #[unsafe(method(presentationControllerDidDismiss:))]
         fn did_dismiss(&self, _controller: &objc2_ui_kit::UIPresentationController) {
             let _retained_self = support::retain_receiver(self);
@@ -87,8 +89,6 @@ define_class!(
     }
 
     unsafe impl NSObjectProtocol for PickerDelegate {}
-    unsafe impl UIDocumentPickerDelegate for PickerDelegate {}
-    unsafe impl UIAdaptivePresentationControllerDelegate for PickerDelegate {}
 );
 
 impl PickerDelegate {

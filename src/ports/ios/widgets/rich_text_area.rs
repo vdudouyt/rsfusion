@@ -47,7 +47,7 @@ define_class!(
     #[ivars = RichTextAreaDelegateIvars]
     struct RichTextAreaDelegate;
 
-    impl RichTextAreaDelegate {
+    unsafe impl UITextViewDelegate for RichTextAreaDelegate {
         #[unsafe(method(textViewDidChange:))]
         fn text_changed(&self, text_view: &UITextView) {
             let _retained_self = support::retain_receiver(self);
@@ -120,7 +120,6 @@ define_class!(
 
     unsafe impl NSObjectProtocol for RichTextAreaDelegate {}
     unsafe impl UIScrollViewDelegate for RichTextAreaDelegate {}
-    unsafe impl UITextViewDelegate for RichTextAreaDelegate {}
 );
 
 impl RichTextAreaDelegate {

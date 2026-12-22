@@ -74,7 +74,7 @@ define_class!(
     #[ivars = ListBoxTargetIvars]
     struct ListBoxTarget;
 
-    impl ListBoxTarget {
+    unsafe impl UITableViewDataSource for ListBoxTarget {
         #[unsafe(method(tableView:numberOfRowsInSection:))]
         fn number_of_rows(&self, _table: &UITableView, _section: isize) -> isize {
             let _retained_self = support::retain_receiver(self);
@@ -104,42 +104,44 @@ define_class!(
                     )
                 },
                 || {
-                let row = index_path.row();
-                let text = usize::try_from(row)
-                    .ok()
-                    .and_then(|row| with_state(id, |state| state.rows.get(row).cloned()))
-                    .unwrap_or_default();
-                let fg = with_state(id, |state| state.fg);
-                let identifier = support::ns_string("rsfusion-list-cell");
-                let cell = table
-                    .dequeueReusableCellWithIdentifier(&identifier)
-                    .unwrap_or_else(|| {
-                        UITableViewCell::initWithStyle_reuseIdentifier(
-                            mtm.alloc::<UITableViewCell>(),
-                            UITableViewCellStyle::Default,
-                            Some(&identifier),
-                        )
-                    });
-                cell.setBackgroundColor(None);
-                let selected = UIView::initWithFrame(
-                    mtm.alloc::<UIView>(),
-                    CGRect::new(CGPoint::ZERO, CGSize::ZERO),
-                );
-                selected.setBackgroundColor(Some(&UIColor::secondarySystemFillColor()));
-                cell.setSelectedBackgroundView(Some(&selected));
-                if let Some(label) = cell.textLabel() {
-                    label.setText(Some(&support::ns_string(&text)));
-                    let color = fg
-                        .map(support::ui_color)
-                        .unwrap_or_else(UIColor::labelColor);
-                    // SAFETY: main-thread UIKit call; UILabel has no locking.
-                    unsafe { label.setTextColor(Some(&color)) };
-                }
+                    let row = index_path.row();
+                    let text = usize::try_from(row)
+                        .ok()
+                        .and_then(|row| with_state(id, |state| state.rows.get(row).cloned()))
+                        .unwrap_or_default();
+                    let fg = with_state(id, |state| state.fg);
+                    let identifier = support::ns_string("rsfusion-list-cell");
+                    let cell = table
+                        .dequeueReusableCellWithIdentifier(&identifier)
+                        .unwrap_or_else(|| {
+                            UITableViewCell::initWithStyle_reuseIdentifier(
+                                mtm.alloc::<UITableViewCell>(),
+                                UITableViewCellStyle::Default,
+                                Some(&identifier),
+                            )
+                        });
+                    cell.setBackgroundColor(None);
+                    let selected = UIView::initWithFrame(
+                        mtm.alloc::<UIView>(),
+                        CGRect::new(CGPoint::ZERO, CGSize::ZERO),
+                    );
+                    selected.setBackgroundColor(Some(&UIColor::secondarySystemFillColor()));
+                    cell.setSelectedBackgroundView(Some(&selected));
+                    if let Some(label) = cell.textLabel() {
+                        label.setText(Some(&support::ns_string(&text)));
+                        let color = fg
+                            .map(support::ui_color)
+                            .unwrap_or_else(UIColor::labelColor);
+                        // SAFETY: main-thread UIKit call; UILabel has no locking.
+                        unsafe { label.setTextColor(Some(&color)) };
+                    }
                     cell
                 },
             )
         }
+    }
 
+    unsafe impl UITableViewDelegate for ListBoxTarget {
         #[unsafe(method(tableView:didSelectRowAtIndexPath:))]
         fn did_select_row(&self, _table: &UITableView, index_path: &NSIndexPath) {
             let _retained_self = support::retain_receiver(self);
@@ -161,8 +163,6 @@ define_class!(
 
     unsafe impl NSObjectProtocol for ListBoxTarget {}
     unsafe impl UIScrollViewDelegate for ListBoxTarget {}
-    unsafe impl UITableViewDataSource for ListBoxTarget {}
-    unsafe impl UITableViewDelegate for ListBoxTarget {}
 );
 
 impl ListBoxTarget {

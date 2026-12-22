@@ -398,7 +398,7 @@ define_class!(
     #[ivars = TargetIvars]
     pub(super) struct TextAreaDelegate;
 
-    impl TextAreaDelegate {
+    unsafe impl UITextViewDelegate for TextAreaDelegate {
         #[unsafe(method(textViewDidChange:))]
         fn text_changed(&self, text_view: &UITextView) {
             let _retained_self = support::retain_receiver(self);
@@ -449,7 +449,6 @@ define_class!(
 
     unsafe impl NSObjectProtocol for TextAreaDelegate {}
     unsafe impl UIScrollViewDelegate for TextAreaDelegate {}
-    unsafe impl UITextViewDelegate for TextAreaDelegate {}
 );
 
 impl TextAreaDelegate {
@@ -760,7 +759,9 @@ define_class!(
             let this = this.set_ivars(());
             unsafe { msg_send![super(this), init] }
         }
+    }
 
+    unsafe impl UIApplicationDelegate for AppDelegate {
         #[unsafe(method(application:didFinishLaunchingWithOptions:))]
         fn did_finish_launching(
             &self,
@@ -782,5 +783,4 @@ define_class!(
     }
 
     unsafe impl NSObjectProtocol for AppDelegate {}
-    unsafe impl UIApplicationDelegate for AppDelegate {}
 );

@@ -107,7 +107,9 @@ define_class!(
             });
             self.ivars().done.set(true);
         }
+    }
 
+    unsafe impl UITableViewDataSource for FontPickerController {
         #[unsafe(method(tableView:numberOfRowsInSection:))]
         fn number_of_rows(&self, _table: &UITableView, _section: isize) -> isize {
             let _retained_self = support::retain_receiver(self);
@@ -162,7 +164,9 @@ define_class!(
                 },
             )
         }
+    }
 
+    unsafe impl UITableViewDelegate for FontPickerController {
         #[unsafe(method(tableView:didSelectRowAtIndexPath:))]
         fn did_select_row(&self, table: &UITableView, index_path: &NSIndexPath) {
             let _retained_self = support::retain_receiver(self);
@@ -179,8 +183,6 @@ define_class!(
 
     unsafe impl NSObjectProtocol for FontPickerController {}
     unsafe impl UIScrollViewDelegate for FontPickerController {}
-    unsafe impl UITableViewDataSource for FontPickerController {}
-    unsafe impl UITableViewDelegate for FontPickerController {}
 );
 
 impl FontPickerController {

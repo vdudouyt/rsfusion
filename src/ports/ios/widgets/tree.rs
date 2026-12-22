@@ -195,7 +195,9 @@ define_class!(
                 });
             });
         }
+    }
 
+    unsafe impl UIScrollViewDelegate for TreeTarget {
         #[unsafe(method(scrollViewDidScroll:))]
         fn scroll_view_did_scroll(&self, scroll_view: &UIScrollView) {
             let _retained_self = support::retain_receiver(self);
@@ -203,7 +205,9 @@ define_class!(
                 pin_header(self.ivars().id, scroll_view);
             });
         }
+    }
 
+    unsafe impl UIGestureRecognizerDelegate for TreeTarget {
         #[unsafe(method(gestureRecognizer:shouldReceiveTouch:))]
         fn should_receive_touch(
             &self,
@@ -225,8 +229,6 @@ define_class!(
     }
 
     unsafe impl NSObjectProtocol for TreeTarget {}
-    unsafe impl UIScrollViewDelegate for TreeTarget {}
-    unsafe impl UIGestureRecognizerDelegate for TreeTarget {}
 );
 
 impl TreeTarget {

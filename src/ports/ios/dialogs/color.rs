@@ -60,7 +60,9 @@ define_class!(
             });
             self.ivars().done.set(true);
         }
+    }
 
+    unsafe impl UIColorPickerViewControllerDelegate for ColorPickerCoordinator {
         #[unsafe(method(colorPickerViewController:didSelectColor:continuously:))]
         fn did_select(
             &self,
@@ -86,7 +88,6 @@ define_class!(
     }
 
     unsafe impl NSObjectProtocol for ColorPickerCoordinator {}
-    unsafe impl UIColorPickerViewControllerDelegate for ColorPickerCoordinator {}
 );
 
 impl ColorPickerCoordinator {

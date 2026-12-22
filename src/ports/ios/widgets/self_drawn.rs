@@ -465,7 +465,9 @@ define_class!(
                 });
             });
         }
+    }
 
+    unsafe impl UIKeyInput for SelfDrawnView {
         #[unsafe(method(hasText))]
         fn has_text(&self) -> bool {
             // The editor model owns the document contents, so conservatively
@@ -513,7 +515,9 @@ define_class!(
                 self.fire_key(Key::Backspace, InputModifiers::default(), String::new(), false);
             });
         }
+    }
 
+    unsafe impl UITextInput for SelfDrawnView {
         #[unsafe(method_id(textInRange:))]
         fn text_in_range(&self, _range: &UITextRange) -> Option<Retained<NSString>> {
             None
@@ -948,8 +952,6 @@ define_class!(
 
     unsafe impl NSObjectProtocol for SelfDrawnView {}
     unsafe impl UITextInputTraits for SelfDrawnView {}
-    unsafe impl UIKeyInput for SelfDrawnView {}
-    unsafe impl UITextInput for SelfDrawnView {}
 );
 
 /// Small helper for value-returning native callbacks: catch panics and return

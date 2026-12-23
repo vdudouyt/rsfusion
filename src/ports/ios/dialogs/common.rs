@@ -3,19 +3,12 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
-use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_core_foundation::{
     kCFRunLoopDefaultMode, CFAbsoluteTimeGetCurrent, CFRunLoop, CGPoint, CGRect, CGSize,
 };
-use objc2_foundation::{NSObject, NSObjectProtocol};
-use objc2_ui_kit::{
-    UIAdaptivePresentationControllerDelegate, UIAlertController, UIPresentationController,
-    UIViewController,
-};
+use objc2_ui_kit::{UIAlertController, UIViewController};
 
-use super::super::{support, BackendBusyGuard};
+use super::super::BackendBusyGuard;
 
 /// Run one short default-mode slice of the main run loop. Running the inner
 /// pump inside a callback-depth scope prevents nested run loops from dropping
@@ -33,40 +26,6 @@ fn pump(seconds: f64, return_after_source_handled: bool) {
 /// Single default-mode slice used by all dialog loops.
 pub(super) fn slice() {
     pump(0.01, false);
-}
-
-struct DismissObserverIvars {
-    done: Rc<Cell<bool>>,
-}
-
-define_class!(
-    /// Presentation-controller delegate that resolves a modal dialog on an
-    /// external dismissal (tap outside a popover, parent dismissal, ...).
-    // SAFETY: NSObject has no subclassing requirements, the class has no `Drop`,
-    // and UIKit invokes the delegate on the main thread.
-    #[unsafe(super(NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[ivars = DismissObserverIvars]
-    struct DismissObserver;
-
-    unsafe impl UIAdaptivePresentationControllerDelegate for DismissObserver {
-        #[unsafe(method(presentationControllerDidDismiss:))]
-        fn did_dismiss(&self, _controller: &UIPresentationController) {
-            let _retained_self = support::retain_receiver(self);
-            support::guard_callback(|| {
-                self.ivars().done.set(true);
-            });
-        }
-    }
-
-    unsafe impl NSObjectProtocol for DismissObserver {}
-);
-
-impl DismissObserver {
-    fn new(mtm: MainThreadMarker, done: Rc<Cell<bool>>) -> Retained<Self> {
-        let this = mtm.alloc::<Self>().set_ivars(DismissObserverIvars { done });
-        unsafe { msg_send![super(this), init] }
-    }
 }
 
 /// Wait for a just-presented controller to finish interacting. Exits when
@@ -132,10 +91,6 @@ pub(super) fn present_and_wait(
     controller: &UIViewController,
     done: Rc<Cell<bool>>,
 ) {
-    let Some(mtm) = MainThreadMarker::new() else {
-        done.set(true);
-        return;
-    };
     if presenter
         .viewIfLoaded()
         .and_then(|view| view.window())
@@ -146,34 +101,17 @@ pub(super) fn present_and_wait(
         done.set(true);
         return;
     }
+    // Do not install a delegate on the controller's presentation controller:
+    // UIKit's private UIAlertController presentation controller asserts when
+    // its delegate is replaced. `modalInPresentation` plus explicit Cancel
+    // actions and the attachment/window checks in `spin_presented` cover every
+    // dialog kind without touching that internal controller.
     controller.setModalInPresentation(true);
-    let observer = DismissObserver::new(mtm, Rc::clone(&done));
-    let attach = || {
-        // SAFETY: the delegate is retained on this stack frame for the whole
-        // nested loop; the presentation controller stores it weakly.
-        unsafe {
-            if let Some(presentation) = controller.presentationController() {
-                presentation.setDelegate(Some(ProtocolObject::from_ref(&*observer)));
-            }
-        }
-    };
-    // Force the view/presentation-controller to exist before presenting so the
-    // dismissal delegate is installed even if the presentation fails midway.
-    let _ = controller.view();
-    attach();
     {
         let _busy = BackendBusyGuard::enter();
         presenter.presentViewController_animated_completion(controller, true, None);
     }
-    attach();
     spin_presented(controller, presenter, &done);
-    // SAFETY: clear the weak delegate before dropping the observer.
-    unsafe {
-        if let Some(presentation) = controller.presentationController() {
-            presentation.setDelegate(None);
-        }
-    }
-    drop(observer);
 }
 
 /// Dismiss `controller` without animation and pump a few short run-loop slices

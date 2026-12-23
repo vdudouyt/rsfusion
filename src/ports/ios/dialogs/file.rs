@@ -37,10 +37,7 @@ use objc2_foundation::{
 };
 #[allow(deprecated)]
 use objc2_ui_kit::UIDocumentPickerMode;
-use objc2_ui_kit::{
-    UIAdaptivePresentationControllerDelegate, UIDocumentPickerDelegate,
-    UIDocumentPickerViewController, UIViewController,
-};
+use objc2_ui_kit::{UIDocumentPickerDelegate, UIDocumentPickerViewController, UIViewController};
 
 use super::super::{support, IosBackend};
 
@@ -75,15 +72,6 @@ define_class!(
 
         #[unsafe(method(documentPickerWasCancelled:))]
         fn cancelled(&self, _controller: &UIDocumentPickerViewController) {
-            let _retained_self = support::retain_receiver(self);
-            support::guard_callback(|| {});
-            self.ivars().done.set(true);
-        }
-    }
-
-    unsafe impl UIAdaptivePresentationControllerDelegate for PickerDelegate {
-        #[unsafe(method(presentationControllerDidDismiss:))]
-        fn did_dismiss(&self, _controller: &objc2_ui_kit::UIPresentationController) {
             let _retained_self = support::retain_receiver(self);
             support::guard_callback(|| {});
             self.ivars().done.set(true);
@@ -218,36 +206,12 @@ fn present(
     let delegate_ref = ProtocolObject::from_ref(&*delegate);
     picker.setDelegate(Some(delegate_ref));
     picker.setModalInPresentation(true);
-    // Once the presentation controller exists, also treat an interactive
-    // swipe dismissal as cancellation so the nested loop cannot hang.
-    // SAFETY: the delegate is retained on this stack frame for the whole
-    // nested loop; the setter only stores a weak/unretained reference.
-    unsafe {
-        if let Some(controller) = picker.presentationController() {
-            controller.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-        }
-    }
     {
         let _busy = super::super::BackendBusyGuard::enter();
         presenter.presentViewController_animated_completion(picker.as_super(), true, None);
     }
-    // SAFETY: same as above; the presentation controller may be created lazily
-    // by `presentViewController:`.
-    unsafe {
-        if let Some(controller) = picker.presentationController() {
-            if controller.delegate().is_none() {
-                controller.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-            }
-        }
-    }
     super::common::spin_presented(picker.as_super(), &presenter, &done);
     picker.setDelegate(None);
-    // SAFETY: clear the weak presentation delegate before dropping it.
-    unsafe {
-        if let Some(controller) = picker.presentationController() {
-            controller.setDelegate(None);
-        }
-    }
     super::common::dismiss_controller(picker.as_super(), presenter);
     let picked = url.borrow_mut().take();
     picked

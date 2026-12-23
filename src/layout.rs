@@ -3,6 +3,40 @@ use crate::tree::{EltId, WidgetTree};
 use crate::types::{Policy, QueryKind, Rect};
 use std::collections::HashMap;
 
+/// Platform-specific layout policy. Kept private so backends expose widgets
+/// through [`Services`] without dictating how desktop and mobile layouts use
+/// the available space.
+#[derive(Clone, Copy)]
+struct LayoutOptions {
+    share_surplus_without_expanding: bool,
+    shrink_unexpanded_tracks: bool,
+}
+
+impl LayoutOptions {
+    /// Desktop leaves compact content at its natural size when something else
+    /// expands, but shares surplus among all tracks when nothing does.
+    const DESKTOP: Self = Self {
+        share_surplus_without_expanding: true,
+        shrink_unexpanded_tracks: false,
+    };
+
+    /// Mobile keeps compact content natural and top/left aligned, expands
+    /// splitters, and lets overflowing non-expanding tracks shrink toward their
+    /// minimum size hints.
+    const MOBILE: Self = Self {
+        share_surplus_without_expanding: false,
+        shrink_unexpanded_tracks: true,
+    };
+
+    fn platform() -> Self {
+        if cfg!(any(target_os = "ios", target_os = "android")) {
+            Self::MOBILE
+        } else {
+            Self::DESKTOP
+        }
+    }
+}
+
 /// Lay `root` out in an `avail_w` x `avail_h` area, inset by `margin` (the
 /// window's declared margin; inner containers add none of their own).
 pub fn compute_layout(
@@ -13,11 +47,31 @@ pub fn compute_layout(
     margin: i32,
     backend: &dyn Services,
 ) -> Vec<(EltId, Rect)> {
+    compute_layout_with_options(
+        tree,
+        root,
+        avail_w,
+        avail_h,
+        margin,
+        backend,
+        LayoutOptions::platform(),
+    )
+}
+
+fn compute_layout_with_options(
+    tree: &WidgetTree,
+    root: EltId,
+    avail_w: i32,
+    avail_h: i32,
+    margin: i32,
+    backend: &dyn Services,
+    options: LayoutOptions,
+) -> Vec<(EltId, Rect)> {
     let _queue_guard = crate::core::event::enter_event_queue(tree.event_queue());
     let mut rects = Vec::new();
     let mut cache = LayoutCache::default();
     layout_node(
-        tree, root, 0, 0, avail_w, avail_h, margin, backend, &mut cache, &mut rects,
+        tree, root, 0, 0, avail_w, avail_h, margin, backend, &mut cache, &mut rects, options,
     );
     rects
 }
@@ -32,9 +86,19 @@ pub fn natural_size(
     margin: i32,
     backend: &dyn Services,
 ) -> (i32, i32) {
+    natural_size_with_options(tree, id, margin, backend, LayoutOptions::platform())
+}
+
+fn natural_size_with_options(
+    tree: &WidgetTree,
+    id: EltId,
+    margin: i32,
+    backend: &dyn Services,
+    options: LayoutOptions,
+) -> (i32, i32) {
     let _queue_guard = crate::core::event::enter_event_queue(tree.event_queue());
     let mut cache = LayoutCache::default();
-    natural_size_cached(tree, id, margin, &mut cache, backend)
+    natural_size_cached(tree, id, margin, &mut cache, backend, options)
 }
 
 /// The smallest size `id` can be squeezed to without violating fixed/minimum
@@ -48,9 +112,19 @@ pub fn minimum_size(
     margin: i32,
     backend: &dyn Services,
 ) -> (i32, i32) {
+    minimum_size_with_options(tree, id, margin, backend, LayoutOptions::platform())
+}
+
+fn minimum_size_with_options(
+    tree: &WidgetTree,
+    id: EltId,
+    margin: i32,
+    backend: &dyn Services,
+    options: LayoutOptions,
+) -> (i32, i32) {
     let _queue_guard = crate::core::event::enter_event_queue(tree.event_queue());
     let mut cache = LayoutCache::default();
-    minimum_size_cached(tree, id, margin, &mut cache, backend)
+    minimum_size_cached(tree, id, margin, &mut cache, backend, options)
 }
 
 /// Per-pass memoisation for natural/minimum sizes. Layout asks for the same
@@ -116,6 +190,7 @@ fn natural_size_cached(
     margin: i32,
     cache: &mut LayoutCache,
     backend: &dyn Services,
+    options: LayoutOptions,
 ) -> (i32, i32) {
     let key = (id, margin);
     if let Some(&size) = cache.natural.get(&key) {
@@ -130,11 +205,9 @@ fn natural_size_cached(
         let (n_rows, n_cols) = grid_extent(&cells);
         let sizes: Vec<(i32, i32)> = children
             .iter()
-            .map(|&c| measure_cached(tree, c, cache, backend))
+            .map(|&c| measure_cached(tree, c, cache, backend, options))
             .collect();
-        let mobile_shrink = backend.layout_shrinks_unexpanded_tracks();
-        let (_, col_expanding) =
-            expanding_tracks(tree, &children, &cells, n_rows, n_cols, mobile_shrink);
+        let (_, col_expanding) = expanding_tracks(tree, &children, &cells, n_rows, n_cols, options);
         let (col_natural, row_natural) =
             natural_tracks(&cells, &sizes, &col_expanding, n_rows, n_cols);
         let spacing = spacing_of(node);
@@ -153,6 +226,7 @@ fn minimum_size_cached(
     margin: i32,
     cache: &mut LayoutCache,
     backend: &dyn Services,
+    options: LayoutOptions,
 ) -> (i32, i32) {
     let key = (id, margin);
     if let Some(&size) = cache.minimum.get(&key) {
@@ -161,7 +235,7 @@ fn minimum_size_cached(
     let node = tree.node(id);
     let floor_w = node_floor(node, true);
     let floor_h = node_floor(node, false);
-    let mobile_shrink = backend.layout_shrinks_unexpanded_tracks();
+    let mobile_shrink = options.shrink_unexpanded_tracks;
     let children = visible_children(tree, id);
     let size = if children.is_empty() {
         if mobile_shrink {
@@ -189,20 +263,19 @@ fn minimum_size_cached(
     } else {
         let cells = cell_placements(tree, id, &children);
         let (n_rows, n_cols) = grid_extent(&cells);
-        let (_, col_expanding) =
-            expanding_tracks(tree, &children, &cells, n_rows, n_cols, mobile_shrink);
+        let (_, col_expanding) = expanding_tracks(tree, &children, &cells, n_rows, n_cols, options);
 
         let mut child_min: Vec<(i32, i32)> = Vec::with_capacity(children.len());
         for &child in &children {
-            let (mw, mh) = minimum_size_cached(tree, child, 0, cache, backend);
-            let (nw, nh) = measure_cached(tree, child, cache, backend);
+            let (mw, mh) = minimum_size_cached(tree, child, 0, cache, backend, options);
+            let (nw, nh) = measure_cached(tree, child, cache, backend, options);
             child_min.push((
-                if mobile_shrink || expands(tree, child, Axis::Hor, mobile_shrink) {
+                if mobile_shrink || expands(tree, child, Axis::Hor, options) {
                     mw
                 } else {
                     nw
                 },
-                if mobile_shrink || expands(tree, child, Axis::Vert, mobile_shrink) {
+                if mobile_shrink || expands(tree, child, Axis::Vert, options) {
                     mh
                 } else {
                     nh
@@ -240,6 +313,7 @@ fn measure_cached(
     id: EltId,
     cache: &mut LayoutCache,
     backend: &dyn Services,
+    options: LayoutOptions,
 ) -> (i32, i32) {
     if is_hidden(tree, id) {
         return (0, 0);
@@ -251,7 +325,7 @@ fn measure_cached(
         // `height=` outranks what is inside, for a container as much as for a
         // leaf: a 150px detail pane is 150px whether it holds one label or six.
         let node = tree.node(id);
-        let (w, h) = natural_size_cached(tree, id, 0, cache, backend);
+        let (w, h) = natural_size_cached(tree, id, 0, cache, backend, options);
         (
             node.fixed_width
                 .unwrap_or_else(|| w.max(node.min_width.unwrap_or(0))),
@@ -293,7 +367,7 @@ enum Axis {
 /// the axis the way `QWidget::setFixedWidth` does, and a container takes whatever
 /// its children take (`QLayout::expandingDirections`) rather than a policy of its
 /// own. Only a leaf falls back to the default its `WidgetKind` carries.
-fn expands(tree: &WidgetTree, id: EltId, axis: Axis, mobile: bool) -> bool {
+fn expands(tree: &WidgetTree, id: EltId, axis: Axis, options: LayoutOptions) -> bool {
     let node = tree.node(id);
     let (declared, explicit, fixed) = match axis {
         Axis::Hor => (node.hor_policy, node.hor_policy_explicit, node.fixed_width),
@@ -323,7 +397,7 @@ fn expands(tree: &WidgetTree, id: EltId, axis: Axis, mobile: bool) -> bool {
             _ => declared == Policy::Expanding,
         };
     }
-    if node.kind == crate::tree::WidgetKind::Splitter && mobile {
+    if node.kind == crate::tree::WidgetKind::Splitter && options.shrink_unexpanded_tracks {
         // Mobile splitters fill the available viewport on both axes so their
         // panes can share the area; per-pane fixed sizes and explicit
         // non-expanding policies are preserved by `layout_node`. Desktop keeps
@@ -335,7 +409,7 @@ fn expands(tree: &WidgetTree, id: EltId, axis: Axis, mobile: bool) -> bool {
     if children.is_empty() {
         return declared == Policy::Expanding;
     }
-    children.iter().any(|&c| expands(tree, c, axis, mobile))
+    children.iter().any(|&c| expands(tree, c, axis, options))
 }
 
 /// Which columns and rows take the surplus: a track expands if a child sitting in
@@ -348,16 +422,16 @@ fn expanding_tracks(
     cells: &[(usize, usize, usize)],
     n_rows: usize,
     n_cols: usize,
-    mobile: bool,
+    options: LayoutOptions,
 ) -> (Vec<bool>, Vec<bool>) {
     let mut col_expanding = vec![false; n_cols];
     for (i, &(_, col, colspan)) in cells.iter().enumerate() {
-        if colspan == 1 && expands(tree, children[i], Axis::Hor, mobile) {
+        if colspan == 1 && expands(tree, children[i], Axis::Hor, options) {
             col_expanding[col] = true;
         }
     }
     for (i, &(_, col, colspan)) in cells.iter().enumerate() {
-        if colspan > 1 && expands(tree, children[i], Axis::Hor, mobile) {
+        if colspan > 1 && expands(tree, children[i], Axis::Hor, options) {
             let span_end = (col + colspan).min(n_cols);
             if !col_expanding[col..span_end].iter().any(|&e| e) {
                 for c in col..span_end {
@@ -370,7 +444,7 @@ fn expanding_tracks(
     // Rows never span, so one pass covers them.
     let mut row_expanding = vec![false; n_rows];
     for (i, &(row, _, _)) in cells.iter().enumerate() {
-        if expands(tree, children[i], Axis::Vert, mobile) {
+        if expands(tree, children[i], Axis::Vert, options) {
             row_expanding[row] = true;
         }
     }
@@ -457,12 +531,12 @@ fn shrink_tracks(
     expanding: &[bool],
     floors: &[i32],
     deficit: i32,
-    shrink_unexpanded: bool,
+    options: LayoutOptions,
 ) {
     if deficit <= 0 || tracks.is_empty() {
         return;
     }
-    if !shrink_unexpanded {
+    if !options.shrink_unexpanded_tracks {
         let share_all = !expanding.iter().any(|&e| e);
         let takes = |i: usize| share_all || expanding[i];
         let _ = shrink_tracks_matching(tracks, floors, deficit, takes);
@@ -629,6 +703,7 @@ fn layout_node(
     backend: &dyn Services,
     cache: &mut LayoutCache,
     out: &mut Vec<(EltId, Rect)>,
+    options: LayoutOptions,
 ) {
     let node = tree.node(id);
     out.push((
@@ -661,15 +736,14 @@ fn layout_node(
     // Measure children
     let size_hints: Vec<(i32, i32)> = children
         .iter()
-        .map(|&c| measure_cached(tree, c, cache, backend))
+        .map(|&c| measure_cached(tree, c, cache, backend, options))
         .collect();
 
-    let mobile_shrink = backend.layout_shrinks_unexpanded_tracks();
     // Who wants the surplus is settled before anything is sized: the naturals of a
     // spanning child depend on it.
     let (mut row_expanding, mut col_expanding) =
-        expanding_tracks(tree, &children, &cells, n_rows, n_cols, mobile_shrink);
-    if mobile_shrink && tree.node(id).kind == crate::tree::WidgetKind::Splitter {
+        expanding_tracks(tree, &children, &cells, n_rows, n_cols, options);
+    if options.shrink_unexpanded_tracks && tree.node(id).kind == crate::tree::WidgetKind::Splitter {
         // On mobile a splitter's default panes share the whole filled splitter
         // instead of collapsing onto their natural text widths. Panes with an
         // explicit non-expanding policy or a fixed width/height keep their
@@ -689,16 +763,17 @@ fn layout_node(
         natural_tracks(&cells, &size_hints, &col_expanding, n_rows, n_cols);
 
     // Every track keeps its natural size; leftover goes to the expanding ones
-    // (or to all when none expands, matching QLayout). Mobile backends leave
-    // the surplus unassigned when nothing expands so compact stacks stay at
-    // their natural size. When the window is smaller than the natural content,
-    // tracks absorb the deficit down to their floor instead of letting the
-    // right/bottom content clip off-screen. Floors are computed only when an
-    // axis actually overflows.
+    // (or to all when none expands, matching QLayout). Mobile leaves the surplus
+    // unassigned when nothing expands so compact stacks stay at their natural
+    // size. When the window is smaller than the natural content, tracks absorb
+    // the deficit down to their floor instead of letting the right/bottom
+    // content clip off-screen. Floors are computed only when an axis actually
+    // overflows.
     //
     // Desktop floors keep non-expanding children at their natural size; mobile
-    // backends let them shrink toward their queried MinSizeHint instead.
-    let share_surplus = backend.layout_shares_surplus_without_expanding();
+    // lets them shrink toward their queried MinSizeHint instead.
+    let share_surplus = options.share_surplus_without_expanding;
+    let mobile_shrink = options.shrink_unexpanded_tracks;
     let col_spacing = spacing * (n_cols as i32 - 1).max(0);
     let col_total: i32 = col_natural.iter().sum();
     let col_avail = inner_w - col_spacing;
@@ -714,15 +789,15 @@ fn layout_node(
             .iter()
             .enumerate()
             .map(|(i, &c)| {
-                let (mw, mh) = minimum_size_cached(tree, c, 0, cache, backend);
+                let (mw, mh) = minimum_size_cached(tree, c, 0, cache, backend, options);
                 let (nw, nh) = size_hints[i];
                 (
-                    if mobile_shrink || expands(tree, c, Axis::Hor, mobile_shrink) {
+                    if mobile_shrink || expands(tree, c, Axis::Hor, options) {
                         mw
                     } else {
                         nw
                     },
-                    if mobile_shrink || expands(tree, c, Axis::Vert, mobile_shrink) {
+                    if mobile_shrink || expands(tree, c, Axis::Vert, options) {
                         mh
                     } else {
                         nh
@@ -742,7 +817,7 @@ fn layout_node(
             &col_expanding,
             &col_floors,
             col_total - col_avail,
-            mobile_shrink,
+            options,
         );
     } else {
         distribute(
@@ -760,7 +835,7 @@ fn layout_node(
             &row_expanding,
             &row_floors,
             row_total - row_avail,
-            mobile_shrink,
+            options,
         );
     } else {
         distribute(
@@ -840,6 +915,303 @@ fn layout_node(
                 }
             }
         }
-        layout_node(tree, child_id, cx, cy, cw, ch, 0, backend, cache, out);
+        layout_node(
+            tree, child_id, cx, cy, cw, ch, 0, backend, cache, out, options,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canvas::{mount_self_drawn, Canvas, SelfDrawn};
+    use crate::ports::dummy::DummyBackend;
+    use crate::tree::WidgetKind;
+    use crate::types::{PropKind, PropValue};
+
+    /// The default `spacing_of` when no `<Grid spacing="…">` says otherwise.
+    const SPACING: i32 = 4;
+
+    struct Fixture {
+        tree: WidgetTree,
+        backend: DummyBackend,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            Fixture {
+                tree: WidgetTree::new(),
+                backend: DummyBackend::new(),
+            }
+        }
+
+        fn container(&mut self, parent: Option<EltId>, tag: &str) -> EltId {
+            let id = self.tree.add_node(WidgetKind::Container, parent);
+            self.tree.set_tag(id, tag.to_string());
+            id
+        }
+
+        fn leaf(&mut self, parent: EltId, kind: WidgetKind, text: &str) -> EltId {
+            let id = self.tree.add_node(kind, Some(parent));
+            if !text.is_empty() {
+                self.tree
+                    .set_prop(id, PropKind::Text, PropValue::Text(text.into()));
+            }
+            id
+        }
+
+        fn self_drawn(&mut self, parent: EltId, size: (i32, i32)) -> EltId {
+            struct Probe(i32, i32);
+            impl SelfDrawn for Probe {
+                fn size(&self) -> (i32, i32) {
+                    (self.0, self.1)
+                }
+                fn draw(&mut self, _canvas: &mut Canvas) {}
+            }
+            let id = self.tree.add_node(WidgetKind::SelfDrawn, Some(parent));
+            self.tree.node_mut(id).self_drawn = Some(mount_self_drawn(Probe(size.0, size.1)));
+            id
+        }
+
+        fn layout(&mut self, root: EltId, w: i32, h: i32) -> HashMap<EltId, Rect> {
+            self.backend.push_updates(self.tree.pull_updates());
+            compute_layout_with_options(
+                &self.tree,
+                root,
+                w,
+                h,
+                0,
+                &self.backend,
+                LayoutOptions::MOBILE,
+            )
+            .into_iter()
+            .collect()
+        }
+
+        fn natural_size(&self, id: EltId) -> (i32, i32) {
+            natural_size_with_options(&self.tree, id, 0, &self.backend, LayoutOptions::MOBILE)
+        }
+
+        fn minimum_size(&self, id: EltId) -> (i32, i32) {
+            minimum_size_with_options(&self.tree, id, 0, &self.backend, LayoutOptions::MOBILE)
+        }
+    }
+
+    #[test]
+    fn mobile_layout_without_expanding_children_keeps_natural_sizes_at_top_left() {
+        let mut f = Fixture::new();
+        let root = f.container(None, "VStack");
+        let a = f.leaf(root, WidgetKind::Button, "A");
+        let b = f.leaf(root, WidgetKind::Button, "B");
+
+        let r = f.layout(root, 300, 400);
+
+        assert_eq!((r[&a].x, r[&a].y), (0, 0));
+        assert_eq!((r[&a].width, r[&a].height), (27, 28));
+        assert_eq!((r[&b].x, r[&b].y), (0, 28 + SPACING));
+        assert_eq!((r[&b].width, r[&b].height), (27, 28));
+    }
+
+    #[test]
+    fn mobile_layout_shrinks_overflowing_children_toward_min_hints() {
+        let mut f = Fixture::new();
+        let root = f.container(None, "VStack");
+        let long_text = f.leaf(root, WidgetKind::Text, &"x".repeat(60));
+        let button = f.leaf(root, WidgetKind::Button, "Long button label");
+
+        let r = f.layout(root, 200, 200);
+
+        assert_eq!(r[&long_text].x, 0);
+        assert_eq!(
+            r[&long_text].width, 200,
+            "the label stays inside the viewport"
+        );
+        assert_eq!(r[&button].x, 0);
+        assert_eq!(r[&button].width, 200, "the button follows the same column");
+        assert!(r[&button].x + r[&button].width <= 200);
+        assert_eq!(r[&button].height, 28, "heights stay natural");
+    }
+
+    #[test]
+    fn mobile_layout_expanding_table_fills_while_compact_siblings_stay_natural() {
+        let mut f = Fixture::new();
+        let root = f.container(None, "VStack");
+        let title = f.leaf(root, WidgetKind::Text, "Title");
+        let table = f.leaf(root, WidgetKind::Table, "");
+
+        let r = f.layout(root, 300, 400);
+
+        assert_eq!((r[&title].x, r[&title].y), (0, 0));
+        assert_eq!(r[&title].height, 20);
+        assert_eq!(r[&table].x, 0);
+        assert_eq!(r[&table].y, 20 + SPACING);
+        assert_eq!(r[&table].width, 300);
+        assert_eq!(r[&table].height, 400 - 20 - SPACING);
+    }
+
+    #[test]
+    fn mobile_layout_long_title_and_expanding_table_both_stay_in_viewport() {
+        let mut f = Fixture::new();
+        let root = f.container(None, "VStack");
+        let title = f.leaf(
+            root,
+            WidgetKind::Text,
+            &"Styled widgets in cells and horizontal scrolling: fixed-width columns ".repeat(2),
+        );
+        let table = f.leaf(root, WidgetKind::Table, "");
+
+        let r = f.layout(root, 320, 500);
+
+        assert_eq!((r[&title].x, r[&title].width), (0, 320));
+        assert_eq!((r[&table].x, r[&table].width), (0, 320));
+        assert!(r[&title].x + r[&title].width <= 320);
+        assert_eq!(r[&table].height, 500 - 20 - SPACING);
+    }
+
+    #[test]
+    fn mobile_layout_shrinks_unexpanded_tracks_after_expanding_ones_hit_their_floor() {
+        let mut f = Fixture::new();
+        let root = f.container(None, "HStack");
+        let table = f.leaf(root, WidgetKind::Table, "");
+        let first = f.leaf(root, WidgetKind::Button, "First long label");
+        let second = f.leaf(root, WidgetKind::Button, "Second long label");
+
+        let r = f.layout(root, 200, 100);
+
+        // The table gives up space down to its 80px min hint first; the two
+        // buttons then absorb the remaining overflow down toward their hints.
+        assert_eq!(r[&table].width, 80);
+        assert!(r[&first].width < 90 && r[&first].width >= 40);
+        assert!(r[&second].width < 90 && r[&second].width >= 40);
+        assert_eq!(
+            r[&second].x + r[&second].width,
+            200,
+            "content ends flush inside the viewport"
+        );
+    }
+
+    #[test]
+    fn mobile_layout_splitter_fills_available_space_and_shares_default_panes() {
+        let mut f = Fixture::new();
+        let root = f.container(None, "VStack");
+        let splitter = f.tree.add_node(WidgetKind::Splitter, Some(root));
+        f.tree.set_tag(splitter, "Splitter".to_string());
+        f.tree
+            .set_prop(splitter, PropKind::Orientation, PropValue::Bool(true));
+        let left = f.leaf(splitter, WidgetKind::Text, "Left");
+        let right = f.leaf(splitter, WidgetKind::Text, "Right");
+
+        let r = f.layout(root, 320, 480);
+
+        assert_eq!((r[&splitter].x, r[&splitter].y), (0, 0));
+        assert_eq!(
+            (r[&splitter].width, r[&splitter].height),
+            (320, 480),
+            "a splitter fills the mobile viewport"
+        );
+        assert_eq!(r[&left].x, 0);
+        assert_eq!(r[&right].x, r[&left].x + r[&left].width + SPACING);
+        assert_eq!(
+            r[&left].width + r[&right].width + SPACING,
+            r[&splitter].width,
+            "the panes share the splitter's full width"
+        );
+        assert!(r[&left].width > 4 * 7 + 4, "left pane grows past its text");
+        assert!(
+            r[&right].width > 5 * 7 + 4,
+            "right pane grows past its text"
+        );
+        assert!(r[&left].width > 0 && r[&right].width > 0);
+    }
+
+    #[test]
+    fn mobile_layout_splitter_preserves_fixed_and_explicit_minimum_panes() {
+        let mut f = Fixture::new();
+        let root = f.container(None, "VStack");
+        let splitter = f.tree.add_node(WidgetKind::Splitter, Some(root));
+        f.tree.set_tag(splitter, "Splitter".to_string());
+        f.tree
+            .set_prop(splitter, PropKind::Orientation, PropValue::Bool(true));
+        let fixed = f.leaf(splitter, WidgetKind::Text, "Fixed");
+        f.tree.set_fixed_size(fixed, Some(80), None);
+        let pinned = f.leaf(splitter, WidgetKind::Text, "Pinned");
+        f.tree.set_hor_policy(pinned, Policy::Minimum);
+        let flexible = f.leaf(splitter, WidgetKind::Text, "Flexible");
+
+        let r = f.layout(root, 320, 480);
+        let pinned_natural = f.natural_size(pinned).0;
+
+        assert_eq!(
+            (r[&splitter].width, r[&splitter].height),
+            (320, 480),
+            "the splitter still fills the mobile viewport"
+        );
+        assert_eq!(r[&fixed].width, 80, "an explicit width is preserved");
+        assert_eq!(
+            r[&pinned].width, pinned_natural,
+            "an explicit non-expanding policy keeps its natural width"
+        );
+        assert_eq!(
+            r[&flexible].width,
+            320 - 80 - pinned_natural - 2 * SPACING,
+            "only the default pane takes the remaining splitter space"
+        );
+        assert_eq!(r[&flexible].x + r[&flexible].width, 320);
+
+        let mut v = Fixture::new();
+        let vroot = v.container(None, "VStack");
+        let vsplitter = v.tree.add_node(WidgetKind::Splitter, Some(vroot));
+        v.tree.set_tag(vsplitter, "Splitter".to_string());
+        v.tree
+            .set_prop(vsplitter, PropKind::Orientation, PropValue::Bool(false));
+        let fixed_height = v.leaf(vsplitter, WidgetKind::Text, "Top");
+        v.tree.set_fixed_size(fixed_height, None, Some(60));
+        let bottom = v.leaf(vsplitter, WidgetKind::Text, "Bottom");
+
+        let vr = v.layout(vroot, 300, 400);
+        assert_eq!(
+            (vr[&vsplitter].width, vr[&vsplitter].height),
+            (300, 400),
+            "the vertical splitter fills the mobile viewport"
+        );
+        assert_eq!(
+            vr[&fixed_height].height, 60,
+            "an explicit height is preserved"
+        );
+        assert_eq!(
+            vr[&bottom].height,
+            400 - 60 - SPACING,
+            "the default pane takes the remaining height"
+        );
+    }
+
+    #[test]
+    fn mobile_minimum_size_clamps_self_drawn_and_leaf_hints_to_natural_size() {
+        let mut f = Fixture::new();
+        let root = f.container(None, "VStack");
+        let icon = f.self_drawn(root, (16, 12));
+        let short = f.leaf(root, WidgetKind::Text, "x");
+        let large = f.self_drawn(root, (300, 200));
+        let _ = f.layout(root, 320, 480);
+
+        assert_eq!(f.natural_size(icon), (16, 12));
+        assert_eq!(
+            f.minimum_size(icon),
+            (16, 12),
+            "a small SelfDrawn widget's floor is its MinSizeHint clamped to its drawn size"
+        );
+        assert_eq!(f.natural_size(short), (11, 20));
+        assert_eq!(
+            f.minimum_size(short),
+            (11, 20),
+            "MinSizeHint may not exceed a leaf's natural size"
+        );
+        assert_eq!(f.natural_size(large), (300, 200));
+        assert_eq!(
+            f.minimum_size(large),
+            (40, 20),
+            "a large SelfDrawn canvas shrinks to its MinSizeHint instead of its natural size"
+        );
+        assert_eq!(f.minimum_size(root), (40, 12 + SPACING + 20 + SPACING + 20));
     }
 }

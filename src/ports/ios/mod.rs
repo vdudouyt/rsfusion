@@ -2649,21 +2649,6 @@ impl Services for IosBackend {
         "ios".to_string()
     }
 
-    fn layout_shares_surplus_without_expanding(&self) -> bool {
-        // iPhones are full-screen windows: compact stacks should stay compact
-        // at the top/left instead of stretching every button and label to fill
-        // the window. Expanding widgets (tables, text areas, spacers) still
-        // take the surplus.
-        false
-    }
-
-    fn layout_shrinks_unexpanded_tracks(&self) -> bool {
-        // When content is wider than the phone viewport, shrink non-expanding
-        // tracks toward their queried min hints so text wraps/truncates and
-        // buttons remain on-screen.
-        true
-    }
-
     fn natural_button_size(
         &self,
         text: Option<&str>,

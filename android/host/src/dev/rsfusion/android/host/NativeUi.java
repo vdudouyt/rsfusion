@@ -8,52 +8,44 @@ import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.drawable.Drawable;
+import android.graphics.Paint;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.util.Log;
-import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.widget.Button;
 import android.widget.FrameLayout;
-import android.widget.TextView;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.util.HashMap;
-import java.util.Map;
 
 /**
- * The narrow Java-side view host called from the Rust Android port through JNI.
+ * The narrow Java-side host called from the Rust Android port through JNI.
  *
- * <p>Widget kind codes are a stable ABI shared with
- * {@code src/ports/android/support.rs}:
- * 1 = Window, 2 = Container, 3 = Button, 4 = Text.
+ * <p>Widget creation and property plumbing live in {@link NativeWidgets}; this
+ * class owns the session, UI-thread dispatch facade, IME/focus visibility,
+ * theme/text measurement, and snapshot lifecycle.
  *
  * <p>Every method that touches a View dispatches to the Java UI thread. Each
  * native view is kept as a flat sibling under the content FrameLayout (mirrors
- * the iOS port): the Rust layout engine assigns window-absolute rectangles in
+ * the iOS port); the Rust layout engine assigns window-absolute rectangles in
  * density-independent units and the port converts them to pixels before
- * calling {@link #setGeometryPx}. A long id is a backend-assigned handle, not a
- * raw Rust pointer, so late callbacks can never dereference freed Rust data.
- * Each host instance also carries a Rust-assigned session id: callbacks pass it
- * back so a stale Activity can never steer a newer host/core run.
+ * calling these methods. A long id is a backend-assigned handle, not a raw Rust
+ * pointer. Each host instance also carries a Rust-assigned session id: callbacks
+ * pass it back so a stale Activity can never steer a newer host/core run.
  */
 public final class NativeUi {
     private static final String TAG = "rsfusion";
 
-    private static final int KIND_CONTAINER = 2;
-    private static final int KIND_BUTTON = 3;
-    private static final int KIND_TEXT = 4;
-
     private final Activity activity;
     private final FrameLayout root;
     private final FrameLayout content;
+    private final NativeTheme theme;
+    private final NativeWidgets widgets;
     private final float density;
-    private final Map<Long, View> views = new HashMap<>();
-    private final Map<Long, Integer> defaultTextColors = new HashMap<>();
-    private final Map<Long, Drawable> defaultBackgrounds = new HashMap<>();
+    private final float scaledDensity;
 
     private volatile int contentWidthPx;
     private volatile int contentHeightPx;
@@ -63,16 +55,21 @@ public final class NativeUi {
     private boolean ready;
     private boolean snapshotScheduled;
     private boolean hostFinished;
+    private boolean configurationChangeDestroy;
+    private View focusedView;
+    private boolean focusCheckScheduled;
 
-    public NativeUi(Activity activity, FrameLayout root, FrameLayout content) {
+    public NativeUi(Activity activity, FrameLayout root, FrameLayout content, NativeTheme theme) {
         if (!UiDispatcher.isUiThread()) {
             throw new IllegalStateException("NativeUi must be created on the Java UI thread");
         }
         this.activity = activity;
         this.root = root;
         this.content = content;
-        float d = activity.getResources().getDisplayMetrics().density;
-        this.density = d > 0f ? d : 1f;
+        this.theme = theme;
+        this.density = theme.density;
+        this.scaledDensity = theme.scaledDensity;
+        this.widgets = new NativeWidgets(this, activity, content, theme);
     }
 
     void setSnapshotName(String name) {
@@ -107,6 +104,7 @@ public final class NativeUi {
                 Log.e(TAG, "failed to notify content resize", t);
             }
         }
+        requestEnsureFocusedVisible();
     }
 
     /** Density (pixels per dp) needed by the Rust layout conversion. */
@@ -114,108 +112,153 @@ public final class NativeUi {
         return density;
     }
 
-    /** Packed content size in pixels: (width << 32) | (height & 0xffffffff). */
-    public long getContentSizePx() {
-        return pack(contentWidthPx, contentHeightPx);
+    /** Resolved theme data in the wire format parsed by the Rust port. */
+    public String getThemeSnapshot() {
+        return theme.snapshot();
     }
 
-    private static long pack(int width, int height) {
-        return (((long) width) << 32) | (height & 0xffffffffL);
+    /** Packed content size in pixels: (width << 32) | (height & 0xffffffff). */
+    public long getContentSizePx() {
+        return NativeWidgets.pack(contentWidthPx, contentHeightPx);
     }
+
+    // ---- Event and focus plumbing (public to NativeWidgets) -----------------
+
+    void dispatchClick(long id) {
+        if (hostFinished) {
+            return;
+        }
+        try {
+            HostActivity.nativeOnClick(sessionId, id);
+        } catch (Throwable t) {
+            Log.e(TAG, "native click callback failed", t);
+        }
+    }
+
+    void dispatchEvent(int type, long id, int intArg, long longArg, double doubleArg, String text) {
+        if (hostFinished) {
+            return;
+        }
+        try {
+            HostActivity.nativeOnEvent(sessionId, id, type, intArg, longArg, doubleArg, text);
+        } catch (Throwable t) {
+            Log.e(TAG, "native widget event callback failed", t);
+        }
+    }
+
+    void setConfigurationChangeDestroy(boolean changing) {
+        this.configurationChangeDestroy = changing;
+    }
+
+    private View topLevelWidget(View view) {
+        View current = view;
+        while (current != null) {
+            ViewParent parent = current.getParent();
+            if (parent == content) {
+                return current;
+            }
+            if (!(parent instanceof View)) {
+                return null;
+            }
+            current = (View) parent;
+        }
+        return null;
+    }
+
+    boolean isFocusedWidget(View widget) {
+        return focusedView != null && topLevelWidget(focusedView) == widget;
+    }
+
+    void clearFocusToRoot() {
+        if (!UiDispatcher.isUiThread()) {
+            return;
+        }
+        focusedView = null;
+        if (root != null) {
+            root.setFocusable(true);
+            root.setFocusableInTouchMode(true);
+            root.requestFocus();
+        }
+        requestEnsureFocusedVisible();
+    }
+
+    void onWidgetFocusChanged(View view, boolean hasFocus) {
+        if (!UiDispatcher.isUiThread()) {
+            return;
+        }
+        if (hasFocus) {
+            focusedView = view;
+        } else if (focusedView == view) {
+            focusedView = null;
+        }
+        requestEnsureFocusedVisible();
+    }
+
+    void requestEnsureFocusedVisible() {
+        if (hostFinished || focusCheckScheduled) {
+            return;
+        }
+        focusCheckScheduled = true;
+        try {
+            UiDispatcher.post(new Runnable() {
+                @Override
+                public void run() {
+                    focusCheckScheduled = false;
+                    ensureFocusedVisibleOnUi();
+                }
+            });
+        } catch (Throwable t) {
+            focusCheckScheduled = false;
+        }
+    }
+
+    private void ensureFocusedVisibleOnUi() {
+        if (hostFinished || content == null) {
+            return;
+        }
+        View focusedWidget = focusedView == null ? null : topLevelWidget(focusedView);
+        if (focusedWidget == null) {
+            if (content.getTranslationY() != 0f) {
+                content.setTranslationY(0f);
+            }
+            return;
+        }
+        int contentHeight = content.getHeight();
+        int overflow = focusedWidget.getBottom() - contentHeight;
+        float shift = 0f;
+        if (overflow > 0) {
+            int maxShift = Math.max(0, content.getTop() + focusedWidget.getTop());
+            shift = Math.min(overflow, maxShift);
+        }
+        if (content.getTranslationY() != -shift) {
+            content.setTranslationY(-shift);
+        }
+    }
+
+    private View viewOf(long id) {
+        return widgets.getView(id);
+    }
+
+    // ---- JNI view host methods ------------------------------------------------
 
     public void createView(final long id, final long parentId, final int kind) {
         UiDispatcher.runSync(new Runnable() {
             @Override
             public void run() {
-                createViewOnUi(id, parentId, kind);
+                widgets.createView(id, parentId, kind);
             }
         }, "createView(" + id + ")");
-    }
-
-    /**
-     * Create a native view. {@code parentId} is intentionally unused today: the
-     * native hierarchy is flat under {@code content} (matching the iOS port),
-     * and the argument is kept in the bridge ABI for future composite widgets.
-     */
-    private void createViewOnUi(long id, long parentId, int kind) {
-        if (hostFinished) {
-            return;
-        }
-        if (views.containsKey(id)) {
-            // Idempotent: a retried/timed-out UI task must not create a
-            // duplicate view for the same Rust handle.
-            Log.w(TAG, "createView: duplicate handle " + id);
-            return;
-        }
-        // A Window node is backed by the activity's content FrameLayout itself;
-        // dialog windows will get their own host container in a later slice.
-        if (kind == 1) {
-            views.put(id, content);
-            recordDefaults(id, content);
-            return;
-        }
-        View view;
-        switch (kind) {
-            case KIND_CONTAINER: {
-                FrameLayout container = new FrameLayout(activity);
-                container.setClipChildren(true);
-                view = container;
-                break;
-            }
-            case KIND_BUTTON: {
-                Button button = new Button(activity);
-                button.setAllCaps(false);
-                button.setOnClickListener(new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        try {
-                            HostActivity.nativeOnClick(sessionId, id);
-                        } catch (Throwable t) {
-                            Log.e(TAG, "native click callback failed", t);
-                        }
-                    }
-                });
-                view = button;
-                break;
-            }
-            case KIND_TEXT: {
-                view = new TextView(activity);
-                break;
-            }
-            default: {
-                Log.w(TAG, "createView: unsupported widget kind " + kind + " for handle " + id);
-                view = new FrameLayout(activity);
-                break;
-            }
-        }
-        views.put(id, view);
-        recordDefaults(id, view);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(0, 0);
-        lp.gravity = Gravity.TOP | Gravity.LEFT;
-        content.addView(view, lp);
-    }
-
-    private void recordDefaults(long id, View view) {
-        if (view instanceof TextView) {
-            defaultTextColors.put(id, ((TextView) view).getCurrentTextColor());
-        }
-        defaultBackgrounds.put(id, view.getBackground());
     }
 
     public void destroyView(final long id) {
         UiDispatcher.runSync(new Runnable() {
             @Override
             public void run() {
-                View view = views.remove(id);
-                defaultTextColors.remove(id);
-                defaultBackgrounds.remove(id);
-                if (view == null || view == content) {
-                    return;
+                View view = viewOf(id);
+                if (focusedView != null && (focusedView == view || focusedView.getParent() == view)) {
+                    focusedView = null;
                 }
-                ViewGroup parent = (ViewGroup) view.getParent();
-                if (parent != null) {
-                    parent.removeView(view);
-                }
+                widgets.destroyView(id);
             }
         }, "destroyView(" + id + ")");
     }
@@ -225,44 +268,16 @@ public final class NativeUi {
         UiDispatcher.runSync(new Runnable() {
             @Override
             public void run() {
-                View view = views.get(id);
-                if (view == null || view == content) {
-                    return;
-                }
-                ViewGroup.LayoutParams raw = view.getLayoutParams();
-                FrameLayout.LayoutParams lp = raw instanceof FrameLayout.LayoutParams
-                        ? (FrameLayout.LayoutParams) raw
-                        : new FrameLayout.LayoutParams(0, 0);
-                lp.width = Math.max(0, width);
-                lp.height = Math.max(0, height);
-                lp.leftMargin = x;
-                lp.topMargin = y;
-                lp.gravity = Gravity.TOP | Gravity.LEFT;
-                view.setLayoutParams(lp);
+                widgets.setGeometryPx(id, x, y, width, height);
             }
         }, "setGeometryPx(" + id + ")");
-    }
-
-    public void setText(final long id, final String text) {
-        UiDispatcher.runSync(new Runnable() {
-            @Override
-            public void run() {
-                View view = views.get(id);
-                if (view instanceof TextView) {
-                    ((TextView) view).setText(text == null ? "" : text);
-                }
-            }
-        }, "setText(" + id + ")");
     }
 
     public void setVisible(final long id, final boolean visible) {
         UiDispatcher.runSync(new Runnable() {
             @Override
             public void run() {
-                View view = views.get(id);
-                if (view != null) {
-                    view.setVisibility(visible ? View.VISIBLE : View.INVISIBLE);
-                }
+                widgets.setVisible(id, visible);
             }
         }, "setVisible(" + id + ")");
     }
@@ -271,12 +286,198 @@ public final class NativeUi {
         UiDispatcher.runSync(new Runnable() {
             @Override
             public void run() {
-                View view = views.get(id);
-                if (view != null) {
-                    view.setEnabled(enabled);
-                }
+                widgets.setEnabled(id, enabled);
             }
         }, "setEnabled(" + id + ")");
+    }
+
+    public void setText(final long id, final String text) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setText(id, text);
+            }
+        }, "setText(" + id + ")");
+    }
+
+    public void setPlaceholder(final long id, final String text) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setPlaceholder(id, text);
+            }
+        }, "setPlaceholder(" + id + ")");
+    }
+
+    public void setPassword(final long id, final boolean password) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setPassword(id, password);
+            }
+        }, "setPassword(" + id + ")");
+    }
+
+    public void setSelRange(final long id, final int mode, final int start, final int end) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setSelRange(id, mode, start, end);
+            }
+        }, "setSelRange(" + id + ")");
+    }
+
+    public void setChecked(final long id, final boolean checked) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setChecked(id, checked);
+            }
+        }, "setChecked(" + id + ")");
+    }
+
+    public void setOptions(final long id, final String[] options) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setOptions(id, options);
+            }
+        }, "setOptions(" + id + ")");
+    }
+
+    public void setSelection(final long id, final int[] indices) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setSelection(id, indices);
+            }
+        }, "setSelection(" + id + ")");
+    }
+
+    public void setMin(final long id, final double value, final boolean isFloat) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setMin(id, value, isFloat);
+            }
+        }, "setMin(" + id + ")");
+    }
+
+    public void setMax(final long id, final double value, final boolean isFloat) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setMax(id, value, isFloat);
+            }
+        }, "setMax(" + id + ")");
+    }
+
+    public void setValue(final long id, final double value, final boolean isFloat) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setValue(id, value, isFloat);
+            }
+        }, "setValue(" + id + ")");
+    }
+
+    public void setProgress(final long id, final double value, final boolean isFloat) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setProgress(id, value, isFloat);
+            }
+        }, "setProgress(" + id + ")");
+    }
+
+    public void setDecimals(final long id, final int decimals) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setDecimals(id, decimals);
+            }
+        }, "setDecimals(" + id + ")");
+    }
+
+    public void setTextVisible(final long id, final boolean visible) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setTextVisible(id, visible);
+            }
+        }, "setTextVisible(" + id + ")");
+    }
+
+    public void setIcon(final long id, final byte[] data) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setIcon(id, data);
+            }
+        }, "setIcon(" + id + ")");
+    }
+
+    public void setImage(final long id, final String source, final byte[] data) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setImage(id, source, data);
+            }
+        }, "setImage(" + id + ")");
+    }
+
+    public void setIconSize(final long id, final int sizeDp) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setIconSize(id, sizeDp);
+            }
+        }, "setIconSize(" + id + ")");
+    }
+
+    public void setFlat(final long id, final boolean flat) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setFlat(id, flat);
+            }
+        }, "setFlat(" + id + ")");
+    }
+
+    public void setDown(final long id, final boolean down) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setDown(id, down);
+            }
+        }, "setDown(" + id + ")");
+    }
+
+    public void setAlign(final long id, final String align) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setAlign(id, align);
+            }
+        }, "setAlign(" + id + ")");
+    }
+
+    public void setTooltip(final long id, final String text) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setTooltip(id, text);
+            }
+        }, "setTooltip(" + id + ")");
+    }
+
+    public void setFocus(final long id, final boolean focused) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setFocus(id, focused);
+            }
+        }, "setFocus(" + id + ")");
     }
 
     public void setTextColorRgb(final long id, final int r, final int g, final int b,
@@ -284,19 +485,7 @@ public final class NativeUi {
         UiDispatcher.runSync(new Runnable() {
             @Override
             public void run() {
-                View view = views.get(id);
-                if (!(view instanceof TextView)) {
-                    return;
-                }
-                TextView text = (TextView) view;
-                if (inherit) {
-                    Integer defaultColor = defaultTextColors.get(id);
-                    if (defaultColor != null) {
-                        text.setTextColor(defaultColor.intValue());
-                    }
-                    return;
-                }
-                text.setTextColor(Color.rgb(r, g, b));
+                widgets.setTextColorRgb(id, r, g, b, inherit);
             }
         }, "setTextColor(" + id + ")");
     }
@@ -306,20 +495,7 @@ public final class NativeUi {
         UiDispatcher.runSync(new Runnable() {
             @Override
             public void run() {
-                View view = views.get(id);
-                if (view == null) {
-                    return;
-                }
-                if (inherit) {
-                    if (defaultBackgrounds.containsKey(id)) {
-                        Drawable saved = defaultBackgrounds.get(id);
-                        if (view.getBackground() != saved) {
-                            view.setBackground(saved);
-                        }
-                    }
-                    return;
-                }
-                view.setBackgroundColor(Color.rgb(r, g, b));
+                widgets.setBackgroundRgb(id, r, g, b, inherit);
             }
         }, "setBackground(" + id + ")");
     }
@@ -339,28 +515,87 @@ public final class NativeUi {
         UiDispatcher.runSync(new Runnable() {
             @Override
             public void run() {
-                View view = views.get(id);
-                if (view == null) {
-                    result[0] = 0L;
-                    return;
-                }
-                if (view == content) {
-                    result[0] = pack(content.getWidth(), content.getHeight());
-                    return;
+                result[0] = widgets.measureViewPx(id);
+            }
+        }, "measureViewPx(" + id + ")");
+        return result[0];
+    }
+
+    private Typeface typefaceFor(String family, boolean bold, boolean italic) {
+        int style = (bold ? Typeface.BOLD : 0) | (italic ? Typeface.ITALIC : 0);
+        String name = family == null ? "" : family.trim();
+        if (name.isEmpty() || name.equalsIgnoreCase("sans-serif")
+                || name.equalsIgnoreCase("system")) {
+            return Typeface.create(Typeface.DEFAULT, style);
+        }
+        if (name.equalsIgnoreCase("monospace")) {
+            return Typeface.create(Typeface.MONOSPACE, style);
+        }
+        Typeface custom = Typeface.create(name, style);
+        return custom != null ? custom : Typeface.create(Typeface.DEFAULT, style);
+    }
+
+    /** Measure text in pixels using Android's font engine; returns packed w/h. */
+    public long measureTextPx(String family, float sizeSp, boolean bold,
+                              boolean italic, boolean underline, String text) {
+        float useSize = sizeSp > 0f ? sizeSp : theme.fontSizeSp;
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setTypeface(typefaceFor(family, bold, italic));
+        paint.setTextSize(useSize * scaledDensity);
+        paint.setUnderlineText(underline);
+        String value = text == null ? "" : text;
+        float width = paint.measureText(value);
+        Paint.FontMetrics metrics = paint.getFontMetrics();
+        int height = (int) Math.ceil(metrics.bottom - metrics.top);
+        if (height <= 0) {
+            height = Math.max(1, (int) Math.ceil(metrics.descent - metrics.ascent));
+        }
+        return NativeWidgets.pack((int) Math.ceil(Math.max(0f, width)), Math.max(1, height));
+    }
+
+    /** Pack three 21-bit unsigned values: (a << 42) | (b << 21) | c. */
+    public long fontMetricsPx(String family, float sizeSp, boolean bold,
+                              boolean italic, boolean underline) {
+        float useSize = sizeSp > 0f ? sizeSp : theme.fontSizeSp;
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setTypeface(typefaceFor(family, bold, italic));
+        paint.setTextSize(useSize * scaledDensity);
+        paint.setUnderlineText(underline);
+        Paint.FontMetricsInt metrics = paint.getFontMetricsInt();
+        int ascent = Math.max(0, -metrics.ascent);
+        int descent = Math.max(0, metrics.descent);
+        int height = Math.max(1, metrics.bottom - metrics.top);
+        if (height < ascent + descent) {
+            height = ascent + descent;
+        }
+        return pack3(height, ascent, descent);
+    }
+
+    private static long pack3(int a, int b, int c) {
+        long va = Math.max(0, Math.min((1 << 21) - 1, a));
+        long vb = Math.max(0, Math.min((1 << 21) - 1, b));
+        long vc = Math.max(0, Math.min((1 << 21) - 1, c));
+        return (va << 42) | (vb << 21) | vc;
+    }
+
+    /** Measure a temporary Button for Services::natural_button_size. */
+    public long measureButtonPx(final String text, final boolean flat) {
+        final long[] result = new long[1];
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                Button button = new Button(activity);
+                button.setAllCaps(false);
+                button.setText(text == null ? "" : text);
+                if (flat) {
+                    button.setBackground(null);
                 }
                 int widthSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
                 int heightSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
-                view.measure(widthSpec, heightSpec);
-                result[0] = pack(view.getMeasuredWidth(), view.getMeasuredHeight());
-                // Measuring a live TextView/Button with UNSPECIFIED specs resets
-                // its internal Layout to the natural text width. Request a real
-                // layout pass so the next traversal measures it again against
-                // its assigned LayoutParams; otherwise a later identical
-                // geometry update would leave the label composed for the stale
-                // natural width (off-centre button label).
-                view.requestLayout();
+                button.measure(widthSpec, heightSpec);
+                result[0] = NativeWidgets.pack(button.getMeasuredWidth(), button.getMeasuredHeight());
             }
-        }, "measureViewPx(" + id + ")");
+        }, "measureButton");
         return result[0];
     }
 
@@ -385,7 +620,8 @@ public final class NativeUi {
                 ClipboardManager manager = (ClipboardManager) activity
                         .getSystemService(Context.CLIPBOARD_SERVICE);
                 if (manager != null) {
-                    manager.setPrimaryClip(ClipData.newPlainText("rsfusion", text == null ? "" : text));
+                    manager.setPrimaryClip(ClipData.newPlainText("rsfusion",
+                            text == null ? "" : text));
                 }
             }
         }, "setClipboardText");
@@ -471,11 +707,17 @@ public final class NativeUi {
         }
         hostFinished = true;
         Log.i(TAG, "RSFUSION_FINISH_HOST session=" + sessionId);
+        focusedView = null;
+        if (content != null) {
+            content.setTranslationY(0f);
+        }
+        widgets.clearAll();
         content.removeAllViews();
-        views.clear();
-        defaultTextColors.clear();
-        defaultBackgrounds.clear();
-        if (!activity.isFinishing()) {
+        // A configuration-change relaunch destroys this Activity; calling
+        // finish() there would cancel the relaunch and drop the task back to
+        // the launcher. Only finish for explicit quit/snapshot/teardown paths.
+        if (!activity.isFinishing() && !configurationChangeDestroy
+                && !activity.isChangingConfigurations()) {
             activity.finish();
         }
     }
@@ -533,10 +775,7 @@ public final class NativeUi {
         } else {
             Log.e(TAG, "external files dir unavailable for snapshot");
         }
-        // Also keep an internal copy. External app-specific storage is the
-        // primary adb-readable path, but some API levels restrict `adb pull`
-        // there; the run script can fall back to `adb exec-out run-as` reading
-        // this internal file.
+        // Keep an internal copy too for `adb exec-out run-as` fallback.
         File internal = activity.getFilesDir();
         if (internal != null) {
             File file = new File(internal, snapshotName);
@@ -580,8 +819,6 @@ public final class NativeUi {
         if (ok && file.isFile() && file.length() > 0) {
             return true;
         }
-        // Never leave a truncated/zero-byte file behind: the pull script (and
-        // the success marker) must only see a complete PNG.
         try {
             if (file.exists() && !file.delete()) {
                 Log.w(TAG, "could not delete partial snapshot " + file);

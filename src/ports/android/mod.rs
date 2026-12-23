@@ -27,6 +27,7 @@ mod bridge;
 mod support;
 mod widgets;
 
+use crate::canvas::{FontMetrics, FontSpec};
 use crate::menu::MenuItem;
 use crate::ports::{Backend, MsgBoxKind, Services};
 use crate::tree::{EltId, Event, EventKind, InboundUpdate, OutboundUpdate, WidgetKind};
@@ -35,6 +36,55 @@ use bridge::NativeEvent;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+
+fn android_measure_text(font: &FontSpec, text: &str) -> (i32, i32) {
+    if let Some(host) = bridge::current_core_host() {
+        if let Ok((width_px, height_px)) = host.measure_text_px(
+            &font.family,
+            font.size as f32,
+            font.bold,
+            font.italic,
+            font.underline,
+            text,
+        ) {
+            let density = host.density;
+            return (
+                support::px_to_dp_ceil(width_px as f64, density),
+                support::px_to_dp_ceil(height_px as f64, density),
+            );
+        }
+    }
+    let metrics = FontMetrics::fallback(font);
+    let char_w = if font.family.eq_ignore_ascii_case("monospace") {
+        (font.size.max(12) * 8 / 14).max(1)
+    } else {
+        (font.size.max(12) * 7 / 12).max(1)
+    };
+    (text.chars().count() as i32 * char_w, metrics.height)
+}
+
+fn android_font_metrics(font: &FontSpec) -> FontMetrics {
+    if let Some(host) = bridge::current_core_host() {
+        if let Ok((height_px, ascent_px, descent_px)) = host.font_metrics_px(
+            &font.family,
+            font.size as f32,
+            font.bold,
+            font.italic,
+            font.underline,
+        ) {
+            let density = host.density;
+            let height = support::px_to_dp_ceil(height_px as f64, density).max(1);
+            let ascent = support::px_to_dp_ceil(ascent_px as f64, density);
+            let descent = support::px_to_dp_ceil(descent_px as f64, density);
+            return FontMetrics {
+                height: height.max(ascent + descent),
+                ascent,
+                descent,
+            };
+        }
+    }
+    FontMetrics::fallback(font)
+}
 
 /// Initialize the JNI bridge from the harness's fixed `nativeStart` export.
 /// Called on the Java UI thread before the Rust core thread is spawned. Returns
@@ -61,6 +111,21 @@ pub fn handle_click(session: u64, handle: u64) {
 /// Java content-area resize callback entry point (non-blocking, session-bound).
 pub fn handle_content_resized(session: u64, width: i32, height: i32) {
     bridge::handle_content_resized(session, width, height);
+}
+
+/// General Java widget-event callback entry point (non-blocking, session-bound).
+/// `code` is the stable event-kind ABI shared with `NativeWidgets.java`.
+#[allow(clippy::too_many_arguments)]
+pub fn handle_event(
+    session: u64,
+    handle: u64,
+    code: i32,
+    int_arg: i32,
+    long_arg: i64,
+    double_arg: f64,
+    text: Option<String>,
+) {
+    bridge::handle_event(session, handle, code, int_arg, long_arg, double_arg, text);
 }
 
 /// Ask the matching Android backend session to stop (snapshot completion /
@@ -107,6 +172,7 @@ pub struct AndroidBackend {
     session: u64,
     shared: Arc<bridge::SharedState>,
     density: f32,
+    theme: crate::theme::Theme,
     event_handler: Option<Box<dyn FnMut(&mut AndroidBackend, EltId, Event)>>,
     /// Backend-assigned ids handed to Java. Using a fresh handle per node avoids
     /// colliding node numbers between the main tree and future dialog trees,
@@ -114,6 +180,11 @@ pub struct AndroidBackend {
     id_to_handle: HashMap<EltId, u64>,
     handle_to_id: HashMap<u64, EltId>,
     kinds: HashMap<EltId, WidgetKind>,
+    widget_parents: HashMap<EltId, Option<EltId>>,
+    widget_children: HashMap<EltId, Vec<EltId>>,
+    widget_visible: HashMap<EltId, bool>,
+    widget_enabled: HashMap<EltId, bool>,
+    image_states: HashMap<EltId, widgets::image::ImageState>,
     next_handle: u64,
     root_id: Option<EltId>,
     pending_outbound: Vec<OutboundUpdate>,
@@ -127,13 +198,17 @@ impl AndroidBackend {
         let host = bridge::runtime_for_session(session);
         // Capture the runtime and density once for the lifetime of this backend;
         // subsequent JNI calls use this bound host, never a global lookup.
-        let (shared, density) = match host.as_ref() {
-            Some(host) => (Arc::clone(&host.shared), host.density),
+        let (shared, density, theme) = match host.as_ref() {
+            Some(host) => (Arc::clone(&host.shared), host.density, host.theme.clone()),
             None => {
                 support::log_error(&format!(
                     "AndroidBackend::new called without a bound host session (session {session})"
                 ));
-                (Arc::new(bridge::SharedState::new(None)), 1.0)
+                (
+                    Arc::new(bridge::SharedState::new(None)),
+                    1.0,
+                    crate::theme::Theme::light(),
+                )
             }
         };
         Self {
@@ -141,10 +216,16 @@ impl AndroidBackend {
             session,
             shared,
             density,
+            theme,
             event_handler: None,
             id_to_handle: HashMap::new(),
             handle_to_id: HashMap::new(),
             kinds: HashMap::new(),
+            widget_parents: HashMap::new(),
+            widget_children: HashMap::new(),
+            widget_visible: HashMap::new(),
+            widget_enabled: HashMap::new(),
+            image_states: HashMap::new(),
             next_handle: 1,
             root_id: None,
             pending_outbound: Vec::new(),
@@ -161,23 +242,50 @@ impl AndroidBackend {
         self.host.as_deref()
     }
 
+    pub(in crate::ports::android) fn ui_font(&self) -> crate::canvas::FontSpec {
+        self.theme.ui_font.clone()
+    }
+
     fn create_widget(&mut self, id: EltId, parent: Option<EltId>, kind: WidgetKind) {
         let handle = self.next_handle;
         self.next_handle = self.next_handle.saturating_add(1);
         self.id_to_handle.insert(id, handle);
         self.handle_to_id.insert(handle, id);
         self.kinds.insert(id, kind);
+        self.image_states.remove(&id);
         // Root nodes have no parent (usually Window, but a non-Window root is
         // valid too); Tick/Resized must target whichever node is the root.
         if self.root_id.is_none() && parent.is_none() {
             self.root_id = Some(id);
         }
+        self.widget_parents.insert(id, parent);
+        self.widget_visible.insert(id, true);
+        self.widget_enabled.insert(id, true);
+        if let Some(parent) = parent {
+            self.widget_children.entry(parent).or_default().push(id);
+        }
         let parent_handle = parent.and_then(|parent| self.id_to_handle.get(&parent).copied());
         widgets::create(self, kind, handle, parent_handle);
+        let visible = self.effective_visible(id);
+        let enabled = self.effective_enabled(id);
+        if let Some(host) = self.host.as_ref() {
+            if !visible {
+                if let Err(err) = host.set_visible(handle, false) {
+                    support::log_error(&format!("setVisible(handle {handle}) failed: {err}"));
+                }
+            }
+            if !enabled {
+                if let Err(err) = host.set_enabled(handle, false) {
+                    support::log_error(&format!("setEnabled(handle {handle}) failed: {err}"));
+                }
+            }
+        }
     }
 
     fn destroy_widget(&mut self, id: EltId) {
         self.kinds.remove(&id);
+        self.image_states.remove(&id);
+        self.unregister_widget(id);
         if let Some(handle) = self.id_to_handle.remove(&id) {
             self.handle_to_id.remove(&handle);
             if let Some(host) = self.host.as_ref() {
@@ -191,6 +299,107 @@ impl AndroidBackend {
         }
     }
 
+    fn unregister_widget(&mut self, id: EltId) {
+        if let Some(Some(parent)) = self.widget_parents.remove(&id) {
+            if let Some(children) = self.widget_children.get_mut(&parent) {
+                children.retain(|&child| child != id);
+            }
+        }
+        if let Some(children) = self.widget_children.remove(&id) {
+            for child in children {
+                if let Some(parent) = self.widget_parents.get_mut(&child) {
+                    *parent = None;
+                }
+            }
+        }
+        self.widget_visible.remove(&id);
+        self.widget_enabled.remove(&id);
+    }
+
+    fn effective_visible(&self, id: EltId) -> bool {
+        let mut current = Some(id);
+        while let Some(node) = current {
+            if !self.widget_visible.get(&node).copied().unwrap_or(true) {
+                return false;
+            }
+            current = self.widget_parents.get(&node).copied().flatten();
+        }
+        true
+    }
+
+    fn apply_widget_visibility(&self, root: EltId) {
+        let ancestor_visible = self
+            .widget_parents
+            .get(&root)
+            .copied()
+            .flatten()
+            .is_none_or(|parent| self.effective_visible(parent));
+        let mut stack = vec![(root, ancestor_visible)];
+        while let Some((id, ancestors_visible)) = stack.pop() {
+            let own_visible = self.widget_visible.get(&id).copied().unwrap_or(true);
+            let visible = ancestors_visible && own_visible;
+            if let (Some(handle), Some(host)) =
+                (self.id_to_handle.get(&id).copied(), self.host.as_ref())
+            {
+                if let Err(err) = host.set_visible(handle, visible) {
+                    support::log_error(&format!("setVisible(handle {handle}) failed: {err}"));
+                }
+            }
+            if let Some(children) = self.widget_children.get(&id) {
+                for &child in children.iter().rev() {
+                    stack.push((child, visible));
+                }
+            }
+        }
+    }
+
+    fn set_widget_visible(&mut self, id: EltId, visible: bool) {
+        self.widget_visible.insert(id, visible);
+        self.apply_widget_visibility(id);
+    }
+
+    fn effective_enabled(&self, id: EltId) -> bool {
+        let mut current = Some(id);
+        while let Some(node) = current {
+            if !self.widget_enabled.get(&node).copied().unwrap_or(true) {
+                return false;
+            }
+            current = self.widget_parents.get(&node).copied().flatten();
+        }
+        true
+    }
+
+    fn apply_widget_enabled(&self, root: EltId) {
+        let ancestor_enabled = self
+            .widget_parents
+            .get(&root)
+            .copied()
+            .flatten()
+            .is_none_or(|parent| self.effective_enabled(parent));
+        let mut stack = vec![(root, ancestor_enabled)];
+        while let Some((id, ancestors_enabled)) = stack.pop() {
+            let own_enabled = self.widget_enabled.get(&id).copied().unwrap_or(true);
+            let enabled = ancestors_enabled && own_enabled;
+            if let (Some(handle), Some(host)) =
+                (self.id_to_handle.get(&id).copied(), self.host.as_ref())
+            {
+                if let Err(err) = host.set_enabled(handle, enabled) {
+                    support::log_error(&format!("setEnabled(handle {handle}) failed: {err}"));
+                }
+            }
+            if let Some(children) = self.widget_children.get(&id) {
+                for &child in children.iter().rev() {
+                    stack.push((child, enabled));
+                }
+            }
+        }
+    }
+
+    fn set_widget_enabled(&mut self, id: EltId, enabled: bool) {
+        self.widget_enabled.insert(id, enabled);
+        self.apply_widget_enabled(id);
+    }
+
     fn apply_prop(&mut self, id: EltId, prop: PropKind, value: PropValue) {
         let Some(kind) = self.kinds.get(&id).copied() else {
             return;
@@ -198,6 +407,14 @@ impl AndroidBackend {
         let Some(handle) = self.id_to_handle.get(&id).copied() else {
             return;
         };
+        if let (PropKind::Visible, PropValue::Bool(visible)) = (&prop, &value) {
+            self.set_widget_visible(id, *visible);
+            return;
+        }
+        if let (PropKind::Enabled, PropValue::Bool(enabled)) = (&prop, &value) {
+            self.set_widget_enabled(id, *enabled);
+            return;
+        }
         if widgets::apply(self, id, handle, kind, prop, &value) {
             return;
         }
@@ -258,6 +475,56 @@ impl AndroidBackend {
                 NativeEvent::Click(handle) => {
                     if let Some(id) = self.handle_to_id.get(&handle).copied() {
                         self.fire_event(id, Event::Clicked);
+                    }
+                }
+                NativeEvent::TextChanged(handle, text) => {
+                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                        self.fire_event(id, Event::TextChanged(text));
+                    }
+                }
+                NativeEvent::SelectionChanged(handle, selection) => {
+                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                        self.fire_event(id, Event::SelectionChanged(selection));
+                    }
+                }
+                NativeEvent::CheckToggled(handle, checked) => {
+                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                        self.fire_event(id, Event::CheckToggled(checked));
+                    }
+                }
+                NativeEvent::ValueChanged(handle, value) => {
+                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                        self.fire_event(id, Event::ValueChanged(value));
+                    }
+                }
+                NativeEvent::ValueChangedFloat(handle, value) => {
+                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                        self.fire_event(id, Event::ValueChangedFloat(value));
+                    }
+                }
+                NativeEvent::TabChanged(handle, tab) => {
+                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                        self.fire_event(id, Event::TabChanged(tab));
+                    }
+                }
+                NativeEvent::RowClicked(handle, row) => {
+                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                        self.fire_event(id, Event::RowClicked(row));
+                    }
+                }
+                NativeEvent::RowDoubleClicked(handle, row) => {
+                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                        self.fire_event(id, Event::RowDoubleClicked(row));
+                    }
+                }
+                NativeEvent::RowRightClicked(handle, row) => {
+                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                        self.fire_event(id, Event::RowRightClicked(row));
+                    }
+                }
+                NativeEvent::HeaderClicked(handle, column) => {
+                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                        self.fire_event(id, Event::HeaderClicked(column));
                     }
                 }
                 NativeEvent::Resize => {
@@ -333,7 +600,7 @@ impl Services for AndroidBackend {
             return support::fallback_query(kind, what);
         };
         if let Some(kind) = kind {
-            if let Some(size) = widgets::query(self, kind, handle, what) {
+            if let Some(size) = widgets::query(self, id, kind, handle, what) {
                 return size;
             }
         }
@@ -503,14 +770,37 @@ impl Services for AndroidBackend {
         text: Option<&str>,
         _icon: Option<&str>,
         _icon_size: i32,
-        _flat: bool,
+        flat: bool,
     ) -> (i32, i32) {
+        if let Some(host) = self.host.as_ref() {
+            if let Ok((width_px, height_px)) = host.measure_button_px(text.unwrap_or(""), flat) {
+                let width = support::px_to_dp_ceil(width_px as f64, self.density).max(1);
+                let height = support::px_to_dp_ceil(height_px as f64, self.density).max(1);
+                return (width, height);
+            }
+        }
         let chars = text.map(|text| text.chars().count()).unwrap_or(0) as i32;
         ((chars * 8 + 32).max(44), 48)
     }
 
     fn theme(&self) -> crate::theme::Theme {
-        crate::theme::Theme::light()
+        self.theme.clone()
+    }
+
+    fn theme_refresher(&self) -> Option<fn() -> crate::theme::Theme> {
+        Some(bridge::current_theme)
+    }
+
+    fn text_metrics_resolver(&self) -> Option<crate::canvas::TextMetricsResolver> {
+        Some((android_measure_text, android_font_metrics))
+    }
+
+    fn measure_text(&self, font: &FontSpec, text: &str) -> (i32, i32) {
+        android_measure_text(font, text)
+    }
+
+    fn font_metrics(&self, font: &FontSpec) -> crate::canvas::FontMetrics {
+        android_font_metrics(font)
     }
 
     fn content_size(&self) -> Option<(i32, i32)> {

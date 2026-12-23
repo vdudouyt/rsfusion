@@ -35,9 +35,19 @@ use std::sync::{Arc, Condvar, Mutex};
 use super::support;
 
 /// Events posted from the Java UI thread into the Rust core thread.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub(super) enum NativeEvent {
     Click(u64),
+    TextChanged(u64, String),
+    SelectionChanged(u64, Vec<usize>),
+    CheckToggled(u64, bool),
+    ValueChanged(u64, i64),
+    ValueChangedFloat(u64, f64),
+    TabChanged(u64, usize),
+    RowClicked(u64, usize),
+    RowDoubleClicked(u64, usize),
+    RowRightClicked(u64, usize),
+    HeaderClicked(u64, usize),
     Resize,
 }
 
@@ -167,6 +177,7 @@ pub(super) struct HostRuntime {
     vm: JavaVM,
     ui: GlobalRef,
     pub(super) density: f32,
+    pub(super) theme: crate::theme::Theme,
     pub(super) shared: Arc<SharedState>,
     pub(super) session: u64,
 }
@@ -403,6 +414,382 @@ impl HostRuntime {
             }
         }
     }
+
+    pub(super) fn set_placeholder(&self, handle: u64, text: &str) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            let value = env.new_string(text)?;
+            let arg: JValue = (&value).into();
+            env.call_method(
+                ui,
+                "setPlaceholder",
+                "(JLjava/lang/String;)V",
+                &[JValue::Long(handle as jlong), arg],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn set_password(&self, handle: u64, password: bool) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            env.call_method(
+                ui,
+                "setPassword",
+                "(JZ)V",
+                &[JValue::Long(handle as jlong), JValue::Bool(password as u8)],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn set_sel_range(
+        &self,
+        handle: u64,
+        mode: i32,
+        start: i32,
+        end: i32,
+    ) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            env.call_method(
+                ui,
+                "setSelRange",
+                "(JIII)V",
+                &[
+                    JValue::Long(handle as jlong),
+                    JValue::Int(mode),
+                    JValue::Int(start),
+                    JValue::Int(end),
+                ],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn set_checked(&self, handle: u64, checked: bool) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            env.call_method(
+                ui,
+                "setChecked",
+                "(JZ)V",
+                &[JValue::Long(handle as jlong), JValue::Bool(checked as u8)],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn set_options(&self, handle: u64, options: &[String]) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            let array =
+                env.new_object_array(options.len() as i32, "java/lang/String", JObject::null())?;
+            for (index, option) in options.iter().enumerate() {
+                let value = env.new_string(option)?;
+                env.set_object_array_element(&array, index as i32, &value)?;
+            }
+            let array_obj: JObject = array.into();
+            env.call_method(
+                ui,
+                "setOptions",
+                "(J[Ljava/lang/String;)V",
+                &[JValue::Long(handle as jlong), JValue::Object(&array_obj)],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn set_selection(&self, handle: u64, indices: &[usize]) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            let values: Vec<jint> = indices
+                .iter()
+                .map(|index| (*index).min(i32::MAX as usize) as i32)
+                .collect();
+            let array = env.new_int_array(values.len() as i32)?;
+            if !values.is_empty() {
+                env.set_int_array_region(&array, 0, &values)?;
+            }
+            let array_obj: JObject = array.into();
+            env.call_method(
+                ui,
+                "setSelection",
+                "(J[I)V",
+                &[JValue::Long(handle as jlong), JValue::Object(&array_obj)],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn set_min(&self, handle: u64, value: f64, is_float: bool) -> Result<(), String> {
+        self.call_number_method("setMin", handle, value, is_float)
+    }
+
+    pub(super) fn set_max(&self, handle: u64, value: f64, is_float: bool) -> Result<(), String> {
+        self.call_number_method("setMax", handle, value, is_float)
+    }
+
+    pub(super) fn set_value(&self, handle: u64, value: f64, is_float: bool) -> Result<(), String> {
+        self.call_number_method("setValue", handle, value, is_float)
+    }
+
+    pub(super) fn set_progress(
+        &self,
+        handle: u64,
+        value: f64,
+        is_float: bool,
+    ) -> Result<(), String> {
+        self.call_number_method("setProgress", handle, value, is_float)
+    }
+
+    fn call_number_method(
+        &self,
+        method: &str,
+        handle: u64,
+        value: f64,
+        is_float: bool,
+    ) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            env.call_method(
+                ui,
+                method,
+                "(JDZ)V",
+                &[
+                    JValue::Long(handle as jlong),
+                    JValue::Double(value),
+                    JValue::Bool(is_float as u8),
+                ],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn set_decimals(&self, handle: u64, decimals: i32) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            env.call_method(
+                ui,
+                "setDecimals",
+                "(JI)V",
+                &[JValue::Long(handle as jlong), JValue::Int(decimals)],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn set_text_visible(&self, handle: u64, visible: bool) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            env.call_method(
+                ui,
+                "setTextVisible",
+                "(JZ)V",
+                &[JValue::Long(handle as jlong), JValue::Bool(visible as u8)],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn set_icon(&self, handle: u64, bytes: &[u8]) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            let data_obj: JObject = if bytes.is_empty() {
+                JObject::null()
+            } else {
+                let array = env.byte_array_from_slice(bytes)?;
+                array.into()
+            };
+            env.call_method(
+                ui,
+                "setIcon",
+                "(J[B)V",
+                &[JValue::Long(handle as jlong), JValue::Object(&data_obj)],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn set_image(
+        &self,
+        handle: u64,
+        source: &str,
+        bytes: Option<&[u8]>,
+    ) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            let source_value = env.new_string(source)?;
+            let data_obj: JObject = match bytes {
+                Some(bytes) if !bytes.is_empty() => {
+                    let array = env.byte_array_from_slice(bytes)?;
+                    array.into()
+                }
+                _ => JObject::null(),
+            };
+            let source_obj: JObject = source_value.into();
+            env.call_method(
+                ui,
+                "setImage",
+                "(JLjava/lang/String;[B)V",
+                &[
+                    JValue::Long(handle as jlong),
+                    JValue::Object(&source_obj),
+                    JValue::Object(&data_obj),
+                ],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn set_icon_size(&self, handle: u64, size_dp: i32) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            env.call_method(
+                ui,
+                "setIconSize",
+                "(JI)V",
+                &[JValue::Long(handle as jlong), JValue::Int(size_dp)],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn set_flat(&self, handle: u64, flat: bool) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            env.call_method(
+                ui,
+                "setFlat",
+                "(JZ)V",
+                &[JValue::Long(handle as jlong), JValue::Bool(flat as u8)],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn set_down(&self, handle: u64, down: bool) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            env.call_method(
+                ui,
+                "setDown",
+                "(JZ)V",
+                &[JValue::Long(handle as jlong), JValue::Bool(down as u8)],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn set_align(&self, handle: u64, align: &str) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            let value = env.new_string(align)?;
+            let arg: JValue = (&value).into();
+            env.call_method(
+                ui,
+                "setAlign",
+                "(JLjava/lang/String;)V",
+                &[JValue::Long(handle as jlong), arg],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn set_tooltip(&self, handle: u64, text: &str) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            let value = env.new_string(text)?;
+            let arg: JValue = (&value).into();
+            env.call_method(
+                ui,
+                "setTooltip",
+                "(JLjava/lang/String;)V",
+                &[JValue::Long(handle as jlong), arg],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn set_focus(&self, handle: u64, focused: bool) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            env.call_method(
+                ui,
+                "setFocus",
+                "(JZ)V",
+                &[JValue::Long(handle as jlong), JValue::Bool(focused as u8)],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn measure_text_px(
+        &self,
+        family: &str,
+        size_sp: f32,
+        bold: bool,
+        italic: bool,
+        underline: bool,
+        text: &str,
+    ) -> Result<(i32, i32), String> {
+        let packed = self.jni_call(|env, ui| {
+            let family_value = env.new_string(family)?;
+            let text_value = env.new_string(text)?;
+            let family_obj: JObject = family_value.into();
+            let text_obj: JObject = text_value.into();
+            env.call_method(
+                ui,
+                "measureTextPx",
+                "(Ljava/lang/String;FZZZLjava/lang/String;)J",
+                &[
+                    JValue::Object(&family_obj),
+                    JValue::Float(size_sp),
+                    JValue::Bool(bold as u8),
+                    JValue::Bool(italic as u8),
+                    JValue::Bool(underline as u8),
+                    JValue::Object(&text_obj),
+                ],
+            )?
+            .j()
+        })?;
+        Ok(unpack_size(packed))
+    }
+
+    pub(super) fn font_metrics_px(
+        &self,
+        family: &str,
+        size_sp: f32,
+        bold: bool,
+        italic: bool,
+        underline: bool,
+    ) -> Result<(i32, i32, i32), String> {
+        let packed = self.jni_call(|env, ui| {
+            let family_value = env.new_string(family)?;
+            let family_obj: JObject = family_value.into();
+            env.call_method(
+                ui,
+                "fontMetricsPx",
+                "(Ljava/lang/String;FZZZ)J",
+                &[
+                    JValue::Object(&family_obj),
+                    JValue::Float(size_sp),
+                    JValue::Bool(bold as u8),
+                    JValue::Bool(italic as u8),
+                    JValue::Bool(underline as u8),
+                ],
+            )?
+            .j()
+        })?;
+        Ok(unpack_font_metrics(packed))
+    }
+
+    pub(super) fn measure_button_px(&self, text: &str, flat: bool) -> Result<(i32, i32), String> {
+        let packed = self.jni_call(|env, ui| {
+            let text_value = env.new_string(text)?;
+            let text_obj: JObject = text_value.into();
+            env.call_method(
+                ui,
+                "measureButtonPx",
+                "(Ljava/lang/String;Z)J",
+                &[JValue::Object(&text_obj), JValue::Bool(flat as u8)],
+            )?
+            .j()
+        })?;
+        Ok(unpack_size(packed))
+    }
+}
+
+fn unpack_font_metrics(packed: jlong) -> (i32, i32, i32) {
+    let bits = packed as u64;
+    (
+        ((bits >> 42) & ((1 << 21) - 1)) as i32,
+        ((bits >> 21) & ((1 << 21) - 1)) as i32,
+        (bits & ((1 << 21) - 1)) as i32,
+    )
 }
 
 struct HostRegistry {
@@ -509,6 +896,32 @@ pub(super) fn init(env: &mut JNIEnv, activity_ui: &JObject) -> Result<u64, Strin
     let (content_w, content_h) = unpack_size(content_packed);
     let content_px = (content_w > 0 && content_h > 0).then_some((content_w, content_h));
 
+    let theme_snapshot =
+        match env.call_method(activity_ui, "getThemeSnapshot", "()Ljava/lang/String;", &[]) {
+            Ok(value) => {
+                let object = value
+                    .l()
+                    .map_err(|e| format!("getThemeSnapshot returned wrong type: {e}"))?;
+                if object.is_null() {
+                    String::new()
+                } else {
+                    let string = JString::from(object);
+                    let text = env
+                        .get_string(&string)
+                        .map_err(|e| format!("getThemeSnapshot read failed: {e}"))?;
+                    String::from(text)
+                }
+            }
+            Err(err) => return Err(take_java_exception(env, err)),
+        };
+    let theme = match support::parse_theme_snapshot(&theme_snapshot) {
+        Some((theme, _scaled_density)) => theme,
+        None => {
+            support::log_warn("could not parse Android theme snapshot; using light fallback");
+            crate::theme::Theme::light()
+        }
+    };
+
     let session = NEXT_SESSION.fetch_add(1, Ordering::SeqCst);
     match env.call_method(
         activity_ui,
@@ -533,6 +946,7 @@ pub(super) fn init(env: &mut JNIEnv, activity_ui: &JObject) -> Result<u64, Strin
         vm,
         ui,
         density,
+        theme,
         shared: Arc::new(SharedState::new(content_px)),
         session,
     });
@@ -560,7 +974,8 @@ pub(super) fn init(env: &mut JNIEnv, activity_ui: &JObject) -> Result<u64, Strin
         }
     }
     support::log_info(&format!(
-        "bridge initialized session={session} density={density} content={content_px:?}"
+        "bridge initialized session={session} density={density} dark={} content={content_px:?}",
+        runtime.theme.dark
     ));
     Ok(session)
 }
@@ -623,4 +1038,49 @@ pub(super) fn request_quit_from_java(session: u64) {
     if let Some(host) = active_runtime_for_callback(session) {
         host.shared.request_quit();
     }
+}
+
+pub(super) fn current_theme() -> crate::theme::Theme {
+    current_core_host()
+        .map(|host| host.theme.clone())
+        .unwrap_or_else(crate::theme::Theme::light)
+}
+
+fn parse_selection_text(text: Option<&str>) -> Vec<usize> {
+    text.unwrap_or("")
+        .split(',')
+        .filter_map(|part| part.trim().parse::<usize>().ok())
+        .collect()
+}
+
+pub(super) fn handle_event(
+    session: u64,
+    handle: u64,
+    code: i32,
+    int_arg: i32,
+    long_arg: i64,
+    double_arg: f64,
+    text: Option<String>,
+) {
+    let Some(host) = active_runtime_for_callback(session) else {
+        return;
+    };
+    let event = match code {
+        1 => NativeEvent::Click(handle),
+        2 => NativeEvent::TextChanged(handle, text.unwrap_or_default()),
+        3 => NativeEvent::SelectionChanged(handle, parse_selection_text(text.as_deref())),
+        4 => NativeEvent::CheckToggled(handle, int_arg != 0),
+        5 => NativeEvent::ValueChanged(handle, long_arg),
+        6 => NativeEvent::ValueChangedFloat(handle, double_arg),
+        7 => NativeEvent::TabChanged(handle, int_arg.max(0) as usize),
+        8 => NativeEvent::RowClicked(handle, int_arg.max(0) as usize),
+        9 => NativeEvent::RowDoubleClicked(handle, int_arg.max(0) as usize),
+        10 => NativeEvent::RowRightClicked(handle, int_arg.max(0) as usize),
+        11 => NativeEvent::HeaderClicked(handle, int_arg.max(0) as usize),
+        other => {
+            support::log_warn(&format!("unknown Android widget event code {other}"));
+            return;
+        }
+    };
+    host.shared.push_event(event);
 }

@@ -9,16 +9,18 @@ import android.util.Log;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 
 /**
  * Minimal Android host for an rsfusion example.
  *
- * <p>Owns the single Activity/root FrameLayout and the edge-to-edge/inset
- * content area. The Rust core runs on its own thread; this activity invokes the
- * fixed native entry point once the content area has a real size, forwards
- * click/layout callbacks, and handles the optional snapshot intent extra
- * {@code rsfusion_snapshot=<filename>}.
+ * <p>Selects the platform Material light/dark theme from the current uiMode
+ * before building views, owns the root/content FrameLayout and inset/IME
+ * content area, invokes the fixed native entry point once the content area has
+ * a real size, and forwards input/layout callbacks to the bound Rust session.
+ * Dark-mode changes are not in configChanges: the Activity recreates and the
+ * session isolation in the port hands off cleanly to the new Activity.
  */
 public class HostActivity extends Activity {
     private static final String TAG = "rsfusion";
@@ -33,12 +35,19 @@ public class HostActivity extends Activity {
 
     static native void nativeStart(NativeUi ui);
     static native void nativeOnClick(long session, long id);
+    static native void nativeOnEvent(long session, long id, int type, int intArg,
+                                     long longArg, double doubleArg, String text);
     static native void nativeOnContentResized(long session, int width, int height);
     static native void nativeRequestStop(long session);
 
     @Override
     @SuppressWarnings("deprecation")
     protected void onCreate(Bundle savedInstanceState) {
+        int nightMode = getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK;
+        boolean dark = nightMode == Configuration.UI_MODE_NIGHT_YES;
+        setTheme(dark ? android.R.style.Theme_Material_NoActionBar
+                : android.R.style.Theme_Material_Light_NoActionBar);
         super.onCreate(savedInstanceState);
         try {
             System.loadLibrary("rsfusion_app");
@@ -50,25 +59,30 @@ public class HostActivity extends Activity {
             snapshotName = getIntent().getStringExtra(EXTRA_SNAPSHOT);
         }
 
+        NativeTheme theme = new NativeTheme(this);
         Window window = getWindow();
-        // On API 30+ draw edge-to-edge and apply the system-bar insets to the
-        // root ourselves so the content area is exact and observable. Pre-30
-        // the DecorView already fits the content below the system bars.
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
+                | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.setDecorFitsSystemWindows(false);
             window.setStatusBarColor(Color.TRANSPARENT);
             window.setNavigationBarColor(Color.TRANSPARENT);
-            int flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            int flags = 0;
+            if (!theme.dark) {
+                flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                }
             }
             window.getDecorView().setSystemUiVisibility(flags);
         }
 
         root = new FrameLayout(this);
-        root.setBackgroundColor(Color.WHITE);
+        root.setBackgroundColor(theme.background);
         content = new FrameLayout(this);
-        content.setBackgroundColor(Color.WHITE);
+        content.setBackgroundColor(theme.background);
+        content.setClipChildren(false);
+        content.setClipToPadding(false);
         root.addView(content, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
@@ -79,10 +93,16 @@ public class HostActivity extends Activity {
                 public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
                     android.graphics.Insets bars =
                             insets.getInsets(WindowInsets.Type.systemBars());
+                    android.graphics.Insets ime =
+                            insets.getInsets(WindowInsets.Type.ime());
+                    int bottom = Math.max(bars.bottom, ime.bottom);
                     if (v.getPaddingLeft() != bars.left || v.getPaddingTop() != bars.top
                             || v.getPaddingRight() != bars.right
-                            || v.getPaddingBottom() != bars.bottom) {
-                        v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                            || v.getPaddingBottom() != bottom) {
+                        v.setPadding(bars.left, bars.top, bars.right, bottom);
+                        if (ui != null) {
+                            ui.requestEnsureFocusedVisible();
+                        }
                     }
                     return insets;
                 }
@@ -90,7 +110,13 @@ public class HostActivity extends Activity {
         }
 
         setContentView(root);
-        ui = new NativeUi(this, root, content);
+        // Capture initial focus on the root so the first EditText/Spinner does
+        // not auto-focus and pop the IME on launch. Focus moves to fields only
+        // when the template asks for it or the user taps.
+        root.setFocusable(true);
+        root.setFocusableInTouchMode(true);
+        root.requestFocus();
+        ui = new NativeUi(this, root, content, theme);
         ui.setSnapshotName(snapshotName);
 
         content.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
@@ -143,6 +169,11 @@ public class HostActivity extends Activity {
         if (content.getWidth() <= 0 || content.getHeight() <= 0) {
             return;
         }
+        if (root != null && root.findFocus() != root) {
+            root.setFocusable(true);
+            root.setFocusableInTouchMode(true);
+            root.requestFocus();
+        }
         nativeLaunchAttempted = true;
         Log.i(TAG, "nativeStart content=" + content.getWidth() + "x" + content.getHeight()
                 + " density=" + ui.getDensity());
@@ -159,11 +190,17 @@ public class HostActivity extends Activity {
         super.onConfigurationChanged(newConfig);
         if (root != null) {
             root.requestLayout();
+            if (ui != null) {
+                ui.requestEnsureFocusedVisible();
+            }
         }
     }
 
     @Override
     protected void onDestroy() {
+        if (ui != null) {
+            ui.setConfigurationChangeDestroy(isChangingConfigurations());
+        }
         if (nativeLaunchAttempted && ui != null) {
             try {
                 HostActivity.nativeRequestStop(ui.getSessionId());

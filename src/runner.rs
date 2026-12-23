@@ -417,9 +417,7 @@ fn handle_event(view: &mut dyn ViewTrait, tree: &mut WidgetTree, id: EltId, even
         Event::TextChanged(text) => {
             write_back(view, tree, id, PropKind::Text, PropValue::Text(text));
             // `onchange=` runs after the model has the new value.
-            if let Some(h) = tree.node(id).change_callback.as_deref() {
-                h();
-            }
+            run_change_callback(tree, id);
         }
         Event::SelectionChanged(sel) => {
             write_back(
@@ -429,15 +427,19 @@ fn handle_event(view: &mut dyn ViewTrait, tree: &mut WidgetTree, id: EltId, even
                 PropKind::Selection,
                 PropValue::Selection(sel),
             );
+            run_change_callback(tree, id);
         }
         Event::CheckToggled(checked) => {
             write_back(view, tree, id, PropKind::Checked, PropValue::Bool(checked));
+            run_change_callback(tree, id);
         }
         Event::ValueChanged(val) => {
             write_back(view, tree, id, PropKind::Value, PropValue::Int(val));
+            run_change_callback(tree, id);
         }
         Event::ValueChangedFloat(val) => {
             write_back(view, tree, id, PropKind::Value, PropValue::Float(val));
+            run_change_callback(tree, id);
         }
         Event::TabChanged(tab) => {
             write_back(
@@ -448,6 +450,7 @@ fn handle_event(view: &mut dyn ViewTrait, tree: &mut WidgetTree, id: EltId, even
                 PropValue::Int(tab as i64),
             );
             tree.select_tab_box(id, tab);
+            run_change_callback(tree, id);
         }
         Event::RowClicked(idx) => {
             if let Some(h) = tree.node(id).row_click_callback.as_deref() {
@@ -495,6 +498,12 @@ fn handle_event(view: &mut dyn ViewTrait, tree: &mut WidgetTree, id: EltId, even
                 invoke_row_right_click_callback(tree, id, row);
             }
         }
+    }
+}
+
+fn run_change_callback(tree: &mut WidgetTree, id: EltId) {
+    if let Some(h) = tree.node(id).change_callback.as_deref() {
+        h();
     }
 }
 

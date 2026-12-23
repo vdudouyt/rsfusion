@@ -1,11 +1,11 @@
 //! Minimal JNI entry points for the rsfusion Android example cdylib.
 //!
 //! `scripts/android-build.sh` selects an example with
-//! `RSFUSION_ANDROID_EXAMPLE=<name>`; `build.rs` generates a complete module
-//! wrapper containing the selected example's source (so inner doc comments and
-//! inner attributes keep working) and publishes it as a generated include.
-//! `views/` and `icons/` are symlinked to the repository root so
-//! `#[view(path = "...")]` works as-is.
+//! `RSFUSION_ANDROID_EXAMPLE=<name>`; `build.rs` generates a crate-root wrapper
+//! containing the selected example's source (rewriting leading inner doc
+//! comments so `include!` works, and keeping custom `crate::Type` widgets at
+//! crate root) and publishes it as a generated include. `views/` and `icons/`
+//! are symlinked to the repository root so `#[view(path = "...")]` works as-is.
 //!
 //! Threading/JNI rules for the exports:
 //! - `nativeStart` is called by `HostActivity` on the Java UI thread. It
@@ -18,8 +18,8 @@
 //! - Every export guards its body with `panic_guard` so a Rust panic can never
 //!   unwind across the JNI boundary.
 
-use jni::objects::{JClass, JObject};
-use jni::sys::{jint, jlong};
+use jni::objects::{JClass, JObject, JString};
+use jni::sys::{jdouble, jint, jlong};
 use jni::JNIEnv;
 
 include!(env!("RSFUSION_ANDROID_EXAMPLE_WRAPPER"));
@@ -47,7 +47,7 @@ pub extern "system" fn Java_dev_rsfusion_android_host_HostActivity_nativeStart(
             .spawn(move || {
                 rsfusion::ports::android::enter_core_session(session);
                 let result = rsfusion::panic_guard::catch_handler(|| {
-                    example::run_example();
+                    __rsfusion_run_example();
                 });
                 if let Err(err) = result {
                     report_error("core thread panic", err);
@@ -77,6 +77,45 @@ pub extern "system" fn Java_dev_rsfusion_android_host_HostActivity_nativeOnClick
     let _ = rsfusion::panic_guard::catch_handler(|| {
         rsfusion::ports::android::handle_click(session as u64, id as u64);
     });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_rsfusion_android_host_HostActivity_nativeOnEvent(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    session: jlong,
+    id: jlong,
+    kind: jint,
+    int_arg: jint,
+    long_arg: jlong,
+    double_arg: jdouble,
+    text: JString<'_>,
+) {
+    let result = rsfusion::panic_guard::catch_handler(|| {
+        let payload = if text.is_null() {
+            None
+        } else {
+            match env.get_string(&text) {
+                Ok(value) => Some(String::from(value)),
+                Err(_) => {
+                    let _ = env.exception_clear();
+                    return;
+                }
+            }
+        };
+        rsfusion::ports::android::handle_event(
+            session as u64,
+            id as u64,
+            kind,
+            int_arg,
+            long_arg,
+            double_arg,
+            payload,
+        );
+    });
+    if let Err(err) = result {
+        report_error("nativeOnEvent panic", err);
+    }
 }
 
 #[no_mangle]

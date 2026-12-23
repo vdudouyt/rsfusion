@@ -45,7 +45,6 @@ public final class NativeUi {
     private final NativeTheme theme;
     private final NativeWidgets widgets;
     private final float density;
-    private final float scaledDensity;
 
     private volatile int contentWidthPx;
     private volatile int contentHeightPx;
@@ -68,7 +67,6 @@ public final class NativeUi {
         this.content = content;
         this.theme = theme;
         this.density = theme.density;
-        this.scaledDensity = theme.scaledDensity;
         this.widgets = new NativeWidgets(this, activity, content, theme);
     }
 
@@ -150,23 +148,26 @@ public final class NativeUi {
         this.configurationChangeDestroy = changing;
     }
 
-    private View topLevelWidget(View view) {
-        View current = view;
+    private static boolean isSelfOrAncestor(View ancestor, View descendant) {
+        View current = descendant;
         while (current != null) {
+            if (current == ancestor) {
+                return true;
+            }
             ViewParent parent = current.getParent();
-            if (parent == content) {
-                return current;
-            }
-            if (!(parent instanceof View)) {
-                return null;
-            }
-            current = (View) parent;
+            current = parent instanceof View ? (View) parent : null;
         }
-        return null;
+        return false;
     }
 
-    boolean isFocusedWidget(View widget) {
-        return focusedView != null && topLevelWidget(focusedView) == widget;
+    /** Called after a view (or a clipping host/container containing focus) moves. */
+    void onWidgetGeometryChanged(View view) {
+        if (!UiDispatcher.isUiThread()) {
+            return;
+        }
+        if (focusedView != null && view != null && isSelfOrAncestor(view, focusedView)) {
+            requestEnsureFocusedVisible();
+        }
     }
 
     void clearFocusToRoot() {
@@ -212,22 +213,53 @@ public final class NativeUi {
         }
     }
 
+    /** Bounds of the focused view in content coordinates: (top, bottom). */
+    private float[] focusedBoundsInContent() {
+        View view = focusedView;
+        if (view == null) {
+            return null;
+        }
+        float left = view.getLeft() + view.getTranslationX();
+        float top = view.getTop() + view.getTranslationY();
+        float right = left + view.getWidth();
+        float bottom = top + view.getHeight();
+        ViewParent parent = view.getParent();
+        while (parent != content) {
+            if (!(parent instanceof View)) {
+                return null;
+            }
+            View parentView = (View) parent;
+            float dx = parentView.getLeft() + parentView.getTranslationX()
+                    - parentView.getScrollX();
+            float dy = parentView.getTop() + parentView.getTranslationY()
+                    - parentView.getScrollY();
+            left += dx;
+            right += dx;
+            top += dy;
+            bottom += dy;
+            parent = parentView.getParent();
+        }
+        return new float[]{top, bottom};
+    }
+
     private void ensureFocusedVisibleOnUi() {
         if (hostFinished || content == null) {
             return;
         }
-        View focusedWidget = focusedView == null ? null : topLevelWidget(focusedView);
-        if (focusedWidget == null) {
+        float[] bounds = focusedBoundsInContent();
+        if (bounds == null) {
             if (content.getTranslationY() != 0f) {
                 content.setTranslationY(0f);
             }
             return;
         }
+        float focusedTop = bounds[0];
+        float focusedBottom = bounds[1];
         int contentHeight = content.getHeight();
-        int overflow = focusedWidget.getBottom() - contentHeight;
+        float overflow = focusedBottom - contentHeight;
         float shift = 0f;
-        if (overflow > 0) {
-            int maxShift = Math.max(0, content.getTop() + focusedWidget.getTop());
+        if (overflow > 0f) {
+            float maxShift = Math.max(0f, content.getTop() + focusedTop);
             shift = Math.min(overflow, maxShift);
         }
         if (content.getTranslationY() != -shift) {
@@ -255,10 +287,17 @@ public final class NativeUi {
             @Override
             public void run() {
                 View view = viewOf(id);
-                if (focusedView != null && (focusedView == view || focusedView.getParent() == view)) {
+                boolean lostFocus = focusedView != null
+                        && (focusedView == view
+                        || isSelfOrAncestor(view, focusedView)
+                        || widgets.removalContainsFocus(id, focusedView));
+                if (lostFocus) {
                     focusedView = null;
                 }
                 widgets.destroyView(id);
+                if (lostFocus) {
+                    clearFocusToRoot();
+                }
             }
         }, "destroyView(" + id + ")");
     }
@@ -480,6 +519,43 @@ public final class NativeUi {
         }, "setFocus(" + id + ")");
     }
 
+    public void setOrientation(final long id, final boolean horizontal) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setOrientation(id, horizontal);
+            }
+        }, "setOrientation(" + id + ")");
+    }
+
+    public void setPageStep(final long id, final long page) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setPageStep(id, page);
+            }
+        }, "setPageStep(" + id + ")");
+    }
+
+    public void setSelectedIndex(final long id, final int index) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setSelectedIndex(id, index);
+            }
+        }, "setSelectedIndex(" + id + ")");
+    }
+
+    public void setCanvas(final long id, final int width, final int height,
+                          final byte[] data) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setCanvas(id, width, height, data);
+            }
+        }, "setCanvas(" + id + ")");
+    }
+
     public void setTextColorRgb(final long id, final int r, final int g, final int b,
                                 final boolean inherit) {
         UiDispatcher.runSync(new Runnable() {
@@ -522,26 +598,15 @@ public final class NativeUi {
     }
 
     private Typeface typefaceFor(String family, boolean bold, boolean italic) {
-        int style = (bold ? Typeface.BOLD : 0) | (italic ? Typeface.ITALIC : 0);
-        String name = family == null ? "" : family.trim();
-        if (name.isEmpty() || name.equalsIgnoreCase("sans-serif")
-                || name.equalsIgnoreCase("system")) {
-            return Typeface.create(Typeface.DEFAULT, style);
-        }
-        if (name.equalsIgnoreCase("monospace")) {
-            return Typeface.create(Typeface.MONOSPACE, style);
-        }
-        Typeface custom = Typeface.create(name, style);
-        return custom != null ? custom : Typeface.create(Typeface.DEFAULT, style);
+        return NativeTheme.typefaceFor(family, bold, italic);
     }
 
     /** Measure text in pixels using Android's font engine; returns packed w/h. */
     public long measureTextPx(String family, float sizeSp, boolean bold,
                               boolean italic, boolean underline, String text) {
-        float useSize = sizeSp > 0f ? sizeSp : theme.fontSizeSp;
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         paint.setTypeface(typefaceFor(family, bold, italic));
-        paint.setTextSize(useSize * scaledDensity);
+        paint.setTextSize(theme.resolvedTextSizePx(sizeSp));
         paint.setUnderlineText(underline);
         String value = text == null ? "" : text;
         float width = paint.measureText(value);
@@ -556,10 +621,9 @@ public final class NativeUi {
     /** Pack three 21-bit unsigned values: (a << 42) | (b << 21) | c. */
     public long fontMetricsPx(String family, float sizeSp, boolean bold,
                               boolean italic, boolean underline) {
-        float useSize = sizeSp > 0f ? sizeSp : theme.fontSizeSp;
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         paint.setTypeface(typefaceFor(family, bold, italic));
-        paint.setTextSize(useSize * scaledDensity);
+        paint.setTextSize(theme.resolvedTextSizePx(sizeSp));
         paint.setUnderlineText(underline);
         Paint.FontMetricsInt metrics = paint.getFontMetricsInt();
         int ascent = Math.max(0, -metrics.ascent);

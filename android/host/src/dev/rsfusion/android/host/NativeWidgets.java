@@ -16,8 +16,16 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.os.Build;
 import android.text.Editable;
+import android.text.Html;
 import android.text.InputType;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.TextPaint;
 import android.text.TextWatcher;
+import android.text.style.BackgroundColorSpan;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.URLSpan;
+import android.text.method.LinkMovementMethod;
 import android.text.method.PasswordTransformationMethod;
 import android.util.Log;
 import android.util.TypedValue;
@@ -106,6 +114,17 @@ final class NativeWidgets {
     static final int EVENT_ROW_DOUBLE_CLICKED = 9;
     static final int EVENT_ROW_RIGHT_CLICKED = 10;
     static final int EVENT_HEADER_CLICKED = 11;
+    static final int EVENT_INPUT_MOUSE_DOWN = 12;
+    static final int EVENT_INPUT_MOUSE_UP = 13;
+    static final int EVENT_INPUT_MOUSE_MOVE = 14;
+    static final int EVENT_INPUT_MOUSE_ENTER = 15;
+    static final int EVENT_INPUT_MOUSE_LEAVE = 16;
+    static final int EVENT_INPUT_WHEEL = 17;
+    static final int EVENT_INPUT_KEY = 18;
+    static final int EVENT_INPUT_TEXT = 19;
+    static final int EVENT_INPUT_PREEDIT = 20;
+    static final int EVENT_INPUT_FOCUS = 21;
+    static final int EVENT_OPEN_URL = 22;
 
     static final int SEL_NONE = 0;
     static final int SEL_ALL = 1;
@@ -209,6 +228,45 @@ final class NativeWidgets {
         Dialog pickerDialog;
         Drawable pickerButtonDefaultBackground;
         int pickerButtonDefaultTextColor;
+
+        long parentId = 0L;
+        long splitterParentId = 0L;
+        SplitterView.PaneHost paneHost;
+        ScrollBarView scrollBarView;
+        TabBarView tabBarView;
+        SplitterView splitterView;
+        SelfDrawnView selfDrawnView;
+        boolean richLoaded = false;
+    }
+
+    /**
+     * URLSpan subclass that routes clicks through the Rust session instead of
+     * the platform's default link intent. Extends URLSpan so Html.toHtml keeps
+     * exporting the link target on round-trip.
+     */
+    private static final class RichLinkSpan extends URLSpan {
+        private final NativeUi host;
+        private final NativeTheme theme;
+
+        RichLinkSpan(String url, NativeUi host, NativeTheme theme) {
+            super(url);
+            this.host = host;
+            this.theme = theme;
+        }
+
+        @Override
+        public void onClick(View widget) {
+            String url = getURL();
+            if (url != null && !url.isEmpty()) {
+                host.dispatchEvent(EVENT_OPEN_URL, 0L, 0, 0L, 0.0, url);
+            }
+        }
+
+        @Override
+        public void updateDrawState(TextPaint ds) {
+            ds.setColor(theme.link);
+            ds.setUnderlineText(true);
+        }
     }
 
     /** Adapter whose item labels carry an explicit colour for list/spinner. */
@@ -265,6 +323,15 @@ final class NativeWidgets {
     void clearAll() {
         for (Entry entry : entries.values()) {
             dismissPickerDialog(entry);
+            if (entry.selfDrawnView != null) {
+                entry.selfDrawnView.destroy();
+            }
+            if (entry.splitterView != null) {
+                entry.splitterView.destroy();
+            }
+            if (entry.tabBarView != null) {
+                entry.tabBarView.destroy();
+            }
         }
         entries.clear();
     }
@@ -315,6 +382,7 @@ final class NativeWidgets {
         Entry e = new Entry();
         e.id = id;
         e.kind = kind;
+        e.parentId = parentId;
         e.defaultTintColor = theme.accent;
         View view;
         switch (kind) {
@@ -441,11 +509,38 @@ final class NativeWidgets {
                 view = new View(activity);
                 break;
             }
+            case KIND_SCROLL_BAR: {
+                ScrollBarView bar = new ScrollBarView(activity, theme, host, id);
+                e.scrollBarView = bar;
+                view = bar;
+                break;
+            }
+            case KIND_TAB_BAR: {
+                TabBarView bar = new TabBarView(activity, theme, host, id);
+                e.tabBarView = bar;
+                view = bar;
+                break;
+            }
+            case KIND_SPLITTER: {
+                SplitterView splitter = new SplitterView(activity, theme, host);
+                e.splitterView = splitter;
+                view = splitter;
+                break;
+            }
+            case KIND_SELF_DRAWN: {
+                SelfDrawnView drawn = new SelfDrawnView(activity, theme, host, id);
+                e.selfDrawnView = drawn;
+                view = drawn;
+                break;
+            }
+            case KIND_RICH_TEXT_AREA: {
+                view = createRichTextArea(e);
+                break;
+            }
             default: {
-                // Complex widgets (Table, Tree, Splitter, TabBar, ScrollBar,
-                // SelfDrawn, RichTextArea) remain placeholders for a later
-                // slice; keep a real native container so layout/visibility and
-                // future children can be attached without crashes.
+                // Table and Tree remain placeholders for the next batch; keep
+                // a real native container so layout/visibility and future
+                // children can be attached without crashes.
                 FrameLayout placeholder = new FrameLayout(activity);
                 placeholder.setClipChildren(true);
                 view = placeholder;
@@ -455,10 +550,20 @@ final class NativeWidgets {
         e.view = view;
         entries.put(id, e);
         recordDefaults(e);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(0, 0);
-        lp.gravity = Gravity.TOP | Gravity.LEFT;
-        content.addView(view, lp);
-        if (!(view instanceof EditText)) {
+        Entry parent = parentId != 0L ? entries.get(parentId) : null;
+        if (parent != null && parent.kind == KIND_SPLITTER && parent.splitterView != null) {
+            SplitterView.PaneHost paneHost = parent.splitterView.adoptPane(id, view);
+            e.splitterParentId = parentId;
+            e.paneHost = paneHost;
+        } else if (parent != null && parent.paneHost != null) {
+            e.paneHost = parent.paneHost;
+            parent.paneHost.addChild(id, view);
+        } else {
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(0, 0);
+            lp.gravity = Gravity.TOP | Gravity.LEFT;
+            content.addView(view, lp);
+        }
+        if (!(view instanceof EditText) && kind != KIND_SELF_DRAWN) {
             attachFocusTracking(e, view);
         }
     }
@@ -494,11 +599,55 @@ final class NativeWidgets {
         });
     }
 
+    private static boolean isSelfOrAncestorView(View ancestor, View descendant) {
+        View current = descendant;
+        while (current != null) {
+            if (current == ancestor) {
+                return true;
+            }
+            android.view.ViewParent parent = current.getParent();
+            current = parent instanceof View ? (View) parent : null;
+        }
+        return false;
+    }
+
+    /** Whether destroyView(id) will remove the focused view at any depth. */
+    boolean removalContainsFocus(long id, View focused) {
+        Entry e = entries.get(id);
+        if (e == null || focused == null) {
+            return false;
+        }
+        if (e.view != null && isSelfOrAncestorView(e.view, focused)) {
+            return true;
+        }
+        // Removing a direct splitter pane clears its whole PaneHost, which
+        // also removes flat logical descendants of that pane.
+        return e.splitterParentId != 0L && e.paneHost != null
+                && isSelfOrAncestorView(e.paneHost, focused);
+    }
+
     void destroyView(long id) {
-        Entry e = entries.remove(id);
+        Entry e = entries.get(id);
         if (e == null) {
             return;
         }
+        Entry splitterParent = e.splitterParentId != 0L
+                ? entries.get(e.splitterParentId) : null;
+        if (splitterParent != null && splitterParent.splitterView != null) {
+            splitterParent.splitterView.removePane(id);
+        } else if (e.paneHost != null) {
+            e.paneHost.removeChild(id);
+        }
+        if (e.kind == KIND_SPLITTER && e.splitterView != null) {
+            e.splitterView.destroy();
+        }
+        if (e.selfDrawnView != null) {
+            e.selfDrawnView.destroy();
+        }
+        if (e.tabBarView != null) {
+            e.tabBarView.destroy();
+        }
+        entries.remove(id);
         dismissPickerDialog(e);
         if (e.view != null && e.view != content) {
             ViewGroup parent = (ViewGroup) e.view.getParent();
@@ -527,6 +676,160 @@ final class NativeWidgets {
             }
         });
         return field;
+    }
+
+    private View createRichTextArea(Entry e) {
+        EditText field = new EditText(activity);
+        field.setSingleLine(false);
+        field.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        field.setGravity(Gravity.TOP | Gravity.START);
+        field.setHorizontallyScrolling(false);
+        field.setVerticalScrollBarEnabled(true);
+        field.setMinLines(2);
+        field.setTextColor(theme.foreground);
+        field.setHintTextColor(theme.mutedForeground);
+        field.setLinkTextColor(theme.link);
+        field.setHighlightColor(theme.selection);
+        field.setHint("");
+        field.setText("");
+        field.setLinksClickable(true);
+        field.setMovementMethod(LinkMovementMethod.getInstance());
+        attachRichTextWatcher(e, field);
+        field.setOnFocusChangeListener((v, hasFocus) -> host.onWidgetFocusChanged(v, hasFocus));
+        return field;
+    }
+
+    private void attachRichTextWatcher(Entry e, EditText field) {
+        field.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                if (e.suppressEcho) {
+                    return;
+                }
+                String html;
+                try {
+                    html = Html.toHtml(s, Html.TO_HTML_PARAGRAPH_LINES_INDIVIDUAL);
+                } catch (RuntimeException ex) {
+                    Log.w(TAG, "rich text HTML export failed", ex);
+                    html = s == null ? "" : s.toString();
+                }
+                if (html.equals(e.lastText)) {
+                    return;
+                }
+                e.lastText = html;
+                host.dispatchEvent(EVENT_TEXT_CHANGED, e.id, 0, 0, 0.0, html);
+            }
+        });
+    }
+
+    private static boolean isNearBlack(int color) {
+        return Color.alpha(color) >= 240
+                && Color.red(color) <= 8
+                && Color.green(color) <= 8
+                && Color.blue(color) <= 8;
+    }
+
+    private static boolean isNearWhite(int color) {
+        return Color.alpha(color) >= 240
+                && Color.red(color) >= 247
+                && Color.green(color) >= 247
+                && Color.blue(color) >= 247;
+    }
+
+    private static boolean overlapsAnyUrl(SpannableStringBuilder builder, URLSpan[] urls,
+                                          int start, int end) {
+        for (URLSpan url : urls) {
+            int s = builder.getSpanStart(url);
+            int e = builder.getSpanEnd(url);
+            if (s < end && start < e) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Spanned normalizeRichHtml(Spanned imported) {
+        SpannableStringBuilder builder = new SpannableStringBuilder(imported);
+        URLSpan[] urls = builder.getSpans(0, builder.length(), URLSpan.class);
+        if (theme.dark) {
+            BackgroundColorSpan[] backgrounds = builder.getSpans(
+                    0, builder.length(), BackgroundColorSpan.class);
+            for (BackgroundColorSpan span : backgrounds) {
+                if (isNearWhite(span.getBackgroundColor())) {
+                    int start = builder.getSpanStart(span);
+                    int end = builder.getSpanEnd(span);
+                    int flags = builder.getSpanFlags(span);
+                    builder.removeSpan(span);
+                    builder.setSpan(new BackgroundColorSpan(theme.background),
+                            start, end, flags);
+                }
+            }
+            ForegroundColorSpan[] foregrounds = builder.getSpans(
+                    0, builder.length(), ForegroundColorSpan.class);
+            for (ForegroundColorSpan span : foregrounds) {
+                if (isNearBlack(span.getForegroundColor())) {
+                    int start = builder.getSpanStart(span);
+                    int end = builder.getSpanEnd(span);
+                    int flags = builder.getSpanFlags(span);
+                    int replacement = overlapsAnyUrl(builder, urls, start, end)
+                            ? theme.link : theme.foreground;
+                    builder.removeSpan(span);
+                    builder.setSpan(new ForegroundColorSpan(replacement),
+                            start, end, flags);
+                }
+            }
+        }
+        URLSpan[] links = builder.getSpans(0, builder.length(), URLSpan.class);
+        for (URLSpan link : links) {
+            String url = link.getURL();
+            int start = builder.getSpanStart(link);
+            int end = builder.getSpanEnd(link);
+            int flags = builder.getSpanFlags(link);
+            builder.removeSpan(link);
+            if (url != null && !url.isEmpty()) {
+                builder.setSpan(new RichLinkSpan(url, host, theme), start, end,
+                        flags | Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+        }
+        return builder;
+    }
+
+    private void applyRichTextHtml(Entry e, String html) {
+        if (!(e.view instanceof EditText)) {
+            return;
+        }
+        EditText field = (EditText) e.view;
+        String value = html == null ? "" : html;
+        if (e.richLoaded && value.equals(e.lastText)) {
+            return;
+        }
+        e.richLoaded = true;
+        e.lastText = value;
+        Spanned spanned = null;
+        try {
+            spanned = normalizeRichHtml(Html.fromHtml(value, Html.FROM_HTML_MODE_LEGACY));
+        } catch (RuntimeException ex) {
+            Log.w(TAG, "rich text HTML import failed", ex);
+        }
+        boolean previous = e.suppressEcho;
+        e.suppressEcho = true;
+        try {
+            if (spanned != null) {
+                field.setText(spanned);
+            } else {
+                field.setText(value);
+            }
+        } finally {
+            e.suppressEcho = previous;
+        }
     }
 
     private View createTextArea(Entry e) {
@@ -1486,6 +1789,18 @@ final class NativeWidgets {
         if (e == null || e.view == content) {
             return;
         }
+        if (e.splitterParentId != 0L) {
+            Entry splitterParent = entries.get(e.splitterParentId);
+            if (splitterParent != null && splitterParent.splitterView != null) {
+                splitterParent.splitterView.layoutPane(id, x, y, width, height);
+            }
+            return;
+        }
+        if (e.paneHost != null) {
+            e.paneHost.setChildGeometry(id, x, y, width, height);
+            host.onWidgetGeometryChanged(e.paneHost);
+            return;
+        }
         ViewGroup.LayoutParams raw = e.view.getLayoutParams();
         FrameLayout.LayoutParams lp = raw instanceof FrameLayout.LayoutParams
                 ? (FrameLayout.LayoutParams) raw
@@ -1496,16 +1811,22 @@ final class NativeWidgets {
         lp.topMargin = y;
         lp.gravity = Gravity.TOP | Gravity.LEFT;
         e.view.setLayoutParams(lp);
-        if (host.isFocusedWidget(e.view)) {
-            host.requestEnsureFocusedVisible();
-        }
+        host.onWidgetGeometryChanged(e.view);
     }
 
     void setVisible(long id, boolean visible) {
         Entry e = get(id);
-        if (e != null && e.view != null) {
-            e.view.setVisibility(visible ? View.VISIBLE : View.INVISIBLE);
+        if (e == null || e.view == null) {
+            return;
         }
+        if (e.splitterParentId != 0L) {
+            Entry splitterParent = entries.get(e.splitterParentId);
+            if (splitterParent != null && splitterParent.splitterView != null) {
+                splitterParent.splitterView.setPaneVisible(id, visible);
+                return;
+            }
+        }
+        e.view.setVisibility(visible ? View.VISIBLE : View.INVISIBLE);
     }
 
     void setEnabled(long id, boolean enabled) {
@@ -1547,6 +1868,9 @@ final class NativeWidgets {
             case KIND_TEXT_FIELD:
             case KIND_TEXT_AREA:
                 setEditText(e, (EditText) e.view, value);
+                break;
+            case KIND_RICH_TEXT_AREA:
+                applyRichTextHtml(e, value);
                 break;
             case KIND_CHECK_BOX:
                 ((CheckBox) e.view).setText(value);
@@ -1638,6 +1962,41 @@ final class NativeWidgets {
             setComboOptions(e, options);
         } else if (e.kind == KIND_LIST_BOX) {
             setListOptions(e, options);
+        } else if (e.kind == KIND_TAB_BAR && e.tabBarView != null) {
+            e.tabBarView.setTabs(options);
+        }
+    }
+
+    void setSelectedIndex(long id, int index) {
+        Entry e = get(id);
+        if (e != null && e.kind == KIND_TAB_BAR && e.tabBarView != null) {
+            e.tabBarView.setSelectedIndex(index);
+        }
+    }
+
+    void setOrientation(long id, boolean horizontal) {
+        Entry e = get(id);
+        if (e == null) {
+            return;
+        }
+        if (e.kind == KIND_SCROLL_BAR && e.scrollBarView != null) {
+            e.scrollBarView.setHorizontal(horizontal);
+        } else if (e.kind == KIND_SPLITTER && e.splitterView != null) {
+            e.splitterView.setHorizontal(horizontal);
+        }
+    }
+
+    void setPageStep(long id, long page) {
+        Entry e = get(id);
+        if (e != null && e.kind == KIND_SCROLL_BAR && e.scrollBarView != null) {
+            e.scrollBarView.setPage(page);
+        }
+    }
+
+    void setCanvas(long id, int width, int height, byte[] data) {
+        Entry e = get(id);
+        if (e != null && e.kind == KIND_SELF_DRAWN && e.selfDrawnView != null) {
+            e.selfDrawnView.setCanvas(width, height, data);
         }
     }
 
@@ -1671,6 +2030,8 @@ final class NativeWidgets {
         }
         if (e.kind == KIND_SLIDER) {
             setSliderRange(e, Math.round(value), e.sliderMax);
+        } else if (e.kind == KIND_SCROLL_BAR && e.scrollBarView != null) {
+            e.scrollBarView.setMin(Math.round(value));
         } else if (e.kind == KIND_PROGRESS_BAR) {
             e.progressMin = Math.round(value);
             applyProgress(e);
@@ -1690,6 +2051,8 @@ final class NativeWidgets {
         }
         if (e.kind == KIND_SLIDER) {
             setSliderRange(e, e.sliderMin, Math.round(value));
+        } else if (e.kind == KIND_SCROLL_BAR && e.scrollBarView != null) {
+            e.scrollBarView.setMax(Math.round(value));
         } else if (e.kind == KIND_PROGRESS_BAR) {
             e.progressMax = Math.round(value);
             applyProgress(e);
@@ -1709,6 +2072,8 @@ final class NativeWidgets {
         }
         if (e.kind == KIND_SLIDER) {
             setSliderValue(e, Math.round(value));
+        } else if (e.kind == KIND_SCROLL_BAR && e.scrollBarView != null) {
+            e.scrollBarView.setValue(Math.round(value));
         } else if (e.kind == KIND_SPIN_BOX) {
             commitInt(e, Math.round(value), false);
         } else if (e.kind == KIND_DOUBLE_SPIN_BOX) {
@@ -1818,7 +2183,8 @@ final class NativeWidgets {
         } else {
             horizontal = Gravity.START;
         }
-        int vertical = e.kind == KIND_TEXT_AREA ? Gravity.TOP : Gravity.CENTER_VERTICAL;
+        int vertical = (e.kind == KIND_TEXT_AREA || e.kind == KIND_RICH_TEXT_AREA)
+                ? Gravity.TOP : Gravity.CENTER_VERTICAL;
         if (e.view instanceof TextView) {
             ((TextView) e.view).setGravity(horizontal | vertical);
         } else if ((e.kind == KIND_DATE_PICKER || e.kind == KIND_TIME_PICKER)
@@ -1873,12 +2239,16 @@ final class NativeWidgets {
                 host.onWidgetFocusChanged(target, true);
                 if (target instanceof EditText) {
                     showSoftKeyboard(target);
+                } else if (target instanceof SelfDrawnView) {
+                    ((SelfDrawnView) target).showSoftKeyboard();
                 }
             }
         } else {
             if (target.hasFocus()) {
                 if (target instanceof EditText) {
                     hideSoftKeyboard(target);
+                } else if (target instanceof SelfDrawnView) {
+                    ((SelfDrawnView) target).hideSoftKeyboard();
                 }
                 target.clearFocus();
                 host.onWidgetFocusChanged(target, false);
@@ -1956,6 +2326,16 @@ final class NativeWidgets {
                 if (e.pickerButton != null) {
                     e.pickerButton.setTextColor(inherit
                             ? e.pickerButtonDefaultTextColor : color);
+                }
+                break;
+            case KIND_SCROLL_BAR:
+                if (e.scrollBarView != null) {
+                    e.scrollBarView.setThumbColor(color, inherit);
+                }
+                break;
+            case KIND_TAB_BAR:
+                if (e.tabBarView != null) {
+                    e.tabBarView.setTextColor(color, inherit);
                 }
                 break;
             default:

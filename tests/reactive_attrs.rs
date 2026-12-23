@@ -265,8 +265,8 @@ fn a_bound_layout_attribute_lands_on_the_node_not_the_backend() {
 }
 
 /// A selection is state, so restating it is not an act of selecting. Were the value
-/// unequal to itself — the way `Canvas` deliberately is — every pass would carry it
-/// again, and the field would reselect itself under a user who is typing in it.
+/// unequal to itself, every pass would carry it again, and the field would reselect
+/// itself under a user who is typing in it.
 #[test]
 fn an_unchanged_selection_is_not_re_sent() {
     let (mut view, mut tree) = built();

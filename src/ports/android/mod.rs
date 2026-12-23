@@ -184,6 +184,7 @@ pub struct AndroidBackend {
     widget_children: HashMap<EltId, Vec<EltId>>,
     widget_visible: HashMap<EltId, bool>,
     widget_enabled: HashMap<EltId, bool>,
+    scroll_bar_horizontal: HashMap<EltId, bool>,
     image_states: HashMap<EltId, widgets::image::ImageState>,
     next_handle: u64,
     root_id: Option<EltId>,
@@ -225,6 +226,7 @@ impl AndroidBackend {
             widget_children: HashMap::new(),
             widget_visible: HashMap::new(),
             widget_enabled: HashMap::new(),
+            scroll_bar_horizontal: HashMap::new(),
             image_states: HashMap::new(),
             next_handle: 1,
             root_id: None,
@@ -244,6 +246,14 @@ impl AndroidBackend {
 
     pub(in crate::ports::android) fn ui_font(&self) -> crate::canvas::FontSpec {
         self.theme.ui_font.clone()
+    }
+
+    pub(super) fn scroll_bar_horizontal(&self, id: EltId) -> bool {
+        self.scroll_bar_horizontal.get(&id).copied().unwrap_or(false)
+    }
+
+    pub(super) fn set_scroll_bar_horizontal(&mut self, id: EltId, horizontal: bool) {
+        self.scroll_bar_horizontal.insert(id, horizontal);
     }
 
     fn create_widget(&mut self, id: EltId, parent: Option<EltId>, kind: WidgetKind) {
@@ -285,6 +295,7 @@ impl AndroidBackend {
     fn destroy_widget(&mut self, id: EltId) {
         self.kinds.remove(&id);
         self.image_states.remove(&id);
+        self.scroll_bar_horizontal.remove(&id);
         self.unregister_widget(id);
         if let Some(handle) = self.id_to_handle.remove(&id) {
             self.handle_to_id.remove(&handle);
@@ -526,6 +537,14 @@ impl AndroidBackend {
                     if let Some(id) = self.handle_to_id.get(&handle).copied() {
                         self.fire_event(id, Event::HeaderClicked(column));
                     }
+                }
+                NativeEvent::Input(handle, input) => {
+                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                        self.fire_event(id, Event::Input(input));
+                    }
+                }
+                NativeEvent::OpenUrl(url) => {
+                    crate::open_url(&url);
                 }
                 NativeEvent::Resize => {
                     // `content_size()` reads the size already stored in the

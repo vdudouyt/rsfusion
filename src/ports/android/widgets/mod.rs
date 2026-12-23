@@ -16,6 +16,11 @@ pub(super) mod display;
 pub(super) mod image;
 pub(super) mod picker;
 pub(super) mod range;
+pub(super) mod rich_text;
+pub(super) mod scroll_bar;
+pub(super) mod self_drawn;
+pub(super) mod splitter;
+pub(super) mod tabs;
 pub(super) mod text;
 pub(super) mod text_input;
 pub(super) mod window;
@@ -137,8 +142,12 @@ pub(super) fn apply(
             WidgetKind::HLine => display::apply_line(host, id, handle, prop, value),
             WidgetKind::VLine => display::apply_line(host, id, handle, prop, value),
             WidgetKind::Spacer => false,
-            // Complex widgets (Table, Tree, Splitter, TabBar, ScrollBar,
-            // SelfDrawn, RichTextArea) are placeholders until later slices.
+            WidgetKind::ScrollBar => scroll_bar::apply(backend, id, handle, prop, value),
+            WidgetKind::TabBar => tabs::apply(host, handle, prop, value),
+            WidgetKind::Splitter => splitter::apply(host, handle, prop, value),
+            WidgetKind::SelfDrawn => self_drawn::apply(host, handle, prop, value),
+            WidgetKind::RichTextArea => rich_text::apply(host, handle, prop, value),
+            // Table/Tree remain placeholders until the next batch.
             _ => false,
         },
     }
@@ -190,6 +199,11 @@ pub(super) fn query(
         WidgetKind::TimePicker => picker::query_time(host, density, handle, what),
         WidgetKind::Image => image::query(backend, id, handle, what),
         WidgetKind::Hyperlink => display::query_hyperlink(host, density, handle, what),
+        WidgetKind::ScrollBar => scroll_bar::query(backend, id, what),
+        WidgetKind::TabBar => tabs::query(host, density, handle, what),
+        WidgetKind::Splitter => splitter::query(what),
+        WidgetKind::SelfDrawn => self_drawn::query(what),
+        WidgetKind::RichTextArea => rich_text::query(what),
         _ => None,
     }
 }

@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.util.TypedValue;
 import android.widget.TextView;
 
@@ -145,6 +146,34 @@ final class NativeTheme {
 
     int sp(float value) {
         return Math.round(value * scaledDensity);
+    }
+
+    /**
+     * Shared text-unit convention for native text measurement and SelfDrawn
+     * drawing: a positive FontSpec size is in sp and scaled by scaledDensity
+     * (density * fontScale); a size <= 0 selects the configured UI font size.
+     * Both NativeUi.measureTextPx/fontMetricsPx and SelfDrawnView.onDraw use
+     * this helper and typefaceFor() so canvas text wraps/aligned with the
+     * metrics returned to the core layout engine.
+     */
+    float resolvedTextSizePx(float sizeSp) {
+        float use = sizeSp > 0f ? sizeSp : fontSizeSp;
+        return use * scaledDensity;
+    }
+
+    static Typeface typefaceFor(String family, boolean bold, boolean italic) {
+        int style = (bold ? Typeface.BOLD : 0) | (italic ? Typeface.ITALIC : 0);
+        String name = family == null ? "" : family.trim();
+        if (name.isEmpty() || name.equalsIgnoreCase("sans-serif")
+                || name.equalsIgnoreCase("system")
+                || name.equalsIgnoreCase("system-ui")) {
+            return Typeface.create(Typeface.DEFAULT, style);
+        }
+        if (name.equalsIgnoreCase("monospace")) {
+            return Typeface.create(Typeface.MONOSPACE, style);
+        }
+        Typeface custom = Typeface.create(name, style);
+        return custom != null ? custom : Typeface.create(Typeface.DEFAULT, style);
     }
 
     /** Wire format parsed by src/ports/android/support.rs. */

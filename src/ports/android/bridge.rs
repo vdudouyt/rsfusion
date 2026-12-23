@@ -48,6 +48,8 @@ pub(super) enum NativeEvent {
     RowDoubleClicked(u64, usize),
     RowRightClicked(u64, usize),
     HeaderClicked(u64, usize),
+    Input(u64, crate::input::InputEvent),
+    OpenUrl(String),
     Resize,
 }
 
@@ -707,6 +709,70 @@ impl HostRuntime {
         })
     }
 
+    pub(super) fn set_orientation(&self, handle: u64, horizontal: bool) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            env.call_method(
+                ui,
+                "setOrientation",
+                "(JZ)V",
+                &[
+                    JValue::Long(handle as jlong),
+                    JValue::Bool(horizontal as u8),
+                ],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn set_page_step(&self, handle: u64, page: i64) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            env.call_method(
+                ui,
+                "setPageStep",
+                "(JJ)V",
+                &[JValue::Long(handle as jlong), JValue::Long(page as jlong)],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn set_selected_index(&self, handle: u64, index: i32) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            env.call_method(
+                ui,
+                "setSelectedIndex",
+                "(JI)V",
+                &[JValue::Long(handle as jlong), JValue::Int(index as jint)],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn set_canvas(
+        &self,
+        handle: u64,
+        width: i32,
+        height: i32,
+        data: &[u8],
+    ) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            let array = env.byte_array_from_slice(data)?;
+            let data_obj: JObject = array.into();
+            env.call_method(
+                ui,
+                "setCanvas",
+                "(JII[B)V",
+                &[
+                    JValue::Long(handle as jlong),
+                    JValue::Int(width as jint),
+                    JValue::Int(height as jint),
+                    JValue::Object(&data_obj),
+                ],
+            )?
+            .v()
+        })
+    }
+
     pub(super) fn measure_text_px(
         &self,
         family: &str,
@@ -1053,6 +1119,80 @@ fn parse_selection_text(text: Option<&str>) -> Vec<usize> {
         .collect()
 }
 
+fn mouse_button(code: i32) -> crate::input::MouseButton {
+    match code {
+        1 => crate::input::MouseButton::Right,
+        2 => crate::input::MouseButton::Middle,
+        3 => crate::input::MouseButton::Other,
+        _ => crate::input::MouseButton::Left,
+    }
+}
+
+fn decode_key_id(id: i32) -> Option<crate::shortcut::Key> {
+    use crate::shortcut::Key;
+    Some(match id {
+        0 => Key::Enter,
+        1 => Key::Tab,
+        2 => Key::Backspace,
+        3 => Key::Delete,
+        4 => Key::Escape,
+        5 => Key::Left,
+        6 => Key::Right,
+        7 => Key::Up,
+        8 => Key::Down,
+        9 => Key::Home,
+        10 => Key::End,
+        11 => Key::PageUp,
+        12 => Key::PageDown,
+        13 => Key::Insert,
+        14 => Key::F1,
+        15 => Key::F2,
+        16 => Key::F3,
+        17 => Key::F4,
+        18 => Key::F5,
+        19 => Key::F6,
+        20 => Key::F7,
+        21 => Key::F8,
+        22 => Key::F9,
+        23 => Key::F10,
+        24 => Key::F11,
+        25 => Key::F12,
+        n if n >= 1000 => Key::Char(char::from_u32((n - 1000) as u32)?),
+        _ => return None,
+    })
+}
+
+fn input_modifiers(bits: i64) -> crate::input::InputModifiers {
+    crate::input::InputModifiers {
+        ctrl: bits & 1 != 0,
+        shift: bits & 2 != 0,
+        alt: bits & 4 != 0,
+        meta: bits & 8 != 0,
+    }
+}
+
+fn parse_wheel(text: Option<&str>, x: i32, y: i32) -> crate::input::InputEvent {
+    let mut delta_x = 0i32;
+    let mut delta_y = 0i32;
+    if let Some(text) = text {
+        let mut parts = text.split(',');
+        delta_x = parts
+            .next()
+            .and_then(|part| part.trim().parse::<i32>().ok())
+            .unwrap_or(0);
+        delta_y = parts
+            .next()
+            .and_then(|part| part.trim().parse::<i32>().ok())
+            .unwrap_or(0);
+    }
+    crate::input::InputEvent::Wheel {
+        x,
+        y,
+        delta_x,
+        delta_y,
+    }
+}
+
 pub(super) fn handle_event(
     session: u64,
     handle: u64,
@@ -1077,6 +1217,68 @@ pub(super) fn handle_event(
         9 => NativeEvent::RowDoubleClicked(handle, int_arg.max(0) as usize),
         10 => NativeEvent::RowRightClicked(handle, int_arg.max(0) as usize),
         11 => NativeEvent::HeaderClicked(handle, int_arg.max(0) as usize),
+        12 => NativeEvent::Input(
+            handle,
+            crate::input::InputEvent::MouseDown {
+                x: int_arg,
+                y: long_arg as i32,
+                button: mouse_button(double_arg.round() as i32),
+            },
+        ),
+        13 => NativeEvent::Input(
+            handle,
+            crate::input::InputEvent::MouseUp {
+                x: int_arg,
+                y: long_arg as i32,
+                button: mouse_button(double_arg.round() as i32),
+            },
+        ),
+        14 => NativeEvent::Input(
+            handle,
+            crate::input::InputEvent::MouseMove {
+                x: int_arg,
+                y: long_arg as i32,
+            },
+        ),
+        15 => NativeEvent::Input(handle, crate::input::InputEvent::MouseEnter),
+        16 => NativeEvent::Input(handle, crate::input::InputEvent::MouseLeave),
+        17 => NativeEvent::Input(
+            handle,
+            parse_wheel(text.as_deref(), int_arg, long_arg as i32),
+        ),
+        18 => {
+            let Some(key) = decode_key_id(int_arg) else {
+                support::log_warn(&format!("unknown Android input key id {int_arg}"));
+                return;
+            };
+            let modifiers = input_modifiers(long_arg);
+            let repeat = long_arg & 0x100 != 0;
+            NativeEvent::Input(
+                handle,
+                crate::input::InputEvent::Key(crate::input::KeyEvent {
+                    key,
+                    modifiers,
+                    text: text.unwrap_or_default(),
+                    repeat,
+                }),
+            )
+        }
+        19 => NativeEvent::Input(
+            handle,
+            crate::input::InputEvent::Text(text.unwrap_or_default()),
+        ),
+        20 => NativeEvent::Input(
+            handle,
+            crate::input::InputEvent::Preedit {
+                text: text.unwrap_or_default(),
+                cursor: (int_arg >= 0).then_some(int_arg as usize),
+            },
+        ),
+        21 => NativeEvent::Input(
+            handle,
+            crate::input::InputEvent::Focus(int_arg != 0),
+        ),
+        22 => NativeEvent::OpenUrl(text.unwrap_or_default()),
         other => {
             support::log_warn(&format!("unknown Android widget event code {other}"));
             return;

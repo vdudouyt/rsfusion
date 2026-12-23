@@ -57,6 +57,15 @@ pub fn run<V: IntoView + 'static>(view: V) {
 
 /// Run with the platform's normal backend.
 ///
+/// On Android the core thread talks to the Java View host through the JNI
+/// bridge set up by the example harness before this is called.
+#[cfg(target_os = "android")]
+pub fn run<V: IntoView + 'static>(view: V) {
+    crate::ports::android::run(view);
+}
+
+/// Run with the platform's normal backend.
+///
 /// On Windows this is the native Win32 backend.
 #[cfg(target_os = "windows")]
 pub fn run<V: IntoView + 'static>(view: V) {
@@ -79,6 +88,7 @@ pub fn run<V: IntoView + 'static>(view: V) {
     not(target_os = "macos"),
     not(target_os = "windows"),
     not(target_os = "ios"),
+    not(target_os = "android"),
     rsfusion_qt5
 ))]
 pub fn run<V: IntoView + 'static>(view: V) {
@@ -93,6 +103,7 @@ pub fn run<V: IntoView + 'static>(view: V) {
     not(target_os = "macos"),
     not(target_os = "windows"),
     not(target_os = "ios"),
+    not(target_os = "android"),
     not(rsfusion_qt5)
 ))]
 pub fn run<V: IntoView + 'static>(view: V) {

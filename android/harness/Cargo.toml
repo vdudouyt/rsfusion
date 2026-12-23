@@ -1,0 +1,17 @@
+[package]
+name = "rsfusion_android_harness"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "rsfusion_app"
+crate-type = ["cdylib"]
+
+[dependencies]
+rsfusion = { path = "../.." }
+jni = "0.21.1"
+
+[profile.release]
+opt-level = "s"
+strip = "debuginfo"

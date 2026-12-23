@@ -94,7 +94,16 @@ pub fn open_url(url: &str) {
     {
         crate::ports::ios::open_url(url);
     }
-    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios")))]
+    #[cfg(target_os = "android")]
+    {
+        crate::ports::android::open_url(url);
+    }
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "ios"),
+        not(target_os = "android")
+    ))]
     {
         let _ = std::process::Command::new("xdg-open")
             .arg(url)

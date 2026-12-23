@@ -86,6 +86,12 @@ objc2-app-kit = { version = "0.3.2", features = [
     "block2",
 ] }
 
+# The Android port talks to the minimal Java host through JNI. The host owns
+# all Android Views on the Java UI thread; the Rust port only ever reaches them
+# through this crate.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21.1"
+
 # The iOS port's native dependencies. UIKit is the only widget toolkit; the
 # feature list is kept here so the port's modules never touch the manifest.
 #

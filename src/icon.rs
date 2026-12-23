@@ -16,6 +16,7 @@ pub(crate) fn set_icon_table(table: IconTable) {
 }
 
 /// Look up an embedded icon by the exact path string the view used.
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub(crate) fn icon_bytes(name: &str) -> Option<&'static [u8]> {
     ICON_TABLE
         .read()

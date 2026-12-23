@@ -107,6 +107,13 @@ fn main() {
         // type-check, and the real backend links UIKit through objc2.
         write_dummy_qt5_sizes();
         println!("cargo:rerun-if-changed=build.rs");
+    } else if target_os == "android" {
+        // No Qt headers on Android; the Rust side only needs the size constants
+        // to type-check, and the real backend lives in src/ports/android.
+        write_dummy_qt5_sizes();
+        // The Android port logs diagnostics through liblog.
+        println!("cargo:rustc-link-lib=log");
+        println!("cargo:rerun-if-changed=build.rs");
     } else if target_os == "windows" {
         write_dummy_qt5_sizes();
         build_win32_manifest();

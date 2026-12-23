@@ -393,6 +393,52 @@ public final class NativeUi {
         }, "setSelection(" + id + ")");
     }
 
+    public void setRows(final long id, final String[][] rows) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setRows(id, rows);
+            }
+        }, "setRows(" + id + ")");
+    }
+
+    public void setColumns(final long id, final String[][] columns) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setColumns(id, columns);
+            }
+        }, "setColumns(" + id + ")");
+    }
+
+    public void setGridProp(final long id, final int prop, final boolean flag, final int value) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setGridProp(id, prop, flag, value);
+            }
+        }, "setGridProp(" + id + ")");
+    }
+
+    public void setTableCell(final long tableId, final long childId, final int row,
+                             final int column) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setTableCell(tableId, childId, row, column);
+            }
+        }, "setTableCell(" + tableId + ", " + childId + ")");
+    }
+
+    public void setCellIcons(final long id, final String[] names, final byte[][] data) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.setCellIcons(id, names, data);
+            }
+        }, "setCellIcons(" + id + ")");
+    }
+
     public void setMin(final long id, final double value, final boolean isFloat) {
         UiDispatcher.runSync(new Runnable() {
             @Override

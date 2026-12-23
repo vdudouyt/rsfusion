@@ -83,6 +83,11 @@ iOS/mobile differences:
   gesture on its dividers and clips pane content to each pane.
 * Compact stacks keep their natural size on the phone viewport while expanding
   widgets (tables, text areas, splitters, spacers) fill the available space.
+* On mobile ports (iOS/Android), a `<Table>` `<Cell>` must contain one leaf or
+  native composite control (for example `Text`, `Button`, `ProgressBar`, or
+  `SpinBox`). Logical container/splitter subtrees inside a cell are unsupported:
+  the shared table layout does not assign rectangles to descendants of a cell
+  widget, and the Android host warns and hides such descendants.
 
 The iOS dependency set enables objc2's `disable-encoding-assertions` feature
 (see `Cargo.toml`): UIKit resolves some optional `UITextInputTraits` methods

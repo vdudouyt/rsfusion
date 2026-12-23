@@ -27,11 +27,18 @@ import java.util.Map;
  * hierarchy. Nested splitters work recursively because a nested SplitterView
  * is itself a normal child inside its outer PaneHost.
  *
- * <p>Divider drags are Java-only and do not run the Rust layout engine:
- * descendants keep their pane-local layout while the pane is resized (they
- * move and clip with the pane host, and the core layout reflows them on the
- * next model/layout flush), but an in-drag reflow of container children is not
- * performed.
+ * <p>Divider drags are Java-only and do not run the Rust layout engine. Each
+ * PaneHost remembers the authoritative core-layout pane size and each
+ * descendant's core-layout rectangle relative to that pane. Whenever a pane
+ * host is laid out at a different size (during a drag, including nested
+ * splitters resized by an outer pane), descendants are mapped from the core
+ * pane rect to the current host rect along the changed axis: full-span
+ * children stretch with fixed margins preserved, compact children keep their
+ * size and anchor margin (left/right/centered), and native child frames are
+ * measured/laid out again so tables recompute columns and scrollbars. Mapping
+ * is always derived from the latest stored core rects rather than accumulated
+ * transforms, so a later authoritative core layout flush clears/replaces drag
+ * transforms cleanly.
  */
 final class SplitterView extends FrameLayout {
     private static final float MIN_PANE_DP = 8f;
@@ -59,6 +66,8 @@ final class SplitterView extends FrameLayout {
         private final Map<Long, Child> children = new LinkedHashMap<>();
         private int absOriginX = 0;
         private int absOriginY = 0;
+        private int corePaneW = 0;
+        private int corePaneH = 0;
         private boolean hasAbsOrigin = false;
 
         PaneHost(Context context, long paneId) {
@@ -118,16 +127,60 @@ final class SplitterView extends FrameLayout {
             applyChild(child);
         }
 
-        void setAbsOrigin(int x, int y) {
-            if (hasAbsOrigin && absOriginX == x && absOriginY == y) {
+        void setCorePaneRect(int x, int y, int width, int height) {
+            int w = Math.max(0, width);
+            int h = Math.max(0, height);
+            if (hasAbsOrigin && absOriginX == x && absOriginY == y
+                    && corePaneW == w && corePaneH == h) {
                 return;
             }
             hasAbsOrigin = true;
             absOriginX = x;
             absOriginY = y;
+            corePaneW = w;
+            corePaneH = h;
             for (Child child : children.values()) {
                 applyChild(child);
             }
+        }
+
+        private int[] mapSpan(int start, int size, int oldExtent, int newExtent) {
+            if (oldExtent <= 0 || newExtent <= 0) {
+                return new int[]{Math.max(0, start), Math.max(0, size)};
+            }
+            int oldEnd = start + size;
+            int left = start;
+            int right = oldExtent - oldEnd;
+            int tol = 2;
+            boolean fullSpan = left >= -tol && right >= -tol
+                    && left <= tol && right <= tol;
+            // Also treat a child that fills most of the pane with modest fixed
+            // margins as stretchable, preserving those margins.
+            long marginSum = left >= 0 && right >= 0 ? (long) left + right : Long.MAX_VALUE;
+            boolean marginSpan = left >= 0 && right >= 0
+                    && marginSum <= Math.max(2L * tol, oldExtent / 4L)
+                    && (long) size * 4L >= (long) oldExtent * 3L;
+            if (fullSpan || marginSpan) {
+                int l = Math.max(0, left);
+                int r = Math.max(0, right);
+                int newStart = Math.min(newExtent, l);
+                return new int[]{newStart, Math.max(0, newExtent - l - r)};
+            }
+            if (size <= 0) {
+                return new int[]{0, 0};
+            }
+            boolean centered = left >= 0 && right >= 0 && Math.abs(left - right) <= tol;
+            if (centered) {
+                int newSize = Math.min(size, newExtent);
+                return new int[]{Math.max(0, (newExtent - newSize) / 2), newSize};
+            }
+            if (left <= right) {
+                int anchor = Math.max(0, Math.min(newExtent, left));
+                return new int[]{anchor, Math.min(size, Math.max(0, newExtent - anchor))};
+            }
+            int anchor = Math.max(0, Math.min(newExtent, right));
+            int newSize = Math.min(size, Math.max(0, newExtent - anchor));
+            return new int[]{Math.max(0, newExtent - anchor - newSize), newSize};
         }
 
         private void applyChild(Child child) {
@@ -140,7 +193,21 @@ final class SplitterView extends FrameLayout {
             }
             int left = child.absX - absOriginX;
             int top = child.absY - absOriginY;
-            layoutView(child.view, left, top, child.absW, child.absH);
+            int width = Math.max(0, child.absW);
+            int height = Math.max(0, child.absH);
+            int hostW = getWidth();
+            int hostH = getHeight();
+            if (hostW > 0 && corePaneW > 0 && hostW != corePaneW) {
+                int[] mapped = mapSpan(left, width, corePaneW, hostW);
+                left = mapped[0];
+                width = mapped[1];
+            }
+            if (hostH > 0 && corePaneH > 0 && hostH != corePaneH) {
+                int[] mapped = mapSpan(top, height, corePaneH, hostH);
+                top = mapped[0];
+                height = mapped[1];
+            }
+            layoutView(child.view, left, top, width, height);
         }
 
         private void layoutView(View view, int left, int top, int width, int height) {
@@ -169,9 +236,7 @@ final class SplitterView extends FrameLayout {
         protected void onSizeChanged(int w, int h, int oldw, int oldh) {
             super.onSizeChanged(w, h, oldw, oldh);
             for (Child child : children.values()) {
-                if (child.fillHost) {
-                    applyChild(child);
-                }
+                applyChild(child);
             }
         }
 
@@ -288,7 +353,7 @@ final class SplitterView extends FrameLayout {
         pane.rectY = absY;
         pane.rectW = Math.max(0, width);
         pane.rectH = Math.max(0, height);
-        pane.host.setAbsOrigin(absX, absY);
+        pane.host.setCorePaneRect(absX, absY, pane.rectW, pane.rectH);
         if (!positioned) {
             if (allVisibleHaveRects()) {
                 deriveWeightsFromRects();

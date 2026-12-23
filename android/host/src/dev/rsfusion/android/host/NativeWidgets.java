@@ -125,6 +125,15 @@ final class NativeWidgets {
     static final int EVENT_INPUT_PREEDIT = 20;
     static final int EVENT_INPUT_FOCUS = 21;
     static final int EVENT_OPEN_URL = 22;
+    static final int EVENT_CONTEXT_MENU_REQUEST = 23;
+
+    // Shared grid property codes with src/ports/android/support.rs.
+    static final int GRID_PROP_HEADER = 0;
+    static final int GRID_PROP_SHOW_GRID = 1;
+    static final int GRID_PROP_WORD_WRAP = 2;
+    static final int GRID_PROP_ROW_HEIGHT = 3;
+    static final int GRID_PROP_NO_SELECTION = 4;
+    static final int GRID_PROP_SCROLL_BAR = 5;
 
     static final int SEL_NONE = 0;
     static final int SEL_ALL = 1;
@@ -236,7 +245,14 @@ final class NativeWidgets {
         TabBarView tabBarView;
         SplitterView splitterView;
         SelfDrawnView selfDrawnView;
+        TableWidgetView tableView;
+        TreeWidgetView treeView;
+        long tableParentId = 0L;
+        FrameLayout tableCellHost;
+        boolean unsupportedTableCellDescendant = false;
         boolean richLoaded = false;
+        boolean richUserEdited = false;
+        boolean richInitialResetPending = false;
     }
 
     /**
@@ -331,6 +347,12 @@ final class NativeWidgets {
             }
             if (entry.tabBarView != null) {
                 entry.tabBarView.destroy();
+            }
+            if (entry.tableView != null) {
+                entry.tableView.destroy();
+            }
+            if (entry.treeView != null) {
+                entry.treeView.destroy();
             }
         }
         entries.clear();
@@ -537,10 +559,19 @@ final class NativeWidgets {
                 view = createRichTextArea(e);
                 break;
             }
+            case KIND_TABLE: {
+                TableWidgetView table = new TableWidgetView(activity, theme, host, id);
+                e.tableView = table;
+                view = table;
+                break;
+            }
+            case KIND_TREE: {
+                TreeWidgetView tree = new TreeWidgetView(activity, theme, host, id);
+                e.treeView = tree;
+                view = tree;
+                break;
+            }
             default: {
-                // Table and Tree remain placeholders for the next batch; keep
-                // a real native container so layout/visibility and future
-                // children can be attached without crashes.
                 FrameLayout placeholder = new FrameLayout(activity);
                 placeholder.setClipChildren(true);
                 view = placeholder;
@@ -551,10 +582,40 @@ final class NativeWidgets {
         entries.put(id, e);
         recordDefaults(e);
         Entry parent = parentId != 0L ? entries.get(parentId) : null;
-        if (parent != null && parent.kind == KIND_SPLITTER && parent.splitterView != null) {
+        if (parent != null && parent.kind == KIND_TABLE && parent.tableView != null) {
+            e.tableParentId = parentId;
+            e.tableCellHost = parent.tableView.addCellWidget(id, view);
+            if (kind == KIND_CONTAINER || kind == KIND_SPLITTER) {
+                // Core table layout gives cell subtrees no rectangles: a
+                // <Cell> must hold a native leaf or native composite control
+                // (Button/Text/ProgressBar/SpinBox/...); logical container and
+                // splitter subtrees inside a cell are unsupported.
+                Log.w(TAG, "Unsupported logical container widget in <Table> <Cell>"
+                        + " (handle " + id + "); use a leaf/composite native control");
+                e.unsupportedTableCellDescendant = true;
+                view.setVisibility(View.GONE);
+            }
+        } else if (parent != null && parent.kind == KIND_SPLITTER && parent.splitterView != null) {
             SplitterView.PaneHost paneHost = parent.splitterView.adoptPane(id, view);
             e.splitterParentId = parentId;
             e.paneHost = paneHost;
+        } else if (parent != null && parent.tableCellHost != null) {
+            // Core table layout does not emit rectangles for logical
+            // descendants of a cell widget, so container/splitter subtrees
+            // inside a <Cell> cannot be laid out. Keep the entry attached to
+            // the cell host for lifecycle correctness, but log and hide it so
+            // a zero-size view never leaks into the flat content hierarchy.
+            Log.w(TAG, "Unsupported logical widget inside a <Table> <Cell> (handle "
+                    + id + ", kind " + kind + "); <Cell> must contain one leaf or"
+                    + " native composite control");
+            e.tableParentId = parent.tableParentId;
+            e.tableCellHost = parent.tableCellHost;
+            e.unsupportedTableCellDescendant = true;
+            if (view.getParent() instanceof ViewGroup) {
+                ((ViewGroup) view.getParent()).removeView(view);
+            }
+            view.setVisibility(View.GONE);
+            parent.tableCellHost.addView(view, new FrameLayout.LayoutParams(0, 0));
         } else if (parent != null && parent.paneHost != null) {
             e.paneHost = parent.paneHost;
             parent.paneHost.addChild(id, view);
@@ -631,6 +692,12 @@ final class NativeWidgets {
         if (e == null) {
             return;
         }
+        if (e.tableParentId != 0L) {
+            Entry tableParent = entries.get(e.tableParentId);
+            if (tableParent != null && tableParent.tableView != null) {
+                tableParent.tableView.removeCellWidget(id);
+            }
+        }
         Entry splitterParent = e.splitterParentId != 0L
                 ? entries.get(e.splitterParentId) : null;
         if (splitterParent != null && splitterParent.splitterView != null) {
@@ -640,6 +707,12 @@ final class NativeWidgets {
         }
         if (e.kind == KIND_SPLITTER && e.splitterView != null) {
             e.splitterView.destroy();
+        }
+        if (e.kind == KIND_TABLE && e.tableView != null) {
+            e.tableView.destroy();
+        }
+        if (e.kind == KIND_TREE && e.treeView != null) {
+            e.treeView.destroy();
         }
         if (e.selfDrawnView != null) {
             e.selfDrawnView.destroy();
@@ -697,8 +770,64 @@ final class NativeWidgets {
         field.setLinksClickable(true);
         field.setMovementMethod(LinkMovementMethod.getInstance());
         attachRichTextWatcher(e, field);
-        field.setOnFocusChangeListener((v, hasFocus) -> host.onWidgetFocusChanged(v, hasFocus));
+        field.setOnFocusChangeListener((v, hasFocus) -> {
+            if (hasFocus) {
+                e.richInitialResetPending = false;
+            }
+            host.onWidgetFocusChanged(v, hasFocus);
+        });
+        field.addOnLayoutChangeListener((v, left, top, right, bottom,
+                                         oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (e.richInitialResetPending && right > left && bottom > top
+                    && !e.richUserEdited && !field.hasFocus()) {
+                // Ensure the first frame after final sizing starts at the top/
+                // start even if setText happened before the field had a width;
+                // the posted pass also resets the selection once layout settles.
+                field.scrollTo(0, 0);
+                scheduleRichTextInitialReset(e, field);
+            }
+        });
         return field;
+    }
+
+    private void scheduleRichTextInitialReset(Entry e, EditText field) {
+        if (!e.richInitialResetPending || field == null) {
+            return;
+        }
+        field.post(() -> performRichTextInitialReset(e, field));
+    }
+
+    private void performRichTextInitialReset(Entry e, EditText field) {
+        if (!e.richInitialResetPending) {
+            return;
+        }
+        if (e.richUserEdited || field.hasFocus()) {
+            e.richInitialResetPending = false;
+            return;
+        }
+        if (field.getWidth() <= 0 || field.getHeight() <= 0) {
+            return;
+        }
+        e.richInitialResetPending = false;
+        try {
+            if (field.length() > 0) {
+                field.setSelection(0);
+            }
+        } catch (RuntimeException ignored) {
+            // text may not have a selectable layout yet
+        }
+        field.scrollTo(0, 0);
+        field.setScrollX(0);
+        field.setScrollY(0);
+        field.post(() -> {
+            if (!e.richUserEdited && !field.hasFocus()) {
+                // TextView's selection bring-into-view can run on the next
+                // layout pass; pin the viewport to the start once more after it.
+                field.scrollTo(0, 0);
+                field.setScrollX(0);
+                field.setScrollY(0);
+            }
+        });
     }
 
     private void attachRichTextWatcher(Entry e, EditText field) {
@@ -714,6 +843,8 @@ final class NativeWidgets {
                 if (e.suppressEcho) {
                     return;
                 }
+                e.richUserEdited = true;
+                e.richInitialResetPending = false;
                 String html;
                 try {
                     html = Html.toHtml(s, Html.TO_HTML_PARAGRAPH_LINES_INDIVIDUAL);
@@ -811,6 +942,7 @@ final class NativeWidgets {
         if (e.richLoaded && value.equals(e.lastText)) {
             return;
         }
+        boolean firstLoad = !e.richLoaded;
         e.richLoaded = true;
         e.lastText = value;
         Spanned spanned = null;
@@ -829,6 +961,10 @@ final class NativeWidgets {
             }
         } finally {
             e.suppressEcho = previous;
+        }
+        if (firstLoad) {
+            e.richInitialResetPending = true;
+            scheduleRichTextInitialReset(e, field);
         }
     }
 
@@ -1789,6 +1925,13 @@ final class NativeWidgets {
         if (e == null || e.view == content) {
             return;
         }
+        if (e.kind == KIND_RICH_TEXT_AREA && e.richInitialResetPending
+                && e.view instanceof EditText) {
+            scheduleRichTextInitialReset(e, (EditText) e.view);
+        }
+        if (e.tableParentId != 0L) {
+            return;
+        }
         if (e.splitterParentId != 0L) {
             Entry splitterParent = entries.get(e.splitterParentId);
             if (splitterParent != null && splitterParent.splitterView != null) {
@@ -1817,6 +1960,10 @@ final class NativeWidgets {
     void setVisible(long id, boolean visible) {
         Entry e = get(id);
         if (e == null || e.view == null) {
+            return;
+        }
+        if (e.unsupportedTableCellDescendant) {
+            e.view.setVisibility(View.GONE);
             return;
         }
         if (e.splitterParentId != 0L) {
@@ -2000,12 +2147,88 @@ final class NativeWidgets {
         }
     }
 
+    private static List<List<String>> toRows(String[][] rows) {
+        List<List<String>> result = new ArrayList<>();
+        if (rows == null) {
+            return result;
+        }
+        for (String[] row : rows) {
+            List<String> copy = new ArrayList<>();
+            if (row != null) {
+                for (String cell : row) {
+                    copy.add(cell == null ? "" : cell);
+                }
+            }
+            result.add(copy);
+        }
+        return result;
+    }
+
+    void setRows(long id, String[][] rows) {
+        Entry e = get(id);
+        if (e == null) {
+            return;
+        }
+        if (e.kind == KIND_TABLE && e.tableView != null) {
+            e.tableView.setRows(toRows(rows));
+        } else if (e.kind == KIND_TREE && e.treeView != null) {
+            e.treeView.setRows(toRows(rows));
+        }
+    }
+
+    void setColumns(long id, String[][] columns) {
+        Entry e = get(id);
+        if (e == null) {
+            return;
+        }
+        if (e.kind == KIND_TABLE && e.tableView != null) {
+            e.tableView.setColumns(toRows(columns));
+        } else if (e.kind == KIND_TREE && e.treeView != null) {
+            e.treeView.setColumns(toRows(columns));
+        }
+    }
+
+    void setGridProp(long id, int prop, boolean flag, int value) {
+        Entry e = get(id);
+        if (e == null) {
+            return;
+        }
+        if (e.kind == KIND_TABLE && e.tableView != null) {
+            e.tableView.setGridProp(prop, flag, value);
+        } else if (e.kind == KIND_TREE && e.treeView != null) {
+            e.treeView.setGridProp(prop, flag, value);
+        }
+    }
+
+    void setTableCell(long tableId, long childId, int row, int column) {
+        Entry e = get(tableId);
+        if (e != null && e.kind == KIND_TABLE && e.tableView != null) {
+            e.tableView.setCell(childId, row, column);
+        }
+    }
+
+    void setCellIcons(long id, String[] names, byte[][] data) {
+        Entry e = get(id);
+        if (e == null) {
+            return;
+        }
+        if (e.kind == KIND_TABLE && e.tableView != null) {
+            e.tableView.setCellIcons(names, data);
+        } else if (e.kind == KIND_TREE && e.treeView != null) {
+            e.treeView.setCellIcons(names, data);
+        }
+    }
+
     void setSelection(long id, int[] indices) {
         Entry e = get(id);
         if (e == null) {
             return;
         }
-        if (e.kind == KIND_LIST_BOX) {
+        if (e.kind == KIND_TABLE && e.tableView != null) {
+            e.tableView.setSelection(indices);
+        } else if (e.kind == KIND_TREE && e.treeView != null) {
+            e.treeView.setSelection(indices);
+        } else if (e.kind == KIND_LIST_BOX) {
             setListSelection(e, indices);
         } else if (e.kind == KIND_COMBO_BOX && indices != null && indices.length > 0) {
             int index = indices[0];
@@ -2338,6 +2561,16 @@ final class NativeWidgets {
                     e.tabBarView.setTextColor(color, inherit);
                 }
                 break;
+            case KIND_TABLE:
+                if (e.tableView != null) {
+                    e.tableView.setGridTextColor(color, inherit);
+                }
+                break;
+            case KIND_TREE:
+                if (e.treeView != null) {
+                    e.treeView.setGridTextColor(color, inherit);
+                }
+                break;
             default:
                 if (e.view instanceof TextView) {
                     ((TextView) e.view).setTextColor(color);
@@ -2352,6 +2585,18 @@ final class NativeWidgets {
             return;
         }
         int color = Color.rgb(r, g, b);
+        if (e.kind == KIND_TABLE) {
+            if (e.tableView != null) {
+                e.tableView.setGridBackgroundColor(color, inherit);
+            }
+            return;
+        }
+        if (e.kind == KIND_TREE) {
+            if (e.treeView != null) {
+                e.treeView.setGridBackgroundColor(color, inherit);
+            }
+            return;
+        }
         if (e.kind == KIND_H_LINE || e.kind == KIND_V_LINE) {
             if (e.lineView != null) {
                 e.lineView.setBackgroundColor(inherit ? theme.border : color);

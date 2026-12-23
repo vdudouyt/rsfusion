@@ -1513,6 +1513,13 @@ The cell widget is an ordinary native widget (for example a progress bar or a
 button) that the table moves with its row. It is not a separate logical child
 in the layout pass.
 
+> **Mobile note (iOS/Android):** a cell must contain one leaf or native composite
+> control (for example `Text`, `Button`, `ProgressBar`, `SpinBox`, or a custom
+> single-widget control). Logical container or `Splitter` subtrees inside a
+> cell are unsupported because the shared table layout does not emit
+> rectangles for descendants of a cell widget; Android logs a warning and
+> hides such descendants instead of laying them out.
+
 ## Text
 
 <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> STATIC | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTextField | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QLabel

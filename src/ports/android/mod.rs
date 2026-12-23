@@ -538,6 +538,11 @@ impl AndroidBackend {
                         self.fire_event(id, Event::HeaderClicked(column));
                     }
                 }
+                NativeEvent::ContextMenuRequest(handle, row, x, y) => {
+                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                        self.fire_event(id, Event::ContextMenuRequest { row, x, y });
+                    }
+                }
                 NativeEvent::Input(handle, input) => {
                     if let Some(id) = self.handle_to_id.get(&handle).copied() {
                         self.fire_event(id, Event::Input(input));
@@ -595,8 +600,32 @@ impl Services for AndroidBackend {
                     id,
                     prop: (kind, value),
                 } => self.apply_prop(id, kind, value),
-                InboundUpdate::SetCell { .. } => {
-                    // Tables are added in a later slice.
+                InboundUpdate::SetCell {
+                    table,
+                    child,
+                    row,
+                    column,
+                } => {
+                    if let Some(host) = self.host.as_ref() {
+                        let table_handle = self.id_to_handle.get(&table).copied();
+                        let child_handle = self.id_to_handle.get(&child).copied();
+                        if let (Some(table_handle), Some(child_handle)) =
+                            (table_handle, child_handle)
+                        {
+                            let row = row.min(i32::MAX as usize) as i32;
+                            let column = column.min(i32::MAX as usize) as i32;
+                            if let Err(err) = host.set_table_cell(
+                                table_handle,
+                                child_handle,
+                                row,
+                                column,
+                            ) {
+                                support::log_error(&format!(
+                                    "setTableCell(table {table_handle}, child {child_handle}) failed: {err}"
+                                ));
+                            }
+                        }
+                    }
                 }
                 InboundUpdate::SetShortcuts { .. } => {
                     // Hardware keyboard shortcuts are not part of slice 0.

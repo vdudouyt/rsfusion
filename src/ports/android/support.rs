@@ -122,6 +122,46 @@ pub(super) fn prop_number(value: &PropValue) -> Option<f64> {
     }
 }
 
+/// Shared grid property codes for `NativeUi.setGridProp`.
+pub(super) const GRID_PROP_HEADER: i32 = 0;
+pub(super) const GRID_PROP_SHOW_GRID: i32 = 1;
+pub(super) const GRID_PROP_WORD_WRAP: i32 = 2;
+pub(super) const GRID_PROP_ROW_HEIGHT: i32 = 3;
+pub(super) const GRID_PROP_NO_SELECTION: i32 = 4;
+pub(super) const GRID_PROP_SCROLL_BAR: i32 = 5;
+
+/// Resolve the cell-decoration `icon=` names used by table/tree markup into
+/// embedded icon bytes forwarded to the Java grid views. Unknown icons are
+/// ignored (the Java side falls back to text-only cells).
+pub(super) fn collect_markup_icons(rows: &[Vec<String>]) -> Vec<(String, &'static [u8])> {
+    let mut names: Vec<String> = Vec::new();
+    for row in rows {
+        for raw in row {
+            let Some(rest) = raw.strip_prefix('\u{1}') else {
+                continue;
+            };
+            let Some(end) = rest.find('\u{2}') else {
+                continue;
+            };
+            for pair in rest[..end].split(';') {
+                let Some((key, value)) = pair.split_once('=') else {
+                    continue;
+                };
+                if key.trim() == "icon" {
+                    let name = value.trim();
+                    if !name.is_empty() && !names.iter().any(|existing| existing == name) {
+                        names.push(name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    names
+        .into_iter()
+        .filter_map(|name| crate::icon::icon_bytes(&name).map(|bytes| (name, bytes)))
+        .collect()
+}
+
 /// Parse the Java `NativeTheme.snapshot()` wire string into a portable Theme
 /// and scaled density. Returns `None` if required fields are malformed.
 pub(super) fn parse_theme_snapshot(snapshot: &str) -> Option<(Theme, f32)> {
@@ -254,7 +294,7 @@ pub(super) fn fallback_query(kind: Option<WidgetKind>, what: QueryKind) -> (i32,
         QueryKind::SizeHint => match kind {
             Some(WidgetKind::Button) => (90, 48),
             Some(WidgetKind::TextField) => (150, 44),
-            Some(WidgetKind::Table | WidgetKind::ListBox) => (200, 150),
+            Some(WidgetKind::Table | WidgetKind::Tree | WidgetKind::ListBox) => (200, 150),
             Some(WidgetKind::ScrollBar) => (20, 100),
             Some(WidgetKind::Spacer) => (0, 0),
             Some(WidgetKind::HLine) => (0, 2),
@@ -266,7 +306,7 @@ pub(super) fn fallback_query(kind: Option<WidgetKind>, what: QueryKind) -> (i32,
         QueryKind::MinSizeHint => match kind {
             Some(WidgetKind::Button) => (44, 48),
             Some(WidgetKind::Text | WidgetKind::Hyperlink) => (80, 20),
-            Some(WidgetKind::Table | WidgetKind::ListBox) => (80, 60),
+            Some(WidgetKind::Table | WidgetKind::Tree | WidgetKind::ListBox) => (80, 60),
             Some(WidgetKind::ScrollBar) => (16, 60),
             Some(WidgetKind::Spacer) => (0, 0),
             Some(WidgetKind::HLine) => (0, 2),

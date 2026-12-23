@@ -68,6 +68,8 @@ final class TabBarView extends HorizontalScrollView {
                     FrameLayout.LayoutParams.WRAP_CONTENT,
                     FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
             indicator = new View(context);
+            indicator.setBackgroundColor(Color.TRANSPARENT);
+            indicator.setElevation(dp(1f));
             addView(indicator, new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT, dp(2), Gravity.BOTTOM));
             setOnClickListener(v -> {
@@ -76,6 +78,43 @@ final class TabBarView extends HorizontalScrollView {
                 }
                 onTabClicked(index);
             });
+        }
+
+        private int indicatorHeight() {
+            return Math.max(1, dp(2));
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+            int innerWidth = Math.max(0,
+                    getMeasuredWidth() - getPaddingLeft() - getPaddingRight());
+            int ih = indicatorHeight();
+            if (innerWidth > 0) {
+                indicator.measure(MeasureSpec.makeMeasureSpec(innerWidth, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(ih, MeasureSpec.EXACTLY));
+            }
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            super.onLayout(changed, left, top, right, bottom);
+            int innerLeft = getPaddingLeft();
+            int innerRight = getWidth() - getPaddingRight();
+            int innerWidth = Math.max(0, innerRight - innerLeft);
+            int ih = indicatorHeight();
+            if (innerWidth <= 0 || getHeight() <= 0) {
+                return;
+            }
+            int indicatorTop = Math.max(getPaddingTop(),
+                    getHeight() - getPaddingBottom() - ih);
+            // Under UNSPECIFIED item widths FrameLayout can measure a
+            // MATCH_PARENT indicator at 0px; lay it out explicitly to the item
+            // inner width after the label/tab width is known. Elevation keeps
+            // it above the label in draw/z order.
+            indicator.measure(MeasureSpec.makeMeasureSpec(innerWidth, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(ih, MeasureSpec.EXACTLY));
+            indicator.layout(innerLeft, indicatorTop, innerRight, indicatorTop + ih);
         }
     }
 

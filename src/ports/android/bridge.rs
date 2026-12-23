@@ -48,6 +48,7 @@ pub(super) enum NativeEvent {
     RowDoubleClicked(u64, usize),
     RowRightClicked(u64, usize),
     HeaderClicked(u64, usize),
+    ContextMenuRequest(u64, Option<usize>, Option<i32>, Option<i32>),
     Input(u64, crate::input::InputEvent),
     OpenUrl(String),
     Resize,
@@ -513,6 +514,147 @@ impl HostRuntime {
                 "setSelection",
                 "(J[I)V",
                 &[JValue::Long(handle as jlong), JValue::Object(&array_obj)],
+            )?
+            .v()
+        })
+    }
+
+    fn call_rows_method(
+        &self,
+        method: &str,
+        handle: u64,
+        rows: &[Vec<String>],
+    ) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            let outer = env.new_object_array(
+                rows.len() as i32,
+                "[Ljava/lang/String;",
+                JObject::null(),
+            )?;
+            for (row_index, row) in rows.iter().enumerate() {
+                let inner = env.new_object_array(
+                    row.len() as i32,
+                    "java/lang/String",
+                    JObject::null(),
+                )?;
+                for (cell_index, cell) in row.iter().enumerate() {
+                    let value = env.new_string(cell)?;
+                    env.set_object_array_element(
+                        &inner,
+                        cell_index as i32,
+                        &value,
+                    )?;
+                    env.delete_local_ref(value)?;
+                }
+                let inner_obj: JObject = inner.into();
+                env.set_object_array_element(
+                    &outer,
+                    row_index as i32,
+                    &inner_obj,
+                )?;
+                env.delete_local_ref(inner_obj)?;
+            }
+            let outer_obj: JObject = outer.into();
+            env.call_method(
+                ui,
+                method,
+                "(J[[Ljava/lang/String;)V",
+                &[JValue::Long(handle as jlong), JValue::Object(&outer_obj)],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn set_rows(&self, handle: u64, rows: &[Vec<String>]) -> Result<(), String> {
+        self.call_rows_method("setRows", handle, rows)
+    }
+
+    pub(super) fn set_columns(&self, handle: u64, columns: &[Vec<String>]) -> Result<(), String> {
+        self.call_rows_method("setColumns", handle, columns)
+    }
+
+    pub(super) fn set_grid_prop(
+        &self,
+        handle: u64,
+        prop: i32,
+        flag: bool,
+        value: i32,
+    ) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            env.call_method(
+                ui,
+                "setGridProp",
+                "(JIZI)V",
+                &[
+                    JValue::Long(handle as jlong),
+                    JValue::Int(prop),
+                    JValue::Bool(flag as u8),
+                    JValue::Int(value),
+                ],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn set_table_cell(
+        &self,
+        table: u64,
+        child: u64,
+        row: i32,
+        column: i32,
+    ) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            env.call_method(
+                ui,
+                "setTableCell",
+                "(JJII)V",
+                &[
+                    JValue::Long(table as jlong),
+                    JValue::Long(child as jlong),
+                    JValue::Int(row),
+                    JValue::Int(column),
+                ],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn set_cell_icons(
+        &self,
+        handle: u64,
+        icons: &[(String, &'static [u8])],
+    ) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            let names = env.new_object_array(
+                icons.len() as i32,
+                "java/lang/String",
+                JObject::null(),
+            )?;
+            let data = env.new_object_array(
+                icons.len() as i32,
+                "[B",
+                JObject::null(),
+            )?;
+            for (index, (name, bytes)) in icons.iter().enumerate() {
+                let name_obj = env.new_string(name)?;
+                env.set_object_array_element(&names, index as i32, &name_obj)?;
+                env.delete_local_ref(name_obj)?;
+                let byte_arr = env.byte_array_from_slice(bytes)?;
+                let byte_obj: JObject = byte_arr.into();
+                env.set_object_array_element(&data, index as i32, &byte_obj)?;
+                env.delete_local_ref(byte_obj)?;
+            }
+            let names_obj: JObject = names.into();
+            let data_obj: JObject = data.into();
+            env.call_method(
+                ui,
+                "setCellIcons",
+                "(J[Ljava/lang/String;[[B)V",
+                &[
+                    JValue::Long(handle as jlong),
+                    JValue::Object(&names_obj),
+                    JValue::Object(&data_obj),
+                ],
             )?
             .v()
         })
@@ -1279,6 +1421,17 @@ pub(super) fn handle_event(
             crate::input::InputEvent::Focus(int_arg != 0),
         ),
         22 => NativeEvent::OpenUrl(text.unwrap_or_default()),
+        23 => {
+            let row = (int_arg >= 0).then_some(int_arg as usize);
+            let (x, y) = match text.as_deref().and_then(|t| t.split_once(',')) {
+                Some((x, y)) => (
+                    x.trim().parse::<i32>().ok(),
+                    y.trim().parse::<i32>().ok(),
+                ),
+                None => (None, None),
+            };
+            NativeEvent::ContextMenuRequest(handle, row, x, y)
+        }
         other => {
             support::log_warn(&format!("unknown Android widget event code {other}"));
             return;

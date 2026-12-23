@@ -20,9 +20,11 @@ pub(super) mod rich_text;
 pub(super) mod scroll_bar;
 pub(super) mod self_drawn;
 pub(super) mod splitter;
+pub(super) mod table;
 pub(super) mod tabs;
 pub(super) mod text;
 pub(super) mod text_input;
+pub(super) mod tree;
 pub(super) mod window;
 
 use super::bridge::HostRuntime;
@@ -147,8 +149,8 @@ pub(super) fn apply(
             WidgetKind::Splitter => splitter::apply(host, handle, prop, value),
             WidgetKind::SelfDrawn => self_drawn::apply(host, handle, prop, value),
             WidgetKind::RichTextArea => rich_text::apply(host, handle, prop, value),
-            // Table/Tree remain placeholders until the next batch.
-            _ => false,
+            WidgetKind::Table => table::apply(host, handle, prop, value),
+            WidgetKind::Tree => tree::apply(host, handle, prop, value),
         },
     }
 }
@@ -204,6 +206,8 @@ pub(super) fn query(
         WidgetKind::Splitter => splitter::query(what),
         WidgetKind::SelfDrawn => self_drawn::query(what),
         WidgetKind::RichTextArea => rich_text::query(what),
+        WidgetKind::Table => table::query(what),
+        WidgetKind::Tree => tree::query(what),
         _ => None,
     }
 }

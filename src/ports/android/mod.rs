@@ -24,6 +24,7 @@
 //! and have the same guards. No Rust panic may unwind across JNI.
 
 mod bridge;
+mod dialogs;
 mod support;
 mod widgets;
 
@@ -128,6 +129,34 @@ pub fn handle_event(
     bridge::handle_event(session, handle, code, int_arg, long_arg, double_arg, text);
 }
 
+/// Java services-dialog result callback (non-blocking, session/request
+/// filtered; stale responses are rejected by the shared state).
+#[allow(clippy::too_many_arguments)]
+pub fn handle_dialog_result(
+    session: u64,
+    request_id: u64,
+    code: i32,
+    int_arg: i32,
+    long_arg: i64,
+    double_arg: f64,
+    text: Option<String>,
+) {
+    bridge::handle_dialog_result(
+        session,
+        request_id,
+        code,
+        int_arg,
+        long_arg,
+        double_arg,
+        text,
+    );
+}
+
+/// Java progress-dialog cancellation callback (session/filtered local state).
+pub fn handle_progress_cancelled(session: u64, progress_id: u64) {
+    bridge::handle_progress_cancelled(session, progress_id);
+}
+
 /// Ask the matching Android backend session to stop (snapshot completion /
 /// Activity teardown). Safe to call from any thread; stale sessions are ignored.
 pub fn request_quit(session: u64) {
@@ -167,6 +196,23 @@ pub fn open_url(url: &str) {
     }
 }
 
+/// One native window: the main Activity content or a modal Dialog window.
+struct WindowState {
+    is_dialog: bool,
+    on_screen: bool,
+    /// Declared/natural content size in dp (dialog Geometry before show).
+    desired_dp: (i32, i32),
+    /// Actual dialog content size reported by Java, in pixels.
+    content_px: Option<(i32, i32)>,
+}
+
+/// One running `exec_modal` loop. Nested dialogs push onto this stack.
+struct ModalState {
+    window: EltId,
+    done: bool,
+    accepted: bool,
+}
+
 pub struct AndroidBackend {
     host: Option<Arc<bridge::HostRuntime>>,
     session: u64,
@@ -189,7 +235,14 @@ pub struct AndroidBackend {
     next_handle: u64,
     root_id: Option<EltId>,
     pending_outbound: Vec<OutboundUpdate>,
-    on_screen: bool,
+    snapshot: bool,
+    windows: HashMap<EltId, WindowState>,
+    window_stack: Vec<EltId>,
+    window_of: HashMap<EltId, EltId>,
+    modals: Vec<ModalState>,
+    main_window: Option<EltId>,
+    next_dialog_request: u64,
+    next_progress_dialog_id: u64,
     quitting: bool,
 }
 
@@ -199,8 +252,13 @@ impl AndroidBackend {
         let host = bridge::runtime_for_session(session);
         // Capture the runtime and density once for the lifetime of this backend;
         // subsequent JNI calls use this bound host, never a global lookup.
-        let (shared, density, theme) = match host.as_ref() {
-            Some(host) => (Arc::clone(&host.shared), host.density, host.theme.clone()),
+        let (shared, density, theme, snapshot) = match host.as_ref() {
+            Some(host) => (
+                Arc::clone(&host.shared),
+                host.density,
+                host.theme.clone(),
+                host.snapshot,
+            ),
             None => {
                 support::log_error(&format!(
                     "AndroidBackend::new called without a bound host session (session {session})"
@@ -209,6 +267,7 @@ impl AndroidBackend {
                     Arc::new(bridge::SharedState::new(None)),
                     1.0,
                     crate::theme::Theme::light(),
+                    false,
                 )
             }
         };
@@ -231,7 +290,14 @@ impl AndroidBackend {
             next_handle: 1,
             root_id: None,
             pending_outbound: Vec::new(),
-            on_screen: false,
+            snapshot,
+            windows: HashMap::new(),
+            window_stack: Vec::new(),
+            window_of: HashMap::new(),
+            modals: Vec::new(),
+            main_window: None,
+            next_dialog_request: 1,
+            next_progress_dialog_id: 1,
             quitting: false,
         }
     }
@@ -256,6 +322,55 @@ impl AndroidBackend {
         self.scroll_bar_horizontal.insert(id, horizontal);
     }
 
+    pub(super) fn snapshot_mode(&self) -> bool {
+        self.snapshot
+    }
+
+    pub(super) fn can_show_services_dialog(&self) -> bool {
+        !self.snapshot && !self.quitting && !self.shared.is_quit_requested()
+    }
+
+    pub(super) fn next_dialog_request_id(&mut self) -> u64 {
+        let id = self.next_dialog_request;
+        self.next_dialog_request = id.wrapping_add(1).max(1);
+        id
+    }
+
+    pub(super) fn next_progress_dialog_id(&mut self) -> u64 {
+        let id = self.next_progress_dialog_id;
+        self.next_progress_dialog_id = id.wrapping_add(1).max(1);
+        id
+    }
+
+    fn window_resized(&mut self, id: EltId, width_px: i32, height_px: i32) {
+        if width_px <= 0 || height_px <= 0 {
+            return;
+        }
+        let changed = {
+            let Some(entry) = self.windows.get_mut(&id) else {
+                return;
+            };
+            let changed = entry.content_px != Some((width_px, height_px));
+            entry.content_px = Some((width_px, height_px));
+            changed && entry.on_screen && self.window_stack.last() == Some(&id)
+        };
+        if changed {
+            self.fire_event(id, Event::Resized);
+        }
+    }
+
+    fn window_cancelled(&mut self, id: EltId) {
+        if let Some(modal) = self
+            .modals
+            .iter_mut()
+            .rev()
+            .find(|modal| modal.window == id && !modal.done)
+        {
+            modal.done = true;
+            modal.accepted = false;
+        }
+    }
+
     fn create_widget(&mut self, id: EltId, parent: Option<EltId>, kind: WidgetKind) {
         let handle = self.next_handle;
         self.next_handle = self.next_handle.saturating_add(1);
@@ -263,6 +378,24 @@ impl AndroidBackend {
         self.handle_to_id.insert(handle, id);
         self.kinds.insert(id, kind);
         self.image_states.remove(&id);
+        let is_window = kind == WidgetKind::Window;
+        if is_window {
+            let is_dialog = self.main_window.is_some();
+            if !is_dialog {
+                self.main_window = Some(id);
+            }
+            self.windows.insert(
+                id,
+                WindowState {
+                    is_dialog,
+                    on_screen: false,
+                    desired_dp: (320, 200),
+                    content_px: None,
+                },
+            );
+            self.window_stack.push(id);
+            self.window_of.insert(id, id);
+        }
         // Root nodes have no parent (usually Window, but a non-Window root is
         // valid too); Tick/Resized must target whichever node is the root.
         if self.root_id.is_none() && parent.is_none() {
@@ -276,6 +409,14 @@ impl AndroidBackend {
         }
         let parent_handle = parent.and_then(|parent| self.id_to_handle.get(&parent).copied());
         widgets::create(self, kind, handle, parent_handle);
+        if !is_window {
+            if let Some(window) = parent
+                .and_then(|parent| self.window_of.get(&parent).copied())
+                .or_else(|| self.window_stack.last().copied())
+            {
+                self.window_of.insert(id, window);
+            }
+        }
         let visible = self.effective_visible(id);
         let enabled = self.effective_enabled(id);
         if let Some(host) = self.host.as_ref() {
@@ -293,6 +434,24 @@ impl AndroidBackend {
     }
 
     fn destroy_widget(&mut self, id: EltId) {
+        let was_window = self.kinds.get(&id) == Some(&WidgetKind::Window);
+        if was_window {
+            if let Some(modal) = self
+                .modals
+                .iter_mut()
+                .rev()
+                .find(|modal| modal.window == id && !modal.done)
+            {
+                modal.done = true;
+                modal.accepted = false;
+            }
+            self.windows.remove(&id);
+            self.window_stack.retain(|&entry| entry != id);
+            self.window_of.remove(&id);
+            if self.main_window == Some(id) {
+                self.main_window = self.window_stack.first().copied();
+            }
+        }
         self.kinds.remove(&id);
         self.image_states.remove(&id);
         self.scroll_bar_horizontal.remove(&id);
@@ -305,8 +464,9 @@ impl AndroidBackend {
                 }
             }
         }
+        self.window_of.remove(&id);
         if self.root_id == Some(id) {
-            self.root_id = None;
+            self.root_id = self.window_stack.first().copied();
         }
     }
 
@@ -426,6 +586,13 @@ impl AndroidBackend {
             self.set_widget_enabled(id, *enabled);
             return;
         }
+        if kind == WidgetKind::Window {
+            if let (PropKind::Geometry, PropValue::Rect(rect)) = (&prop, &value) {
+                if let Some(entry) = self.windows.get_mut(&id) {
+                    entry.desired_dp = (rect.width.max(0), rect.height.max(0));
+                }
+            }
+        }
         if widgets::apply(self, id, handle, kind, prop, &value) {
             return;
         }
@@ -461,8 +628,19 @@ impl AndroidBackend {
         }
     }
 
+    /// Resolve a Java widget handle only when it belongs to the window whose
+    /// tree is currently active (the top window on `window_stack`). Events from
+    /// an underlying main/outer window that were queued just before a modal
+    /// dialog opened must not be dispatched into the dialog tree, where the
+    /// same arena index would name a different node.
+    fn active_event_target(&self, handle: u64) -> Option<EltId> {
+        let id = self.handle_to_id.get(&handle).copied()?;
+        let top = self.window_stack.last().copied()?;
+        (self.window_of.get(&id).copied() == Some(top)).then_some(id)
+    }
+
     fn fire_root(&mut self, event: Event) {
-        if let Some(root) = self.root_id {
+        if let Some(root) = self.window_stack.last().copied().or(self.root_id) {
             self.fire_event(root, event);
         }
     }
@@ -484,78 +662,93 @@ impl AndroidBackend {
             }
             match event {
                 NativeEvent::Click(handle) => {
-                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                    if let Some(id) = self.active_event_target(handle) {
                         self.fire_event(id, Event::Clicked);
                     }
                 }
                 NativeEvent::TextChanged(handle, text) => {
-                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                    if let Some(id) = self.active_event_target(handle) {
                         self.fire_event(id, Event::TextChanged(text));
                     }
                 }
                 NativeEvent::SelectionChanged(handle, selection) => {
-                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                    if let Some(id) = self.active_event_target(handle) {
                         self.fire_event(id, Event::SelectionChanged(selection));
                     }
                 }
                 NativeEvent::CheckToggled(handle, checked) => {
-                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                    if let Some(id) = self.active_event_target(handle) {
                         self.fire_event(id, Event::CheckToggled(checked));
                     }
                 }
                 NativeEvent::ValueChanged(handle, value) => {
-                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                    if let Some(id) = self.active_event_target(handle) {
                         self.fire_event(id, Event::ValueChanged(value));
                     }
                 }
                 NativeEvent::ValueChangedFloat(handle, value) => {
-                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                    if let Some(id) = self.active_event_target(handle) {
                         self.fire_event(id, Event::ValueChangedFloat(value));
                     }
                 }
                 NativeEvent::TabChanged(handle, tab) => {
-                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                    if let Some(id) = self.active_event_target(handle) {
                         self.fire_event(id, Event::TabChanged(tab));
                     }
                 }
                 NativeEvent::RowClicked(handle, row) => {
-                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                    if let Some(id) = self.active_event_target(handle) {
                         self.fire_event(id, Event::RowClicked(row));
                     }
                 }
                 NativeEvent::RowDoubleClicked(handle, row) => {
-                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                    if let Some(id) = self.active_event_target(handle) {
                         self.fire_event(id, Event::RowDoubleClicked(row));
                     }
                 }
                 NativeEvent::RowRightClicked(handle, row) => {
-                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                    if let Some(id) = self.active_event_target(handle) {
                         self.fire_event(id, Event::RowRightClicked(row));
                     }
                 }
                 NativeEvent::HeaderClicked(handle, column) => {
-                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                    if let Some(id) = self.active_event_target(handle) {
                         self.fire_event(id, Event::HeaderClicked(column));
                     }
                 }
                 NativeEvent::ContextMenuRequest(handle, row, x, y) => {
-                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                    if let Some(id) = self.active_event_target(handle) {
                         self.fire_event(id, Event::ContextMenuRequest { row, x, y });
                     }
                 }
                 NativeEvent::Input(handle, input) => {
-                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                    if let Some(id) = self.active_event_target(handle) {
                         self.fire_event(id, Event::Input(input));
+                    }
+                }
+                NativeEvent::WindowCancelled(handle) => {
+                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                        self.window_cancelled(id);
+                    }
+                }
+                NativeEvent::WindowResized(handle, width_px, height_px) => {
+                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                        self.window_resized(id, width_px, height_px);
                     }
                 }
                 NativeEvent::OpenUrl(url) => {
                     crate::open_url(&url);
                 }
                 NativeEvent::Resize => {
-                    // `content_size()` reads the size already stored in the
-                    // shared queue state, so the runner's resize flush lays
-                    // out against the new content area.
-                    self.fire_root(Event::Resized);
+                    // Main Activity content changed; only lay out the main
+                    // window while it is the active top window. If a dialog is
+                    // up, the restored main view's next flush picks up the new
+                    // content_size from shared state.
+                    if let Some(main) = self.main_window {
+                        if self.window_stack.last() == Some(&main) {
+                            self.fire_event(main, Event::Resized);
+                        }
+                    }
                 }
             }
         }
@@ -661,40 +854,23 @@ impl Services for AndroidBackend {
     }
 
     fn msgbox(&mut self, kind: MsgBoxKind, title: &str, msg: &str) {
-        let line = format!("msgbox [{kind:?}] {title}: {msg}");
-        match kind {
-            MsgBoxKind::Info => support::log_info(&line),
-            MsgBoxKind::Warning => support::log_warn(&line),
-            MsgBoxKind::Error => support::log_error(&line),
-        }
+        dialogs::msgbox(self, kind, title, msg);
     }
 
     fn confirm(&mut self, title: &str, msg: &str) -> bool {
-        support::log_warn(&format!(
-            "confirm not implemented in slice 0: {title}: {msg}"
-        ));
-        false
+        dialogs::confirm(self, title, msg)
     }
 
-    fn open_file_dialog(&mut self, title: &str, _filter: &str) -> Option<PathBuf> {
-        support::log_warn(&format!(
-            "open_file_dialog not implemented in slice 0: {title}"
-        ));
-        None
+    fn open_file_dialog(&mut self, title: &str, filter: &str) -> Option<PathBuf> {
+        dialogs::open_file(self, title, filter)
     }
 
-    fn save_file_dialog(&mut self, title: &str, _filter: &str) -> Option<PathBuf> {
-        support::log_warn(&format!(
-            "save_file_dialog not implemented in slice 0: {title}"
-        ));
-        None
+    fn save_file_dialog(&mut self, title: &str, filter: &str) -> Option<PathBuf> {
+        dialogs::save_file(self, title, filter)
     }
 
     fn pick_directory_dialog(&mut self, title: &str) -> Option<PathBuf> {
-        support::log_warn(&format!(
-            "pick_directory_dialog not implemented in slice 0: {title}"
-        ));
-        None
+        dialogs::pick_directory(self, title)
     }
 
     fn set_clipboard_text(&mut self, text: &str) {
@@ -709,100 +885,84 @@ impl Services for AndroidBackend {
             .and_then(|host| host.get_clipboard_text())
     }
 
-    fn show_context_menu(&mut self, _items: &[MenuItem]) -> Option<usize> {
-        support::log_warn("context menu not implemented in slice 0");
-        None
+    fn show_context_menu(&mut self, items: &[MenuItem]) -> Option<usize> {
+        dialogs::show_context_menu(self, items)
     }
 
-    fn color_dialog(&mut self, _initial: Color) -> Option<Color> {
-        support::log_warn("color dialog not implemented in slice 0");
-        None
+    fn color_dialog(&mut self, initial: Color) -> Option<Color> {
+        dialogs::color_dialog(self, initial)
     }
 
-    fn font_dialog(&mut self, _initial: Font) -> Option<Font> {
-        support::log_warn("font dialog not implemented in slice 0");
-        None
+    fn font_dialog(&mut self, initial: Font) -> Option<Font> {
+        dialogs::font_dialog(self, initial)
     }
 
     fn input_text(
         &mut self,
         title: &str,
         label: &str,
-        _initial: &str,
-        _password: bool,
+        initial: &str,
+        password: bool,
     ) -> Option<String> {
-        support::log_warn(&format!(
-            "input_text not implemented in slice 0: {title}: {label}"
-        ));
-        None
+        dialogs::input_text(self, title, label, initial, password)
     }
 
     fn input_int(
         &mut self,
         title: &str,
         label: &str,
-        _initial: i64,
-        _min: i64,
-        _max: i64,
-        _step: i64,
+        initial: i64,
+        min: i64,
+        max: i64,
+        step: i64,
     ) -> Option<i64> {
-        support::log_warn(&format!(
-            "input_int not implemented in slice 0: {title}: {label}"
-        ));
-        None
+        dialogs::input_int(self, title, label, initial, min, max, step)
     }
 
     fn input_double(
         &mut self,
         title: &str,
         label: &str,
-        _initial: f64,
-        _min: f64,
-        _max: f64,
-        _decimals: i32,
+        initial: f64,
+        min: f64,
+        max: f64,
+        decimals: i32,
     ) -> Option<f64> {
-        support::log_warn(&format!(
-            "input_double not implemented in slice 0: {title}: {label}"
-        ));
-        None
+        dialogs::input_double(self, title, label, initial, min, max, decimals)
     }
 
     fn input_item(
         &mut self,
         title: &str,
         label: &str,
-        _items: &[String],
-        _current: usize,
-        _editable: bool,
+        items: &[String],
+        current: usize,
+        editable: bool,
     ) -> Option<usize> {
-        support::log_warn(&format!(
-            "input_item not implemented in slice 0: {title}: {label}"
-        ));
-        None
+        dialogs::input_item(self, title, label, items, current, editable)
     }
 
     fn progress_dialog_open(
         &mut self,
         title: &str,
         label: &str,
-        _min: i64,
-        _max: i64,
-        _cancelable: bool,
+        min: i64,
+        max: i64,
+        cancelable: bool,
     ) -> u64 {
-        support::log_warn(&format!(
-            "progress_dialog_open not implemented in slice 0: {title}: {label}"
-        ));
-        0
+        dialogs::progress_open(self, title, label, min, max, cancelable)
     }
 
-    fn progress_dialog_set_value(&mut self, _id: u64, _value: i64, _label: &str) {}
-
-    fn progress_dialog_cancelled(&self, _id: u64) -> bool {
-        false
+    fn progress_dialog_set_value(&mut self, id: u64, value: i64, label: &str) {
+        dialogs::progress_set_value(self, id, value, label);
     }
 
-    fn progress_dialog_close(&mut self, _id: u64) -> bool {
-        false
+    fn progress_dialog_cancelled(&self, id: u64) -> bool {
+        dialogs::progress_cancelled(self, id)
+    }
+
+    fn progress_dialog_close(&mut self, id: u64) -> bool {
+        dialogs::progress_close(self, id)
     }
 
     fn window_handle(&self) -> WindowHandle {
@@ -852,8 +1012,21 @@ impl Services for AndroidBackend {
     }
 
     fn content_size(&self) -> Option<(i32, i32)> {
-        if !self.on_screen {
+        let top = *self.window_stack.last()?;
+        let entry = self.windows.get(&top)?;
+        if !entry.on_screen {
             return None;
+        }
+        if entry.is_dialog {
+            if let Some((width_px, height_px)) = entry.content_px {
+                let width = support::px_to_dp_floor(width_px as f64, self.density);
+                let height = support::px_to_dp_floor(height_px as f64, self.density);
+                if width > 0 && height > 0 {
+                    return Some((width, height));
+                }
+            }
+            let (width, height) = entry.desired_dp;
+            return (width > 0 && height > 0).then_some((width, height));
         }
         let (width_px, height_px) = self.shared.content_px()?;
         let width = support::px_to_dp_floor(width_px as f64, self.density);
@@ -873,17 +1046,105 @@ impl Services for AndroidBackend {
     }
 
     fn exec_modal(&mut self, id: EltId) -> bool {
-        // Slice 0 has no dialog implementation. The pump (`pump_batch` +
-        // `SharedState::wait_batch`) is already re-entrant enough to block this
-        // Rust thread until Java posts a dialog result in a later slice while
-        // the Java UI thread keeps running its Looper.
-        support::log_warn(&format!(
-            "exec_modal not implemented in slice 0 (id {id:?})"
-        ));
-        false
+        if self.snapshot {
+            support::log_info("rsfusion: snapshot: exec_modal skipped");
+            return false;
+        }
+        if self.quitting || self.shared.is_quit_requested() {
+            return false;
+        }
+        let Some(host) = self.host.clone() else {
+            support::log_error("exec_modal skipped: no bound Android host runtime");
+            return false;
+        };
+        let Some(handle) = self.id_to_handle.get(&id).copied() else {
+            return false;
+        };
+        if !self.windows.get(&id).is_some_and(|entry| entry.is_dialog) {
+            return false;
+        }
+        if let Some(entry) = self.windows.get_mut(&id) {
+            entry.on_screen = true;
+        }
+        match host.show_dialog(handle) {
+            Ok((width_px, height_px)) if width_px > 0 && height_px > 0 => {
+                if let Some(entry) = self.windows.get_mut(&id) {
+                    entry.content_px = Some((width_px, height_px));
+                }
+            }
+            Ok(_) => {
+                support::log_error(&format!("showDialog(handle {handle}) returned empty content"));
+                if let Some(entry) = self.windows.get_mut(&id) {
+                    entry.on_screen = false;
+                }
+                return false;
+            }
+            Err(err) => {
+                support::log_error(&format!("showDialog(handle {handle}) failed: {err}"));
+                if let Some(entry) = self.windows.get_mut(&id) {
+                    entry.on_screen = false;
+                }
+                return false;
+            }
+        }
+        self.modals.push(ModalState {
+            window: id,
+            done: false,
+            accepted: false,
+        });
+        // The dialog's setup layout ran before it was on screen; notify once
+        // against the now-real content size, and guarantee a Tick so worker
+        // messages queued before exec_modal are drained inside the modal loop.
+        self.fire_event(id, Event::Resized);
+        self.shared.request_tick();
+        let mut accepted = false;
+        while !self.quitting && !self.shared.is_quit_requested() {
+            let done = self
+                .modals
+                .iter()
+                .rev()
+                .find(|modal| modal.window == id)
+                .is_none_or(|modal| modal.done);
+            if done || !self.windows.contains_key(&id) {
+                break;
+            }
+            let batch = self.shared.wait_batch();
+            if batch.quit {
+                self.quitting = true;
+                break;
+            }
+            self.pump_batch(batch);
+        }
+        if let Some(position) = self.modals.iter().rposition(|modal| modal.window == id) {
+            accepted = self.modals.remove(position).accepted;
+        }
+        if let Some(entry) = self.windows.get_mut(&id) {
+            entry.on_screen = false;
+        }
+        if let Err(err) = host.dismiss_dialog(handle) {
+            support::log_warn(&format!("dismissDialog(handle {handle}) failed: {err}"));
+        }
+        // Re-post a wake after the modal unwinds so worker messages queued for
+        // the restored main view are not stranded.
+        self.shared.request_tick();
+        accepted
     }
 
-    fn end_modal(&mut self, _accept: bool) {}
+    fn end_modal(&mut self, accept: bool) {
+        let Some(position) = self.modals.iter().rposition(|modal| !modal.done) else {
+            return;
+        };
+        self.modals[position].done = true;
+        self.modals[position].accepted = accept;
+        let window = self.modals[position].window;
+        if let (Some(host), Some(handle)) =
+            (self.host.clone(), self.id_to_handle.get(&window).copied())
+        {
+            if let Err(err) = host.dismiss_dialog(handle) {
+                support::log_warn(&format!("dismissDialog(handle {handle}) failed: {err}"));
+            }
+        }
+    }
 
     fn install_shortcuts(&mut self, _root: EltId, _shortcuts: &[crate::shortcut::Shortcut]) {}
 
@@ -922,7 +1183,11 @@ impl Backend for AndroidBackend {
         if self.quitting {
             return;
         }
-        self.on_screen = true;
+        if let Some(main) = self.main_window.or_else(|| self.window_stack.first().copied()) {
+            if let Some(entry) = self.windows.get_mut(&main) {
+                entry.on_screen = true;
+            }
+        }
         if let Some((width_px, height_px)) = self.shared.content_px() {
             support::log_info(&format!(
                 "show_window content={}x{}px density={}",

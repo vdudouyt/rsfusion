@@ -224,8 +224,9 @@ pub(super) fn close(id: u64) -> bool {
     let Some(entry) = entry else {
         return false;
     };
+    let cancelled = entry.cancelled.get();
     entry.overlay.removeFromSuperview();
-    true
+    cancelled
 }
 
 pub(super) fn close_all() {

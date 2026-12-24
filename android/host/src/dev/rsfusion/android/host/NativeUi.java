@@ -20,6 +20,9 @@ import android.widget.FrameLayout;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * The narrow Java-side host called from the Rust Android port through JNI.
@@ -44,6 +47,7 @@ public final class NativeUi {
     private final FrameLayout content;
     private final NativeTheme theme;
     private final NativeWidgets widgets;
+    private final NativeDialogs dialogs;
     private final float density;
 
     private volatile int contentWidthPx;
@@ -53,10 +57,23 @@ public final class NativeUi {
     private String snapshotName;
     private boolean ready;
     private boolean snapshotScheduled;
-    private boolean hostFinished;
+    private volatile boolean hostFinished;
     private boolean configurationChangeDestroy;
     private View focusedView;
     private boolean focusCheckScheduled;
+    private final Map<Long, PendingProgressUpdate> pendingProgressUpdates = new ConcurrentHashMap<>();
+
+    private static final class PendingProgressUpdate {
+        volatile long value;
+        volatile String label = "";
+        boolean valueDirty = false;
+        boolean labelDirty = false;
+        boolean hasApplied = false;
+        long lastAppliedValue = 0L;
+        String lastAppliedLabel = "";
+        final AtomicBoolean scheduled = new AtomicBoolean(false);
+        volatile boolean cancelled = false;
+    }
 
     public NativeUi(Activity activity, FrameLayout root, FrameLayout content, NativeTheme theme) {
         if (!UiDispatcher.isUiThread()) {
@@ -68,10 +85,20 @@ public final class NativeUi {
         this.theme = theme;
         this.density = theme.density;
         this.widgets = new NativeWidgets(this, activity, content, theme);
+        this.dialogs = new NativeDialogs(this, activity, theme);
     }
 
     void setSnapshotName(String name) {
         this.snapshotName = (name == null || name.isEmpty()) ? null : name;
+    }
+
+    /** Snapshot harness mode; Rust skips blocking/modal dialogs like iOS. */
+    public boolean isSnapshotMode() {
+        return snapshotName != null;
+    }
+
+    boolean isHostFinished() {
+        return hostFinished;
     }
 
     /** Rust installs a unique session id before spawning the core thread. */
@@ -142,6 +169,65 @@ public final class NativeUi {
         } catch (Throwable t) {
             Log.e(TAG, "native widget event callback failed", t);
         }
+    }
+
+    void dispatchDialogResult(long requestId, int code, int intArg, long longArg,
+                             double doubleArg, String text) {
+        if (hostFinished) {
+            return;
+        }
+        try {
+            HostActivity.nativeOnDialogResult(sessionId, requestId, code, intArg,
+                    longArg, doubleArg, text);
+        } catch (Throwable t) {
+            Log.e(TAG, "native dialog result callback failed", t);
+        }
+    }
+
+    void dispatchDialogWindowCancelled(long windowId) {
+        dispatchEvent(NativeWidgets.EVENT_WINDOW_CANCELLED, windowId, 0, 0L, 0.0, null);
+    }
+
+    void dispatchProgressCancelled(long progressId) {
+        if (hostFinished) {
+            return;
+        }
+        try {
+            HostActivity.nativeOnProgressCancelled(sessionId, progressId);
+        } catch (Throwable t) {
+            Log.e(TAG, "native progress cancel callback failed", t);
+        }
+    }
+
+    void dispatchWindowResized(long windowId, int width, int height) {
+        dispatchEvent(NativeWidgets.EVENT_WINDOW_RESIZED, windowId, width, height, 0.0, null);
+    }
+
+    void onDialogContentLaidOut(long windowId) {
+        if (!hostFinished && UiDispatcher.isUiThread()) {
+            widgets.applyPendingFocusForWindow(windowId);
+        }
+    }
+
+    void onDialogWindowDismissed(long windowId) {
+        if (!hostFinished && UiDispatcher.isUiThread()) {
+            widgets.clearPendingFocusForWindow(windowId);
+        }
+    }
+
+    /** Cancel pending file copies/dialogs when the owning Activity dies. */
+    void dismissDialogsForTeardown() {
+        if (UiDispatcher.isUiThread()) {
+            clearPendingProgressUpdates();
+            dialogs.dismissAll();
+        }
+    }
+
+    void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (hostFinished || !UiDispatcher.isUiThread()) {
+            return;
+        }
+        dialogs.onActivityResult(requestCode, resultCode, data);
     }
 
     void setConfigurationChangeDestroy(boolean changing) {
@@ -622,13 +708,292 @@ public final class NativeUi {
         }, "setBackground(" + id + ")");
     }
 
-    public void setWindowTitle(final String title) {
+    public void setWindowTitle(final long id, final String title) {
         UiDispatcher.runSync(new Runnable() {
             @Override
             public void run() {
-                activity.setTitle(title == null ? "" : title);
+                widgets.setWindowTitle(id, title);
             }
-        }, "setWindowTitle");
+        }, "setWindowTitle(" + id + ")");
+    }
+
+    public long showDialog(final long id) {
+        final long[] result = new long[1];
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                result[0] = widgets.showDialogWindow(id);
+            }
+        }, "showDialog(" + id + ")");
+        return result[0];
+    }
+
+    public void dismissDialog(final long id) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                widgets.dismissDialogWindow(id);
+            }
+        }, "dismissDialog(" + id + ")");
+    }
+
+    public void showMsgBox(final long requestId, final int kind, final String title,
+                           final String message) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                dialogs.msgbox(requestId, kind, title, message);
+            }
+        }, "showMsgBox(" + requestId + ")");
+    }
+
+    public void showConfirm(final long requestId, final String title, final String message) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                dialogs.confirm(requestId, title, message);
+            }
+        }, "showConfirm(" + requestId + ")");
+    }
+
+    public void showInputText(final long requestId, final String title, final String label,
+                              final String initial, final boolean password) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                dialogs.inputText(requestId, title, label, initial, password);
+            }
+        }, "showInputText(" + requestId + ")");
+    }
+
+    public void showInputInt(final long requestId, final String title, final String label,
+                             final long initial, final long min, final long max,
+                             final long step) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                dialogs.inputInt(requestId, title, label, initial, min, max, step);
+            }
+        }, "showInputInt(" + requestId + ")");
+    }
+
+    public void showInputDouble(final long requestId, final String title, final String label,
+                                final double initial, final double min, final double max,
+                                final int decimals) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                dialogs.inputDouble(requestId, title, label, initial, min, max, decimals);
+            }
+        }, "showInputDouble(" + requestId + ")");
+    }
+
+    public void showInputItem(final long requestId, final String title, final String label,
+                              final String[] items, final int current,
+                              final boolean editable) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                dialogs.inputItem(requestId, title, label, items, current, editable);
+            }
+        }, "showInputItem(" + requestId + ")");
+    }
+
+    public void showContextMenuDialog(final long requestId, final String[] labels,
+                                      final boolean[] enabled, final int[] originalIndices) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                dialogs.showContextMenu(requestId, labels, enabled, originalIndices);
+            }
+        }, "showContextMenu(" + requestId + ")");
+    }
+
+    public void showColorDialog(final long requestId, final int initialKind,
+                                final int initialRgb) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                dialogs.colorDialog(requestId, initialKind, initialRgb);
+            }
+        }, "showColorDialog(" + requestId + ")");
+    }
+
+    public void showFontDialog(final long requestId, final String family, final int pointSize,
+                               final boolean bold, final boolean italic,
+                               final boolean underline, final boolean strikeout) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                dialogs.fontDialog(requestId, family, pointSize, bold, italic,
+                        underline, strikeout);
+            }
+        }, "showFontDialog(" + requestId + ")");
+    }
+
+    public void openFileDialog(final long requestId, final String title, final String filter) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                dialogs.openFile(requestId, title, filter);
+            }
+        }, "openFileDialog(" + requestId + ")");
+    }
+
+    public void saveFileDialog(final long requestId, final String title, final String filter) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                dialogs.saveFile(requestId, title, filter);
+            }
+        }, "saveFileDialog(" + requestId + ")");
+    }
+
+    public void pickDirectoryDialog(final long requestId, final String title) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                dialogs.pickDirectory(requestId, title);
+            }
+        }, "pickDirectoryDialog(" + requestId + ")");
+    }
+
+    private PendingProgressUpdate cancelPendingProgressUpdate(long id) {
+        PendingProgressUpdate update = pendingProgressUpdates.remove(id);
+        if (update != null) {
+            update.cancelled = true;
+        }
+        return update;
+    }
+
+    private void clearPendingProgressUpdates() {
+        for (PendingProgressUpdate update : pendingProgressUpdates.values()) {
+            update.cancelled = true;
+        }
+        pendingProgressUpdates.clear();
+    }
+
+    public boolean openProgressDialog(final long id, final String title, final String label,
+                                      final long min, final long max,
+                                      final boolean cancelable) {
+        cancelPendingProgressUpdate(id);
+        final boolean[] result = new boolean[1];
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                result[0] = dialogs.openProgressDialog(id, title, label, min, max, cancelable);
+            }
+        }, "openProgressDialog(" + id + ")");
+        return result[0];
+    }
+
+    private static final long PROGRESS_DRAIN_INTERVAL_MS = 16L;
+
+    private void drainProgressUpdate(final long id, final PendingProgressUpdate update) {
+        if (hostFinished || update.cancelled || pendingProgressUpdates.get(id) != update) {
+            update.scheduled.set(false);
+            pendingProgressUpdates.remove(id, update);
+            return;
+        }
+        long pendingValue;
+        String pendingLabel;
+        boolean shouldApply;
+        synchronized (update) {
+            pendingValue = update.value;
+            pendingLabel = update.label;
+            update.valueDirty = false;
+            update.labelDirty = false;
+            shouldApply = !update.hasApplied
+                    || update.lastAppliedValue != pendingValue
+                    || !update.lastAppliedLabel.equals(pendingLabel);
+            if (shouldApply) {
+                update.hasApplied = true;
+                update.lastAppliedValue = pendingValue;
+                update.lastAppliedLabel = pendingLabel;
+            }
+        }
+        if (shouldApply) {
+            if (hostFinished || update.cancelled || pendingProgressUpdates.get(id) != update) {
+                update.scheduled.set(false);
+                pendingProgressUpdates.remove(id, update);
+                return;
+            }
+            dialogs.setProgressDialogValue(id, pendingValue, pendingLabel);
+        }
+        boolean scheduleAgain = false;
+        synchronized (update) {
+            if (hostFinished || update.cancelled || pendingProgressUpdates.get(id) != update) {
+                update.scheduled.set(false);
+                pendingProgressUpdates.remove(id, update);
+                return;
+            }
+            if (update.valueDirty || update.labelDirty) {
+                // Keep scheduled=true while throttled so the producer cannot
+                // queue an unbounded chain of immediate drain Runnables.
+                scheduleAgain = true;
+            } else {
+                update.scheduled.set(false);
+            }
+        }
+        if (scheduleAgain) {
+            try {
+                UiDispatcher.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        drainProgressUpdate(id, update);
+                    }
+                }, PROGRESS_DRAIN_INTERVAL_MS);
+            } catch (RuntimeException ex) {
+                update.scheduled.set(false);
+                Log.w(TAG, "setProgressDialogValue reschedule failed", ex);
+            }
+        }
+    }
+
+    public void setProgressDialogValue(final long id, final long value, final String label) {
+        if (hostFinished) {
+            return;
+        }
+        final PendingProgressUpdate update = pendingProgressUpdates.computeIfAbsent(
+                id, ignored -> new PendingProgressUpdate());
+        synchronized (update) {
+            update.value = value;
+            update.valueDirty = true;
+            if (label != null && !label.isEmpty()) {
+                update.label = label;
+                update.labelDirty = true;
+            }
+        }
+        if (!update.scheduled.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            UiDispatcher.post(new Runnable() {
+                @Override
+                public void run() {
+                    drainProgressUpdate(id, update);
+                }
+            });
+        } catch (RuntimeException ex) {
+            update.scheduled.set(false);
+            Log.w(TAG, "setProgressDialogValue post failed", ex);
+        }
+    }
+
+    public boolean closeProgressDialog(final long id) {
+        // Cancel/remove any pending coalesced update first: a queued drain
+        // runnable sees cancelled and exits immediately, so this synchronous
+        // close task is not stuck behind stale queued value updates.
+        cancelPendingProgressUpdate(id);
+        final boolean[] result = new boolean[1];
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                pendingProgressUpdates.remove(id);
+                result[0] = dialogs.closeProgressDialog(id);
+            }
+        }, "closeProgressDialog(" + id + ")");
+        return result[0];
     }
 
     /** Measure a native view in pixels; returns (width << 32) | (height & 0xffffffff). */
@@ -821,6 +1186,8 @@ public final class NativeUi {
         if (content != null) {
             content.setTranslationY(0f);
         }
+        clearPendingProgressUpdates();
+        dialogs.dismissAll();
         widgets.clearAll();
         content.removeAllViews();
         // A configuration-change relaunch destroys this Activity; calling

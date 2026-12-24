@@ -25,10 +25,10 @@
 //!   entry points with `panic_guard`, and the bridge only returns `Result`s.
 
 use jni::objects::{GlobalRef, JObject, JString, JValue};
-use jni::sys::{jint, jlong};
+use jni::sys::{jboolean, jint, jlong};
 use jni::{JNIEnv, JavaVM};
 use std::cell::Cell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -49,6 +49,8 @@ pub(super) enum NativeEvent {
     RowRightClicked(u64, usize),
     HeaderClicked(u64, usize),
     ContextMenuRequest(u64, Option<usize>, Option<i32>, Option<i32>),
+    WindowCancelled(u64),
+    WindowResized(u64, i32, i32),
     Input(u64, crate::input::InputEvent),
     OpenUrl(String),
     Resize,
@@ -60,12 +62,27 @@ pub(super) struct EventBatch {
     pub(super) events: Vec<NativeEvent>,
 }
 
+/// Result posted back by a Java services dialog. Responses are keyed by the
+/// Rust-assigned request id and only accepted while that request is active.
+#[derive(Debug)]
+pub(super) struct DialogResponse {
+    pub(super) code: i32,
+    pub(super) int_arg: i32,
+    pub(super) long_arg: i64,
+    pub(super) double_arg: f64,
+    pub(super) text: Option<String>,
+}
+
 struct QueueInner {
     events: VecDeque<NativeEvent>,
     tick_pending: bool,
     quit_requested: bool,
     finished: bool,
     content_px: Option<(i32, i32)>,
+    active_dialog_requests: HashSet<u64>,
+    dialog_responses: HashMap<u64, DialogResponse>,
+    active_progress: HashSet<u64>,
+    progress_cancelled: HashSet<u64>,
 }
 
 /// Cross-thread control/event queue shared by the Rust backend, its `Waker`
@@ -85,6 +102,10 @@ impl SharedState {
                 quit_requested: false,
                 finished: false,
                 content_px,
+                active_dialog_requests: HashSet::new(),
+                dialog_responses: HashMap::new(),
+                active_progress: HashSet::new(),
+                progress_cancelled: HashSet::new(),
             }),
             wake: Condvar::new(),
         }
@@ -136,13 +157,95 @@ impl SharedState {
     pub(super) fn request_quit(&self) {
         let mut inner = self.lock();
         inner.quit_requested = true;
+        inner.active_progress.clear();
+        inner.progress_cancelled.clear();
         self.wake.notify_all();
     }
 
     pub(super) fn mark_finished(&self) {
         let mut inner = self.lock();
         inner.finished = true;
+        inner.active_progress.clear();
+        inner.progress_cancelled.clear();
         self.wake.notify_all();
+    }
+
+    pub(super) fn register_progress(&self, progress_id: u64) -> bool {
+        let mut inner = self.lock();
+        if progress_id == 0 || inner.quit_requested || inner.finished {
+            return false;
+        }
+        inner.active_progress.insert(progress_id);
+        true
+    }
+
+    pub(super) fn mark_progress_cancelled(&self, progress_id: u64) -> bool {
+        let mut inner = self.lock();
+        if progress_id == 0 || inner.quit_requested || inner.finished
+                || !inner.active_progress.contains(&progress_id) {
+            return false;
+        }
+        inner.progress_cancelled.insert(progress_id);
+        self.wake.notify_all();
+        true
+    }
+
+    pub(super) fn progress_is_cancelled(&self, progress_id: u64) -> bool {
+        self.lock().progress_cancelled.contains(&progress_id)
+    }
+
+    pub(super) fn close_progress(&self, progress_id: u64) -> bool {
+        let mut inner = self.lock();
+        inner.active_progress.remove(&progress_id);
+        inner.progress_cancelled.remove(&progress_id)
+    }
+
+    pub(super) fn begin_dialog_request(&self, request_id: u64) -> bool {
+        let mut inner = self.lock();
+        if inner.quit_requested || inner.finished {
+            return false;
+        }
+        inner.active_dialog_requests.insert(request_id);
+        true
+    }
+
+    pub(super) fn complete_dialog_request(
+        &self,
+        request_id: u64,
+        response: DialogResponse,
+    ) -> bool {
+        let mut inner = self.lock();
+        if inner.quit_requested
+            || inner.finished
+            || !inner.active_dialog_requests.contains(&request_id)
+            || inner.dialog_responses.contains_key(&request_id)
+        {
+            return false;
+        }
+        inner.dialog_responses.insert(request_id, response);
+        self.wake.notify_all();
+        true
+    }
+
+    pub(super) fn cancel_dialog_request(&self, request_id: u64) {
+        let mut inner = self.lock();
+        inner.active_dialog_requests.remove(&request_id);
+        inner.dialog_responses.remove(&request_id);
+    }
+
+    pub(super) fn wait_dialog_response(&self, request_id: u64) -> Option<DialogResponse> {
+        let mut inner = self.lock();
+        loop {
+            if let Some(response) = inner.dialog_responses.remove(&request_id) {
+                inner.active_dialog_requests.remove(&request_id);
+                return Some(response);
+            }
+            if inner.quit_requested || inner.finished {
+                inner.active_dialog_requests.remove(&request_id);
+                return None;
+            }
+            inner = self.wake.wait(inner).unwrap_or_else(|e| e.into_inner());
+        }
     }
 
     /// Block the Rust core thread until there is a wake tick, a queued event,
@@ -183,6 +286,7 @@ pub(super) struct HostRuntime {
     pub(super) theme: crate::theme::Theme,
     pub(super) shared: Arc<SharedState>,
     pub(super) session: u64,
+    pub(super) snapshot: bool,
 }
 
 impl HostRuntime {
@@ -345,12 +449,42 @@ impl HostRuntime {
         self.set_rgb_color("setBackgroundRgb", handle, r, g, b, inherit)
     }
 
-    pub(super) fn set_window_title(&self, title: &str) -> Result<(), String> {
+    pub(super) fn set_window_title(&self, handle: u64, title: &str) -> Result<(), String> {
         self.jni_call(|env, ui| {
             let value = env.new_string(title)?;
             let arg: JValue = (&value).into();
-            env.call_method(ui, "setWindowTitle", "(Ljava/lang/String;)V", &[arg])?
-                .v()
+            env.call_method(
+                ui,
+                "setWindowTitle",
+                "(JLjava/lang/String;)V",
+                &[JValue::Long(handle as jlong), arg],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn show_dialog(&self, handle: u64) -> Result<(i32, i32), String> {
+        let packed = self.jni_call(|env, ui| {
+            env.call_method(
+                ui,
+                "showDialog",
+                "(J)J",
+                &[JValue::Long(handle as jlong)],
+            )?
+            .j()
+        })?;
+        Ok(unpack_size(packed))
+    }
+
+    pub(super) fn dismiss_dialog(&self, handle: u64) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            env.call_method(
+                ui,
+                "dismissDialog",
+                "(J)V",
+                &[JValue::Long(handle as jlong)],
+            )?
+            .v()
         })
     }
 
@@ -658,6 +792,435 @@ impl HostRuntime {
             )?
             .v()
         })
+    }
+
+    pub(super) fn show_msgbox_dialog(
+        &self,
+        request_id: u64,
+        kind: i32,
+        title: &str,
+        message: &str,
+    ) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            let title_value = env.new_string(title)?;
+            let message_value = env.new_string(message)?;
+            let title_obj: JObject = title_value.into();
+            let message_obj: JObject = message_value.into();
+            env.call_method(
+                ui,
+                "showMsgBox",
+                "(JILjava/lang/String;Ljava/lang/String;)V",
+                &[
+                    JValue::Long(request_id as jlong),
+                    JValue::Int(kind),
+                    JValue::Object(&title_obj),
+                    JValue::Object(&message_obj),
+                ],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn show_confirm_dialog(
+        &self,
+        request_id: u64,
+        title: &str,
+        message: &str,
+    ) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            let title_value = env.new_string(title)?;
+            let message_value = env.new_string(message)?;
+            let title_obj: JObject = title_value.into();
+            let message_obj: JObject = message_value.into();
+            env.call_method(
+                ui,
+                "showConfirm",
+                "(JLjava/lang/String;Ljava/lang/String;)V",
+                &[
+                    JValue::Long(request_id as jlong),
+                    JValue::Object(&title_obj),
+                    JValue::Object(&message_obj),
+                ],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn show_input_text_dialog(
+        &self,
+        request_id: u64,
+        title: &str,
+        label: &str,
+        initial: &str,
+        password: bool,
+    ) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            let title_value = env.new_string(title)?;
+            let label_value = env.new_string(label)?;
+            let initial_value = env.new_string(initial)?;
+            let title_obj: JObject = title_value.into();
+            let label_obj: JObject = label_value.into();
+            let initial_obj: JObject = initial_value.into();
+            env.call_method(
+                ui,
+                "showInputText",
+                "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V",
+                &[
+                    JValue::Long(request_id as jlong),
+                    JValue::Object(&title_obj),
+                    JValue::Object(&label_obj),
+                    JValue::Object(&initial_obj),
+                    JValue::Bool(password as u8),
+                ],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn show_input_int_dialog(
+        &self,
+        request_id: u64,
+        title: &str,
+        label: &str,
+        initial: i64,
+        min: i64,
+        max: i64,
+        step: i64,
+    ) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            let title_value = env.new_string(title)?;
+            let label_value = env.new_string(label)?;
+            let title_obj: JObject = title_value.into();
+            let label_obj: JObject = label_value.into();
+            env.call_method(
+                ui,
+                "showInputInt",
+                "(JLjava/lang/String;Ljava/lang/String;JJJJ)V",
+                &[
+                    JValue::Long(request_id as jlong),
+                    JValue::Object(&title_obj),
+                    JValue::Object(&label_obj),
+                    JValue::Long(initial),
+                    JValue::Long(min),
+                    JValue::Long(max),
+                    JValue::Long(step),
+                ],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn show_input_double_dialog(
+        &self,
+        request_id: u64,
+        title: &str,
+        label: &str,
+        initial: f64,
+        min: f64,
+        max: f64,
+        decimals: i32,
+    ) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            let title_value = env.new_string(title)?;
+            let label_value = env.new_string(label)?;
+            let title_obj: JObject = title_value.into();
+            let label_obj: JObject = label_value.into();
+            env.call_method(
+                ui,
+                "showInputDouble",
+                "(JLjava/lang/String;Ljava/lang/String;DDDI)V",
+                &[
+                    JValue::Long(request_id as jlong),
+                    JValue::Object(&title_obj),
+                    JValue::Object(&label_obj),
+                    JValue::Double(initial),
+                    JValue::Double(min),
+                    JValue::Double(max),
+                    JValue::Int(decimals),
+                ],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn show_input_item_dialog(
+        &self,
+        request_id: u64,
+        title: &str,
+        label: &str,
+        items: &[String],
+        current: usize,
+        editable: bool,
+    ) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            let title_value = env.new_string(title)?;
+            let label_value = env.new_string(label)?;
+            let title_obj: JObject = title_value.into();
+            let label_obj: JObject = label_value.into();
+            let array = env.new_object_array(
+                items.len() as i32,
+                "java/lang/String",
+                JObject::null(),
+            )?;
+            for (index, item) in items.iter().enumerate() {
+                let value = env.new_string(item)?;
+                env.set_object_array_element(&array, index as i32, &value)?;
+                env.delete_local_ref(value)?;
+            }
+            let items_obj: JObject = array.into();
+            env.call_method(
+                ui,
+                "showInputItem",
+                "(JLjava/lang/String;Ljava/lang/String;[Ljava/lang/String;IZ)V",
+                &[
+                    JValue::Long(request_id as jlong),
+                    JValue::Object(&title_obj),
+                    JValue::Object(&label_obj),
+                    JValue::Object(&items_obj),
+                    JValue::Int(current.min(i32::MAX as usize) as i32),
+                    JValue::Bool(editable as u8),
+                ],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn show_context_menu_dialog(
+        &self,
+        request_id: u64,
+        labels: &[String],
+        enabled: &[bool],
+        original_indices: &[usize],
+    ) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            let mask = env.new_object_array(
+                labels.len() as i32,
+                "java/lang/String",
+                JObject::null(),
+            )?;
+            for (index, label) in labels.iter().enumerate() {
+                let value = env.new_string(label)?;
+                env.set_object_array_element(&mask, index as i32, &value)?;
+                env.delete_local_ref(value)?;
+            }
+            let labels_obj: JObject = mask.into();
+            let enabled_bools: Vec<jboolean> =
+                enabled.iter().map(|flag| *flag as jboolean).collect();
+            let enabled_arr = env.new_boolean_array(enabled_bools.len() as i32)?;
+            if !enabled_bools.is_empty() {
+                env.set_boolean_array_region(&enabled_arr, 0, &enabled_bools)?;
+            }
+            let enabled_obj: JObject = enabled_arr.into();
+            let originals: Vec<jint> = original_indices
+                .iter()
+                .map(|idx| (*idx).min(i32::MAX as usize) as jint)
+                .collect();
+            let original_arr = env.new_int_array(originals.len() as i32)?;
+            if !originals.is_empty() {
+                env.set_int_array_region(&original_arr, 0, &originals)?;
+            }
+            let original_obj: JObject = original_arr.into();
+            env.call_method(
+                ui,
+                "showContextMenuDialog",
+                "(J[Ljava/lang/String;[Z[I)V",
+                &[
+                    JValue::Long(request_id as jlong),
+                    JValue::Object(&labels_obj),
+                    JValue::Object(&enabled_obj),
+                    JValue::Object(&original_obj),
+                ],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn show_color_dialog(
+        &self,
+        request_id: u64,
+        initial_kind: i32,
+        initial_rgb: i32,
+    ) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            env.call_method(
+                ui,
+                "showColorDialog",
+                "(JII)V",
+                &[
+                    JValue::Long(request_id as jlong),
+                    JValue::Int(initial_kind),
+                    JValue::Int(initial_rgb),
+                ],
+            )?
+            .v()
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn show_font_dialog(
+        &self,
+        request_id: u64,
+        family: &str,
+        point_size: i32,
+        bold: bool,
+        italic: bool,
+        underline: bool,
+        strikeout: bool,
+    ) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            let family_value = env.new_string(family)?;
+            let family_obj: JObject = family_value.into();
+            env.call_method(
+                ui,
+                "showFontDialog",
+                "(JLjava/lang/String;IZZZZ)V",
+                &[
+                    JValue::Long(request_id as jlong),
+                    JValue::Object(&family_obj),
+                    JValue::Int(point_size),
+                    JValue::Bool(bold as u8),
+                    JValue::Bool(italic as u8),
+                    JValue::Bool(underline as u8),
+                    JValue::Bool(strikeout as u8),
+                ],
+            )?
+            .v()
+        })
+    }
+
+    fn call_file_dialog(
+        &self,
+        method: &str,
+        request_id: u64,
+        title: &str,
+        filter: Option<&str>,
+    ) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            let title_value = env.new_string(title)?;
+            let title_obj: JObject = title_value.into();
+            match filter {
+                Some(filter) => {
+                    let filter_value = env.new_string(filter)?;
+                    let filter_obj: JObject = filter_value.into();
+                    env.call_method(
+                        ui,
+                        method,
+                        "(JLjava/lang/String;Ljava/lang/String;)V",
+                        &[
+                            JValue::Long(request_id as jlong),
+                            JValue::Object(&title_obj),
+                            JValue::Object(&filter_obj),
+                        ],
+                    )?
+                    .v()
+                }
+                None => env
+                    .call_method(
+                        ui,
+                        method,
+                        "(JLjava/lang/String;)V",
+                        &[
+                            JValue::Long(request_id as jlong),
+                            JValue::Object(&title_obj),
+                        ],
+                    )?
+                    .v(),
+            }
+        })
+    }
+
+    pub(super) fn open_file_dialog(
+        &self,
+        request_id: u64,
+        title: &str,
+        filter: &str,
+    ) -> Result<(), String> {
+        self.call_file_dialog("openFileDialog", request_id, title, Some(filter))
+    }
+
+    pub(super) fn save_file_dialog(
+        &self,
+        request_id: u64,
+        title: &str,
+        filter: &str,
+    ) -> Result<(), String> {
+        self.call_file_dialog("saveFileDialog", request_id, title, Some(filter))
+    }
+
+    pub(super) fn pick_directory_dialog(
+        &self,
+        request_id: u64,
+        title: &str,
+    ) -> Result<(), String> {
+        self.call_file_dialog("pickDirectoryDialog", request_id, title, None)
+    }
+
+    pub(super) fn open_progress_dialog(
+        &self,
+        id: u64,
+        title: &str,
+        label: &str,
+        min: i64,
+        max: i64,
+        cancelable: bool,
+    ) -> Result<bool, String> {
+        let value = self.jni_call(|env, ui| {
+            let title_value = env.new_string(title)?;
+            let label_value = env.new_string(label)?;
+            let title_obj: JObject = title_value.into();
+            let label_obj: JObject = label_value.into();
+            env.call_method(
+                ui,
+                "openProgressDialog",
+                "(JLjava/lang/String;Ljava/lang/String;JJZ)Z",
+                &[
+                    JValue::Long(id as jlong),
+                    JValue::Object(&title_obj),
+                    JValue::Object(&label_obj),
+                    JValue::Long(min),
+                    JValue::Long(max),
+                    JValue::Bool(cancelable as u8),
+                ],
+            )?
+            .z()
+        })?;
+        Ok(value)
+    }
+
+    pub(super) fn set_progress_dialog_value(
+        &self,
+        id: u64,
+        value: i64,
+        label: &str,
+    ) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            let label_value = env.new_string(label)?;
+            let label_obj: JObject = label_value.into();
+            env.call_method(
+                ui,
+                "setProgressDialogValue",
+                "(JJLjava/lang/String;)V",
+                &[
+                    JValue::Long(id as jlong),
+                    JValue::Long(value),
+                    JValue::Object(&label_obj),
+                ],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn close_progress_dialog(&self, id: u64) -> Result<bool, String> {
+        let value = self.jni_call(|env, ui| {
+            env.call_method(
+                ui,
+                "closeProgressDialog",
+                "(J)Z",
+                &[JValue::Long(id as jlong)],
+            )?
+            .z()
+        })?;
+        Ok(value)
     }
 
     pub(super) fn set_min(&self, handle: u64, value: f64, is_float: bool) -> Result<(), String> {
@@ -1130,6 +1693,13 @@ pub(super) fn init(env: &mut JNIEnv, activity_ui: &JObject) -> Result<u64, Strin
         }
     };
 
+    let snapshot = match env.call_method(activity_ui, "isSnapshotMode", "()Z", &[]) {
+        Ok(value) => value
+            .z()
+            .map_err(|e| format!("isSnapshotMode returned wrong type: {e}"))?,
+        Err(err) => return Err(take_java_exception(env, err)),
+    };
+
     let session = NEXT_SESSION.fetch_add(1, Ordering::SeqCst);
     match env.call_method(
         activity_ui,
@@ -1157,6 +1727,7 @@ pub(super) fn init(env: &mut JNIEnv, activity_ui: &JObject) -> Result<u64, Strin
         theme,
         shared: Arc::new(SharedState::new(content_px)),
         session,
+        snapshot,
     });
     let previous = with_registry(|registry| {
         let previous = if registry.current != 0 {
@@ -1432,10 +2003,49 @@ pub(super) fn handle_event(
             };
             NativeEvent::ContextMenuRequest(handle, row, x, y)
         }
+        24 => NativeEvent::WindowCancelled(handle),
+        25 => NativeEvent::WindowResized(handle, int_arg, long_arg as i32),
         other => {
             support::log_warn(&format!("unknown Android widget event code {other}"));
             return;
         }
     };
     host.shared.push_event(event);
+}
+
+pub(super) fn handle_dialog_result(
+    session: u64,
+    request_id: u64,
+    code: i32,
+    int_arg: i32,
+    long_arg: i64,
+    double_arg: f64,
+    text: Option<String>,
+) {
+    let Some(host) = active_runtime_for_callback(session) else {
+        return;
+    };
+    let response = DialogResponse {
+        code,
+        int_arg,
+        long_arg,
+        double_arg,
+        text,
+    };
+    if !host.shared.complete_dialog_request(request_id, response) {
+        support::log_warn(&format!(
+            "ignored stale Android dialog response request={request_id}"
+        ));
+    }
+}
+
+pub(super) fn handle_progress_cancelled(session: u64, progress_id: u64) {
+    let Some(host) = active_runtime_for_callback(session) else {
+        return;
+    };
+    if !host.shared.mark_progress_cancelled(progress_id) {
+        support::log_warn(&format!(
+            "ignored stale Android progress cancellation id={progress_id}"
+        ));
+    }
 }

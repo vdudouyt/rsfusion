@@ -126,6 +126,8 @@ final class NativeWidgets {
     static final int EVENT_INPUT_FOCUS = 21;
     static final int EVENT_OPEN_URL = 22;
     static final int EVENT_CONTEXT_MENU_REQUEST = 23;
+    static final int EVENT_WINDOW_CANCELLED = 24;
+    static final int EVENT_WINDOW_RESIZED = 25;
 
     // Shared grid property codes with src/ports/android/support.rs.
     static final int GRID_PROP_HEADER = 0;
@@ -146,6 +148,8 @@ final class NativeWidgets {
     private final float density;
     private final float scaledDensity;
     private final Map<Long, Entry> entries = new HashMap<>();
+    private boolean mainWindowRegistered = false;
+    private long mainWindowId = 0L;
 
     NativeWidgets(NativeUi host, Activity activity, FrameLayout content, NativeTheme theme) {
         this.host = host;
@@ -253,6 +257,13 @@ final class NativeWidgets {
         boolean richLoaded = false;
         boolean richUserEdited = false;
         boolean richInitialResetPending = false;
+        long windowId = 0L;
+        FrameLayout windowContent;
+        NativeDialogWindow dialogWindow;
+        boolean mainWindow = false;
+        boolean focusPending = false;
+        int focusRetryCount = 0;
+        View.OnAttachStateChangeListener focusAttachListener;
     }
 
     /**
@@ -338,6 +349,7 @@ final class NativeWidgets {
 
     void clearAll() {
         for (Entry entry : entries.values()) {
+            clearPendingFocus(entry);
             dismissPickerDialog(entry);
             if (entry.selfDrawnView != null) {
                 entry.selfDrawnView.destroy();
@@ -354,8 +366,13 @@ final class NativeWidgets {
             if (entry.treeView != null) {
                 entry.treeView.destroy();
             }
+            if (entry.dialogWindow != null) {
+                entry.dialogWindow.destroy();
+            }
         }
         entries.clear();
+        mainWindowRegistered = false;
+        mainWindowId = 0L;
     }
 
     private void dismissPickerDialog(Entry e) {
@@ -394,10 +411,26 @@ final class NativeWidgets {
             Entry e = new Entry();
             e.id = id;
             e.kind = kind;
-            e.view = content;
             e.defaultTextColor = theme.foreground;
             e.defaultTintColor = theme.accent;
-            e.defaultBackground = cloneDefault(content.getBackground());
+            if (!mainWindowRegistered) {
+                mainWindowRegistered = true;
+                mainWindowId = id;
+                e.view = content;
+                e.windowContent = content;
+                e.windowId = id;
+                e.mainWindow = true;
+                e.defaultBackground = cloneDefault(content.getBackground());
+                entries.put(id, e);
+                return;
+            }
+            NativeDialogWindow dialogWindow =
+                    new NativeDialogWindow(host, activity, theme, id);
+            e.windowContent = dialogWindow.getContentView();
+            e.view = e.windowContent;
+            e.windowId = id;
+            e.dialogWindow = dialogWindow;
+            e.defaultBackground = cloneDefault(e.view.getBackground());
             entries.put(id, e);
             return;
         }
@@ -582,6 +615,14 @@ final class NativeWidgets {
         entries.put(id, e);
         recordDefaults(e);
         Entry parent = parentId != 0L ? entries.get(parentId) : null;
+        if (parent != null) {
+            e.windowContent = parent.windowContent != null ? parent.windowContent : content;
+            e.windowId = parent.windowId;
+            e.dialogWindow = parent.dialogWindow;
+        } else {
+            e.windowContent = content;
+            e.windowId = mainWindowId;
+        }
         if (parent != null && parent.kind == KIND_TABLE && parent.tableView != null) {
             e.tableParentId = parentId;
             e.tableCellHost = parent.tableView.addCellWidget(id, view);
@@ -622,7 +663,8 @@ final class NativeWidgets {
         } else {
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(0, 0);
             lp.gravity = Gravity.TOP | Gravity.LEFT;
-            content.addView(view, lp);
+            FrameLayout target = e.windowContent != null ? e.windowContent : content;
+            target.addView(view, lp);
         }
         if (!(view instanceof EditText) && kind != KIND_SELF_DRAWN) {
             attachFocusTracking(e, view);
@@ -713,6 +755,12 @@ final class NativeWidgets {
         }
         if (e.kind == KIND_TREE && e.treeView != null) {
             e.treeView.destroy();
+        }
+        if (e.kind == KIND_WINDOW && e.dialogWindow != null) {
+            clearPendingFocusForWindow(id);
+            e.dialogWindow.destroy();
+        } else {
+            clearPendingFocus(e);
         }
         if (e.selfDrawnView != null) {
             e.selfDrawnView.destroy();
@@ -1925,6 +1973,12 @@ final class NativeWidgets {
         if (e == null || e.view == content) {
             return;
         }
+        if (e.kind == KIND_WINDOW) {
+            if (e.dialogWindow != null) {
+                e.dialogWindow.setContentSizePx(width, height);
+            }
+            return;
+        }
         if (e.kind == KIND_RICH_TEXT_AREA && e.richInitialResetPending
                 && e.view instanceof EditText) {
             scheduleRichTextInitialReset(e, (EditText) e.view);
@@ -2449,6 +2503,79 @@ final class NativeWidgets {
         }
     }
 
+    private void armPendingFocus(final Entry e, final View target) {
+        if (e == null || target == null) {
+            return;
+        }
+        e.focusPending = true;
+        if (target.isAttachedToWindow()) {
+            if (e.focusRetryCount < 3) {
+                e.focusRetryCount++;
+                target.post(() -> {
+                    if (e.focusPending && entries.get(e.id) == e) {
+                        setFocus(e.id, true);
+                    }
+                });
+            }
+            return;
+        }
+        if (e.focusAttachListener != null) {
+            return;
+        }
+        final View.OnAttachStateChangeListener listener = new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(View v) {
+                v.removeOnAttachStateChangeListener(this);
+                if (e.focusAttachListener == this) {
+                    e.focusAttachListener = null;
+                }
+                if (!e.focusPending || entries.get(e.id) != e) {
+                    return;
+                }
+                // Attachment happens before the first layout pass; post so
+                // both attach and layout retries can apply focus exactly once.
+                v.post(() -> {
+                    if (e.focusPending && entries.get(e.id) == e) {
+                        setFocus(e.id, true);
+                    }
+                });
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(View v) {}
+        };
+        e.focusAttachListener = listener;
+        target.addOnAttachStateChangeListener(listener);
+    }
+
+    private void removeFocusAttachListener(Entry e) {
+        if (e == null || e.focusAttachListener == null) {
+            return;
+        }
+        View target = e.view != null ? focusTarget(e) : null;
+        if (target != null) {
+            target.removeOnAttachStateChangeListener(e.focusAttachListener);
+        }
+        e.focusAttachListener = null;
+    }
+
+    private void clearPendingFocus(Entry e) {
+        if (e == null) {
+            return;
+        }
+        e.focusPending = false;
+        e.focusRetryCount = 0;
+        removeFocusAttachListener(e);
+    }
+
+    void clearPendingFocusForWindow(long windowId) {
+        for (Entry entry : entries.values()) {
+            if (entry.windowId == windowId && entry.focusPending) {
+                clearPendingFocus(entry);
+            }
+        }
+    }
+
     void setFocus(long id, boolean focused) {
         Entry e = get(id);
         if (e == null || e.view == null || e.view == content) {
@@ -2458,15 +2585,28 @@ final class NativeWidgets {
         if (focused) {
             target.setFocusable(true);
             target.setFocusableInTouchMode(true);
+            if (e.dialogWindow != null && !target.isAttachedToWindow()) {
+                armPendingFocus(e, target);
+                return;
+            }
+            if (e.dialogWindow == null) {
+                clearPendingFocus(e);
+            } else {
+                removeFocusAttachListener(e);
+            }
             if (target.requestFocus()) {
+                clearPendingFocus(e);
                 host.onWidgetFocusChanged(target, true);
                 if (target instanceof EditText) {
                     showSoftKeyboard(target);
                 } else if (target instanceof SelfDrawnView) {
                     ((SelfDrawnView) target).showSoftKeyboard();
                 }
+            } else if (e.dialogWindow != null) {
+                armPendingFocus(e, target);
             }
         } else {
+            clearPendingFocus(e);
             if (target.hasFocus()) {
                 if (target instanceof EditText) {
                     hideSoftKeyboard(target);
@@ -2665,6 +2805,53 @@ final class NativeWidgets {
             e.view.setBackground(cloneDefault(e.defaultBackground));
         } else {
             e.view.setBackgroundColor(color);
+        }
+    }
+
+    void setWindowTitle(long id, String title) {
+        Entry e = get(id);
+        String value = title == null ? "" : title;
+        if (e != null && e.dialogWindow != null) {
+            e.dialogWindow.setTitle(value);
+        } else {
+            activity.setTitle(value);
+        }
+    }
+
+    long showDialogWindow(long id) {
+        Entry e = get(id);
+        if (e == null || e.dialogWindow == null) {
+            return 0L;
+        }
+        if (!e.dialogWindow.show()) {
+            clearPendingFocusForWindow(id);
+            return 0L;
+        }
+        applyPendingFocusForWindow(id);
+        e.dialogWindow.getContentView().post(() -> applyPendingFocusForWindow(id));
+        return pack(e.dialogWindow.getContentWidthPx(), e.dialogWindow.getContentHeightPx());
+    }
+
+    void dismissDialogWindow(long id) {
+        clearPendingFocusForWindow(id);
+        Entry e = get(id);
+        if (e != null && e.dialogWindow != null) {
+            e.dialogWindow.dismissProgrammatically();
+        }
+    }
+
+    void applyPendingFocusForWindow(long windowId) {
+        List<Long> pending = new ArrayList<>();
+        for (Entry entry : entries.values()) {
+            if (entry.windowId == windowId && entry.focusPending) {
+                pending.add(entry.id);
+            }
+        }
+        for (Long id : pending) {
+            Entry entry = entries.get(id);
+            if (entry != null && entry.focusPending) {
+                setFocus(id, true);
+            }
         }
     }
 

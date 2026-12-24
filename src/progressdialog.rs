@@ -45,10 +45,7 @@ impl ProgressDialog {
 
     /// Close the dialog. Returns whether the user had cancelled it.
     pub fn close(mut self) -> bool {
-        let cancelled = with_services(|s| s.progress_dialog_cancelled(self.id));
-        with_services(|s| {
-            s.progress_dialog_close(self.id);
-        });
+        let cancelled = with_services(|s| s.progress_dialog_close(self.id));
         self.id = 0;
         cancelled
     }

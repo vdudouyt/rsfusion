@@ -1,6 +1,7 @@
 package dev.rsfusion.android.host;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.os.Build;
@@ -38,6 +39,10 @@ public class HostActivity extends Activity {
     static native void nativeOnEvent(long session, long id, int type, int intArg,
                                      long longArg, double doubleArg, String text);
     static native void nativeOnContentResized(long session, int width, int height);
+    static native void nativeOnDialogResult(long session, long requestId, int code,
+                                            int intArg, long longArg, double doubleArg,
+                                            String text);
+    static native void nativeOnProgressCancelled(long session, long progressId);
     static native void nativeRequestStop(long session);
 
     @Override
@@ -197,6 +202,14 @@ public class HostActivity extends Activity {
     }
 
     @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (ui != null) {
+            ui.onActivityResult(requestCode, resultCode, data);
+        }
+    }
+
+    @Override
     protected void onDestroy() {
         if (ui != null) {
             ui.setConfigurationChangeDestroy(isChangingConfigurations());
@@ -207,6 +220,9 @@ public class HostActivity extends Activity {
             } catch (Throwable t) {
                 Log.w(TAG, "nativeRequestStop during destroy failed", t);
             }
+        }
+        if (ui != null) {
+            ui.dismissDialogsForTeardown();
         }
         super.onDestroy();
     }

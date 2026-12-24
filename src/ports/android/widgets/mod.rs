@@ -72,9 +72,7 @@ pub(super) fn apply(
     };
     match (prop, value) {
         (PropKind::Geometry, PropValue::Rect(rect)) => {
-            if kind != WidgetKind::Window {
-                apply_geometry(host, handle, *rect, backend.density());
-            }
+            apply_geometry(host, handle, *rect, backend.density());
             true
         }
         (PropKind::Visible, PropValue::Bool(visible)) => {
@@ -122,7 +120,7 @@ pub(super) fn apply(
             true
         }
         _ => match kind {
-            WidgetKind::Window => window::apply(host, prop, value),
+            WidgetKind::Window => window::apply(host, handle, prop, value),
             WidgetKind::Container => container::apply(host, handle, prop, value),
             WidgetKind::Button => button::apply(host, id, handle, prop, value),
             WidgetKind::Text => text::apply(host, id, handle, prop, value),

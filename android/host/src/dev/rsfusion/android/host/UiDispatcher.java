@@ -37,6 +37,36 @@ public final class UiDispatcher {
         }
     }
 
+    /**
+     * Queue a task on the main Looper without waiting, logging failures instead
+     * of propagating them to the (already returned) JNI caller. Used for
+     * fire-and-forget property updates; queries and lifecycle operations remain
+     * synchronous and FIFO-ordering guarantees they observe earlier updates.
+     */
+    public static void post(final Runnable task, final String what) {
+        if (isUiThread()) {
+            try {
+                task.run();
+            } catch (Throwable t) {
+                Log.e(TAG, "Java UI task failed: " + what, t);
+            }
+            return;
+        }
+        final Runnable guarded = new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    task.run();
+                } catch (Throwable t) {
+                    Log.e(TAG, "Java UI task failed: " + what, t);
+                }
+            }
+        };
+        if (!MAIN.post(guarded)) {
+            throw new IllegalStateException("failed to post " + what + " to Java UI thread");
+        }
+    }
+
     /** Queue a task on the main Looper after a delay. */
     public static void postDelayed(Runnable task, long delayMs) {
         if (!MAIN.postDelayed(task, delayMs)) {

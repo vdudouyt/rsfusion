@@ -288,6 +288,12 @@ pub(super) struct HostRuntime {
     pub(super) shared: Arc<SharedState>,
     pub(super) session: u64,
     pub(super) snapshot: bool,
+    /// Cached native SizeHint/MinSizeHint measurements per widget handle.
+    /// Android's measureViewPx ignores the query kind, so both hints share one
+    /// UI-thread roundtrip; entries are dropped when size-affecting content or
+    /// state changes. Without this, every layout pass across a dialog did a
+    /// blocking JNI roundtrip per widget on every keystroke.
+    measure_cache: Mutex<HashMap<u64, (i32, i32)>>,
 }
 
 impl HostRuntime {
@@ -311,6 +317,12 @@ impl HostRuntime {
         }
     }
 
+    pub(super) fn invalidate_measure(&self, handle: u64) {
+        if let Ok(mut cache) = self.measure_cache.lock() {
+            cache.remove(&handle);
+        }
+    }
+
     pub(super) fn create_view(
         &self,
         handle: u64,
@@ -329,13 +341,6 @@ impl HostRuntime {
                 ],
             )?
             .v()
-        })
-    }
-
-    pub(super) fn destroy_view(&self, handle: u64) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            env.call_method(ui, "destroyView", "(J)V", &[JValue::Long(handle as jlong)])?
-                .v()
         })
     }
 
@@ -512,6 +517,11 @@ impl HostRuntime {
     }
 
     pub(super) fn measure_view_px(&self, handle: u64, what: i32) -> Result<(i32, i32), String> {
+        if let Ok(cache) = self.measure_cache.lock() {
+            if let Some(&size) = cache.get(&handle) {
+                return Ok(size);
+            }
+        }
         let packed = self.jni_call(|env, ui| {
             env.call_method(
                 ui,
@@ -521,7 +531,25 @@ impl HostRuntime {
             )?
             .j()
         })?;
-        Ok(unpack_size(packed))
+        let size = unpack_size(packed);
+        if let Ok(mut cache) = self.measure_cache.lock() {
+            cache.insert(handle, size);
+        }
+        Ok(size)
+    }
+
+    pub(super) fn destroy_views(&self, handles: &[u64]) -> Result<(), String> {
+        if handles.is_empty() {
+            return Ok(());
+        }
+        let ids: Vec<jlong> = handles.iter().map(|handle| *handle as jlong).collect();
+        self.jni_call(|env, ui| {
+            let array = env.new_long_array(ids.len() as i32)?;
+            env.set_long_array_region(&array, 0, &ids)?;
+            let object: JObject = array.into();
+            env.call_method(ui, "destroyViews", "([J)V", &[JValue::Object(&object)])?
+                .v()
+        })
     }
 
     pub(super) fn notify_ready(&self) -> Result<(), String> {
@@ -1960,6 +1988,7 @@ pub(super) fn init(env: &mut JNIEnv, activity_ui: &JObject) -> Result<u64, Strin
         shared: Arc::new(SharedState::new(content_px)),
         session,
         snapshot,
+        measure_cache: Mutex::new(HashMap::new()),
     });
     let previous = with_registry(|registry| {
         let previous = if registry.current != 0 {

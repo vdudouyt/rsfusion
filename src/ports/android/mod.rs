@@ -476,7 +476,11 @@ impl AndroidBackend {
         }
     }
 
-    fn destroy_widget(&mut self, id: EltId) {
+    /// Remove backend bookkeeping for a destroyed node and return the Java
+    /// handle to destroy. Consecutive destroys are batched into one UI-thread
+    /// call by `push_updates`, so closing a dialog does not pay one blocking
+    /// JNI roundtrip per widget.
+    fn detach_widget(&mut self, id: EltId) -> Option<u64> {
         let was_window = self.kinds.get(&id) == Some(&WidgetKind::Window);
         let handle_before = self.id_to_handle.get(&id).copied();
         if let Some(host) = self.host.as_ref() {
@@ -529,18 +533,18 @@ impl AndroidBackend {
         self.image_states.remove(&id);
         self.scroll_bar_horizontal.remove(&id);
         self.unregister_widget(id);
-        if let Some(handle) = self.id_to_handle.remove(&id) {
+        let handle = self.id_to_handle.remove(&id);
+        if let Some(handle) = handle {
             self.handle_to_id.remove(&handle);
             if let Some(host) = self.host.as_ref() {
-                if let Err(err) = host.destroy_view(handle) {
-                    support::log_error(&format!("destroyView(handle {handle}) failed: {err}"));
-                }
+                host.invalidate_measure(handle);
             }
         }
         self.window_of.remove(&id);
         if self.root_id == Some(id) {
             self.root_id = self.window_stack.first().copied();
         }
+        handle
     }
 
     fn unregister_widget(&mut self, id: EltId) {
@@ -651,6 +655,27 @@ impl AndroidBackend {
         let Some(handle) = self.id_to_handle.get(&id).copied() else {
             return;
         };
+        let text_content_edit = prop == PropKind::Text
+            && matches!(
+                kind,
+                WidgetKind::TextField | WidgetKind::TextArea | WidgetKind::RichTextArea
+            );
+        if !text_content_edit
+            && !matches!(
+                prop,
+                PropKind::Geometry
+                    | PropKind::Visible
+                    | PropKind::Enabled
+                    | PropKind::FgColor
+                    | PropKind::BgColor
+                    | PropKind::Focus
+                    | PropKind::Tooltip
+            )
+        {
+            if let Some(host) = self.host.as_ref() {
+                host.invalidate_measure(handle);
+            }
+        }
         if let (PropKind::Visible, PropValue::Bool(visible)) = (&prop, &value) {
             self.set_widget_visible(id, *visible);
             return;
@@ -683,6 +708,26 @@ impl AndroidBackend {
     }
 
     fn fire_event(&mut self, id: EltId, event: Event) {
+        let kind = self.kinds.get(&id).copied();
+        let invalidates = match event {
+            Event::TextChanged(_) => !matches!(
+                kind,
+                Some(WidgetKind::TextField | WidgetKind::TextArea | WidgetKind::RichTextArea)
+            ),
+            Event::SelectionChanged(_)
+            | Event::CheckToggled(_)
+            | Event::ValueChanged(_)
+            | Event::ValueChangedFloat(_)
+            | Event::TabChanged(_) => true,
+            _ => false,
+        };
+        if invalidates {
+            if let (Some(host), Some(handle)) =
+                (self.host.as_ref(), self.id_to_handle.get(&id).copied())
+            {
+                host.invalidate_measure(handle);
+            }
+        }
         let Some(handler) = self.event_handler.as_mut() else {
             return;
         };
@@ -865,12 +910,30 @@ impl Drop for AndroidBackend {
 
 impl Services for AndroidBackend {
     fn push_updates(&mut self, updates: Vec<InboundUpdate>) {
-        for update in updates {
+        let mut updates = updates.into_iter().peekable();
+        while let Some(update) = updates.next() {
             match update {
                 InboundUpdate::Create { id, parent, kind } => {
                     self.create_widget(id, parent, kind);
                 }
-                InboundUpdate::Destroy { id } => self.destroy_widget(id),
+                InboundUpdate::Destroy { id } => {
+                    let mut handles = Vec::new();
+                    if let Some(handle) = self.detach_widget(id) {
+                        handles.push(handle);
+                    }
+                    while matches!(updates.peek(), Some(InboundUpdate::Destroy { .. })) {
+                        if let Some(InboundUpdate::Destroy { id }) = updates.next() {
+                            if let Some(handle) = self.detach_widget(id) {
+                                handles.push(handle);
+                            }
+                        }
+                    }
+                    if let Some(host) = self.host.as_ref() {
+                        if let Err(err) = host.destroy_views(&handles) {
+                            support::log_error(&format!("destroyViews failed: {err}"));
+                        }
+                    }
+                }
                 InboundUpdate::SetProp {
                     id,
                     prop: (kind, value),

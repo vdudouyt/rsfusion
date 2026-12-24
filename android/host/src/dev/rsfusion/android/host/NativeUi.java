@@ -611,9 +611,24 @@ public final class NativeUi {
         }, "destroyView(" + id + ")");
     }
 
+    /** Destroy several views in one UI-thread task (dialog teardown). */
+    public void destroyViews(final long[] ids) {
+        if (ids == null || ids.length == 0) {
+            return;
+        }
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                for (long id : ids) {
+                    destroyView(id);
+                }
+            }
+        }, "destroyViews");
+    }
+
     public void setGeometryPx(final long id, final int x, final int y,
                               final int width, final int height) {
-        UiDispatcher.runSync(new Runnable() {
+        UiDispatcher.post(new Runnable() {
             @Override
             public void run() {
                 widgets.setGeometryPx(id, x, y, width, height);
@@ -640,7 +655,7 @@ public final class NativeUi {
     }
 
     public void setText(final long id, final String text) {
-        UiDispatcher.runSync(new Runnable() {
+        UiDispatcher.post(new Runnable() {
             @Override
             public void run() {
                 widgets.setText(id, text);
@@ -759,7 +774,7 @@ public final class NativeUi {
     }
 
     public void setRows(final long id, final String[][] rows) {
-        UiDispatcher.runSync(new Runnable() {
+        UiDispatcher.post(new Runnable() {
             @Override
             public void run() {
                 widgets.setRows(id, rows);

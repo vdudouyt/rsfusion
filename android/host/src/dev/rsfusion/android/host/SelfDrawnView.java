@@ -1110,6 +1110,11 @@ final class SelfDrawnView extends View {
         return super.onKeyUp(keyCode, event);
     }
 
+    /** Whether the shadow editor currently has an active IME composing span. */
+    boolean isComposing() {
+        return composing && composingStart >= 0 && composingEnd >= 0;
+    }
+
     @Override
     public boolean onCheckIsTextEditor() {
         return !destroyed && isEnabled();

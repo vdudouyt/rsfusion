@@ -12,6 +12,7 @@ import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.util.Log;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewParent;
 import android.widget.Button;
@@ -20,6 +21,9 @@ import android.widget.FrameLayout;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -48,6 +52,8 @@ public final class NativeUi {
     private final NativeTheme theme;
     private final NativeWidgets widgets;
     private final NativeDialogs dialogs;
+    private final NativeShortcuts shortcuts;
+    private final NativeToolbar toolbar;
     private final float density;
 
     private volatile int contentWidthPx;
@@ -62,6 +68,10 @@ public final class NativeUi {
     private View focusedView;
     private boolean focusCheckScheduled;
     private final Map<Long, PendingProgressUpdate> pendingProgressUpdates = new ConcurrentHashMap<>();
+    /** Last focused native view per window (main/dialog), preserved across modal windows. */
+    private final Map<Long, View> lastFocusedByWindow = new HashMap<>();
+    /** Active native window stack: main base plus nested dialog windows. */
+    private final List<Long> windowStack = new ArrayList<>();
 
     private static final class PendingProgressUpdate {
         volatile long value;
@@ -86,6 +96,8 @@ public final class NativeUi {
         this.density = theme.density;
         this.widgets = new NativeWidgets(this, activity, content, theme);
         this.dialogs = new NativeDialogs(this, activity, theme);
+        this.shortcuts = new NativeShortcuts();
+        this.toolbar = new NativeToolbar(this, activity, root, content, theme);
     }
 
     void setSnapshotName(String name) {
@@ -116,7 +128,7 @@ public final class NativeUi {
 
     /** Update the cached content-area size; called on the UI thread. */
     void updateContentSize(int width, int height) {
-        if (width <= 0 || height <= 0) {
+        if (hostFinished || width <= 0 || height <= 0) {
             return;
         }
         boolean changed = width != contentWidthPx || height != contentHeightPx;
@@ -171,6 +183,33 @@ public final class NativeUi {
         }
     }
 
+    void dispatchShortcut(long targetHandle, boolean menuAction, String action) {
+        dispatchEvent(NativeWidgets.EVENT_SHORTCUT_TRIGGERED, targetHandle,
+                menuAction ? 1 : 0, 0L, 0.0, action == null ? "" : action);
+    }
+
+    View getFocusedView() {
+        return focusedView;
+    }
+
+    boolean dispatchMainKeyEvent(KeyEvent event) {
+        if (hostFinished) {
+            return false;
+        }
+        long mainHandle = widgets.mainWindowHandle();
+        if (mainHandle == 0L) {
+            return false;
+        }
+        return shortcuts.dispatch(mainHandle, event, widgets, this);
+    }
+
+    boolean dispatchDialogKeyEvent(long windowHandle, KeyEvent event) {
+        if (hostFinished) {
+            return false;
+        }
+        return shortcuts.dispatch(windowHandle, event, widgets, this);
+    }
+
     void dispatchDialogResult(long requestId, int code, int intArg, long longArg,
                              double doubleArg, String text) {
         if (hostFinished) {
@@ -209,9 +248,36 @@ public final class NativeUi {
         }
     }
 
+    void onWindowCreated(long windowHandle) {
+        if (!UiDispatcher.isUiThread() || windowHandle == 0L) {
+            return;
+        }
+        windowStack.remove(windowHandle);
+        windowStack.add(windowHandle);
+    }
+
+    void onDialogWindowShown(long windowId) {
+        if (!hostFinished && UiDispatcher.isUiThread()) {
+            shortcuts.clearConsumedKeys();
+        }
+    }
+
     void onDialogWindowDismissed(long windowId) {
         if (!hostFinished && UiDispatcher.isUiThread()) {
+            shortcuts.clearConsumedKeys();
             widgets.clearPendingFocusForWindow(windowId);
+        }
+    }
+
+    void onHostPause() {
+        if (UiDispatcher.isUiThread()) {
+            shortcuts.clearConsumedKeys();
+        }
+    }
+
+    void onHostFocusLost() {
+        if (UiDispatcher.isUiThread()) {
+            shortcuts.clearConsumedKeys();
         }
     }
 
@@ -219,6 +285,7 @@ public final class NativeUi {
     void dismissDialogsForTeardown() {
         if (UiDispatcher.isUiThread()) {
             clearPendingProgressUpdates();
+            shortcuts.clear();
             dialogs.dismissAll();
         }
     }
@@ -261,10 +328,87 @@ public final class NativeUi {
             return;
         }
         focusedView = null;
+        long main = widgets.mainWindowHandle();
+        if (main != 0L) {
+            lastFocusedByWindow.remove(main);
+        }
         if (root != null) {
             root.setFocusable(true);
             root.setFocusableInTouchMode(true);
             root.requestFocus();
+        }
+        requestEnsureFocusedVisible();
+    }
+
+    /** Clear focus after an edit finishes, staying inside the owning window. */
+    void clearFocusForView(View view) {
+        if (!UiDispatcher.isUiThread()) {
+            return;
+        }
+        long window = widgets.windowHandleForView(view);
+        if (focusedView == view) {
+            focusedView = null;
+        }
+        if (window != 0L && widgets.isMainWindowHandle(window)) {
+            clearFocusToRoot();
+            return;
+        }
+        if (window != 0L) {
+            lastFocusedByWindow.remove(window);
+        }
+        requestEnsureFocusedVisible();
+    }
+
+    private long windowHandleForFocusView(View view) {
+        if (view == null) {
+            return 0L;
+        }
+        long window = widgets.windowHandleForView(view);
+        if (window != 0L) {
+            return window;
+        }
+        window = widgets.windowHandleForUntrackedView(view);
+        if (window != 0L) {
+            return window;
+        }
+        if (root != null && isSelfOrAncestor(root, view)) {
+            return widgets.mainWindowHandle();
+        }
+        return 0L;
+    }
+
+    private boolean isValidViewForWindow(View view, long windowHandle) {
+        if (view == null || windowHandle == 0L) {
+            return false;
+        }
+        long widget = widgets.focusedWidgetHandle(view);
+        if (widget != 0L) {
+            return widgets.widgetWindowHandle(widget) == windowHandle;
+        }
+        long untrackedWindow = widgets.windowHandleForUntrackedView(view);
+        if (untrackedWindow != 0L) {
+            return untrackedWindow == windowHandle;
+        }
+        return widgets.isMainWindowHandle(windowHandle)
+                && root != null && isSelfOrAncestor(root, view);
+    }
+
+    void clearSavedFocusForView(View view) {
+        if (!UiDispatcher.isUiThread() || view == null) {
+            return;
+        }
+        long window = windowHandleForFocusView(view);
+        if (window != 0L) {
+            View saved = lastFocusedByWindow.get(window);
+            if (saved != null && (saved == view
+                    || isSelfOrAncestor(view, saved)
+                    || isSelfOrAncestor(saved, view))) {
+                lastFocusedByWindow.remove(window);
+            }
+        }
+        if (focusedView == view
+                || (focusedView != null && isSelfOrAncestor(view, focusedView))) {
+            focusedView = null;
         }
         requestEnsureFocusedVisible();
     }
@@ -275,8 +419,78 @@ public final class NativeUi {
         }
         if (hasFocus) {
             focusedView = view;
+            long window = windowHandleForFocusView(view);
+            if (window != 0L) {
+                if (isValidViewForWindow(view, window)) {
+                    lastFocusedByWindow.put(window, view);
+                } else {
+                    lastFocusedByWindow.remove(window);
+                }
+            }
         } else if (focusedView == view) {
+            // Keep lastFocusedByWindow: a modal dialog may momentarily take
+            // window focus and the widget must be restored when it closes.
             focusedView = null;
+        }
+        requestEnsureFocusedVisible();
+    }
+
+    private boolean restoreWindowFocus(long windowHandle) {
+        View target = lastFocusedByWindow.get(windowHandle);
+        if (target == null) {
+            return false;
+        }
+        if (!isValidViewForWindow(target, windowHandle)
+                || !target.isAttachedToWindow() || !target.isShown() || !target.isEnabled()) {
+            lastFocusedByWindow.remove(windowHandle);
+            return false;
+        }
+        View targetRoot = target.getRootView();
+        View current = targetRoot == null ? null : targetRoot.findFocus();
+        if (current != null && current != target && current != root && current.isFocused()
+                && isValidViewForWindow(current, windowHandle)) {
+            // A newer real focus already owns this window (for example an
+            // untracked toolbar control); never clobber it.
+            lastFocusedByWindow.put(windowHandle, current);
+            focusedView = current;
+            requestEnsureFocusedVisible();
+            return true;
+        }
+        if (target.requestFocus()) {
+            focusedView = target;
+            requestEnsureFocusedVisible();
+            return true;
+        }
+        return false;
+    }
+
+    private void onWindowDestroyed(long windowHandle, boolean wasMain) {
+        if (windowHandle != 0L) {
+            windowStack.remove(windowHandle);
+            lastFocusedByWindow.remove(windowHandle);
+        }
+        if (wasMain) {
+            focusedView = null;
+            return;
+        }
+        // Restore the previous top window (outer dialog, or main when no
+        // dialog remains). Only fall back to root focus for the main window.
+        long previous = 0L;
+        if (!windowStack.isEmpty()) {
+            previous = windowStack.get(windowStack.size() - 1);
+        } else {
+            previous = widgets.mainWindowHandle();
+        }
+        if (previous != 0L && restoreWindowFocus(previous)) {
+            return;
+        }
+        focusedView = null;
+        if (previous == 0L || widgets.isMainWindowHandle(previous)) {
+            if (root != null) {
+                root.setFocusable(true);
+                root.setFocusableInTouchMode(true);
+                root.requestFocus();
+            }
         }
         requestEnsureFocusedVisible();
     }
@@ -373,6 +587,9 @@ public final class NativeUi {
             @Override
             public void run() {
                 View view = viewOf(id);
+                boolean wasWindow = widgets.isWindowHandle(id);
+                long windowHandle = wasWindow ? id : widgets.widgetWindowHandle(id);
+                boolean wasMainWindow = widgets.isMainWindowHandle(windowHandle);
                 boolean lostFocus = focusedView != null
                         && (focusedView == view
                         || isSelfOrAncestor(view, focusedView)
@@ -381,8 +598,14 @@ public final class NativeUi {
                     focusedView = null;
                 }
                 widgets.destroyView(id);
-                if (lostFocus) {
-                    clearFocusToRoot();
+                if (wasWindow) {
+                    onWindowDestroyed(windowHandle, wasMainWindow);
+                } else if (lostFocus) {
+                    if (wasMainWindow || windowHandle == 0L) {
+                        clearFocusToRoot();
+                    } else if (!restoreWindowFocus(windowHandle)) {
+                        requestEnsureFocusedVisible();
+                    }
                 }
             }
         }, "destroyView(" + id + ")");
@@ -477,6 +700,62 @@ public final class NativeUi {
                 widgets.setSelection(id, indices);
             }
         }, "setSelection(" + id + ")");
+    }
+
+    public void setWindowShortcuts(final long windowHandle, final long rootHandle,
+                                   final String[] keys, final int[] mods,
+                                   final String[] actions) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                shortcuts.setWindowBindings(windowHandle, rootHandle, keys, mods, actions);
+            }
+        }, "setWindowShortcuts(" + windowHandle + ")");
+    }
+
+    public void setToolbarShortcuts(final long windowHandle, final long rootHandle,
+                                    final String[] keys, final int[] mods,
+                                    final String[] actions) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                shortcuts.setToolbarBindings(windowHandle, rootHandle, keys, mods, actions);
+            }
+        }, "setToolbarShortcuts(" + windowHandle + ")");
+    }
+
+    public void setWidgetShortcuts(final long targetHandle, final String[] keys,
+                                   final int[] mods, final String[] actions) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                shortcuts.setWidgetBindings(targetHandle, keys, mods, actions);
+            }
+        }, "setWidgetShortcuts(" + targetHandle + ")");
+    }
+
+    public void installToolbar(final long rootHandle, final String label,
+                               final boolean bottom, final String[] labels,
+                               final String[] actions, final String[] tooltips,
+                               final boolean[] separators, final boolean[] enabled,
+                               final boolean[] checked, final boolean[] hasChecked,
+                               final byte[][] icons) {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                toolbar.install(rootHandle, label, bottom, labels, actions, tooltips,
+                        separators, enabled, checked, hasChecked, icons);
+            }
+        }, "installToolbar");
+    }
+
+    public void removeToolbar() {
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                toolbar.removeToolbar();
+            }
+        }, "removeToolbar");
     }
 
     public void setRows(final long id, final String[][] rows) {
@@ -715,6 +994,17 @@ public final class NativeUi {
                 widgets.setWindowTitle(id, title);
             }
         }, "setWindowTitle(" + id + ")");
+    }
+
+    public long setDialogRequestedSize(final long id, final int widthPx, final int heightPx) {
+        final long[] result = new long[1];
+        UiDispatcher.runSync(new Runnable() {
+            @Override
+            public void run() {
+                result[0] = widgets.setDialogRequestedSize(id, widthPx, heightPx);
+            }
+        }, "setDialogRequestedSize(" + id + ")");
+        return result[0];
     }
 
     public long showDialog(final long id) {
@@ -1183,10 +1473,14 @@ public final class NativeUi {
         hostFinished = true;
         Log.i(TAG, "RSFUSION_FINISH_HOST session=" + sessionId);
         focusedView = null;
+        lastFocusedByWindow.clear();
+        windowStack.clear();
         if (content != null) {
             content.setTranslationY(0f);
         }
         clearPendingProgressUpdates();
+        shortcuts.clear();
+        toolbar.clear();
         dialogs.dismissAll();
         widgets.clearAll();
         content.removeAllViews();

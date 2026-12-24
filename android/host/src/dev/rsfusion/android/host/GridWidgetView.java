@@ -157,7 +157,10 @@ abstract class GridWidgetView extends FrameLayout {
         setWillNotDraw(false);
         setClipChildren(true);
         setClipToPadding(true);
-        setFocusable(false);
+        setFocusable(true);
+        setFocusableInTouchMode(true);
+        setOnFocusChangeListener((v, hasFocus) ->
+                host.onWidgetFocusChanged(v, hasFocus));
         setContentDescription(description);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
         setAccessibilityDelegate(new View.AccessibilityDelegate() {
@@ -1006,6 +1009,9 @@ abstract class GridWidgetView extends FrameLayout {
         int action = event.getActionMasked();
         switch (action) {
             case MotionEvent.ACTION_DOWN: {
+                if (!hasFocus()) {
+                    requestFocus();
+                }
                 if (activePointerId == INVALID_POINTER) {
                     abortFling();
                     activePointerId = event.getPointerId(0);

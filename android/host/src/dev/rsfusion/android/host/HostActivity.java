@@ -7,6 +7,7 @@ import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -187,6 +188,30 @@ public class HostActivity extends Activity {
             ui.markNativeStarted();
         } catch (Throwable t) {
             Log.e(TAG, "RSFUSION_START_FAILED nativeStart", t);
+        }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (ui != null && ui.dispatchMainKeyEvent(event)) {
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (ui != null) {
+            ui.onHostPause();
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus && ui != null) {
+            ui.onHostFocusLost();
         }
     }
 

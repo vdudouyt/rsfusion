@@ -119,34 +119,10 @@ pub(super) fn clear() {
     // their backend pointers, so stale commands become no-ops until release.
 }
 
-/// Parse the portable toolbar/menu shortcut spelling (`"Ctrl+O"`,
-/// `"Alt+F4"`, `"Shift+Z"`, `"Meta+Q"`) into the same key/modifier pair used by
-/// view shortcuts. `Ctrl`/`Cmd`/`Command`/`Meta` map onto the portable Ctrl bit
-/// (UIKit Command), matching the AppKit port.
+/// Parse the portable toolbar/menu shortcut spelling via the shared parser
+/// (escaped-plus handling and Shift/Meta aliases match Android).
 pub(crate) fn parse_shortcut_spec(text: &str) -> Option<(Key, Modifiers)> {
-    let text = text.trim();
-    if text.is_empty() {
-        return None;
-    }
-    let mut parts: Vec<&str> = text.split('+').collect();
-    let key_text = if parts.len() > 1 && parts.last() == Some(&"") {
-        parts.pop();
-        parts.pop();
-        "+"
-    } else {
-        parts.pop()?
-    };
-    let key = Key::parse(key_text.trim())?;
-    let mut mods = Modifiers::default();
-    for part in parts {
-        match part.trim() {
-            "Ctrl" | "Control" | "Cmd" | "Command" | "Meta" => mods.ctrl = true,
-            "Alt" | "Option" => mods.alt = true,
-            "Shift" => mods.shift = true,
-            _ => {}
-        }
-    }
-    Some((key, mods))
+    crate::shortcut::parse_spec(text)
 }
 
 fn key_modifier_flags(mods: Modifiers) -> UIKeyModifierFlags {

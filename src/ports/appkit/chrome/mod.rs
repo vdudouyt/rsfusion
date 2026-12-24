@@ -180,41 +180,17 @@ pub(super) struct KeyEquivalent {
 /// can display it as the usual unshifted glyph while the Shift bit carries the
 /// actual modifier.
 pub(super) fn parse_key_equivalent(text: &str) -> Option<KeyEquivalent> {
-    let text = text.trim();
-    if text.is_empty() {
-        return None;
-    }
-
-    let mut parts: Vec<&str> = text.split('+').collect();
-    // `"Ctrl++"` splits into ["Ctrl", "", ""]: the trailing plus is the key,
-    // not an empty segment.
-    let key_text = if parts.len() > 1 && parts.last() == Some(&"") {
-        parts.pop();
-        parts.pop();
-        "+"
-    } else {
-        parts.pop()?
-    };
-    let key = Key::parse(key_text)?;
-
+    let (key, mods) = crate::shortcut::parse_spec(text)?;
     let mut modifiers = NSEventModifierFlags::empty();
-    for part in parts {
-        match part.trim() {
-            "Ctrl" | "Control" | "Cmd" | "Command" | "Meta" => {
-                modifiers.insert(NSEventModifierFlags::Command);
-            }
-            "Alt" | "Option" => {
-                modifiers.insert(NSEventModifierFlags::Option);
-            }
-            "Shift" => {
-                modifiers.insert(NSEventModifierFlags::Shift);
-            }
-            // Unknown modifier names are ignored, as Qt's portable parser
-            // does; the key itself is what routes the action.
-            _ => {}
-        }
+    if mods.ctrl {
+        modifiers.insert(NSEventModifierFlags::Command);
     }
-
+    if mods.alt {
+        modifiers.insert(NSEventModifierFlags::Option);
+    }
+    if mods.shift {
+        modifiers.insert(NSEventModifierFlags::Shift);
+    }
     Some(KeyEquivalent {
         key: key_equivalent_string(key),
         modifiers,

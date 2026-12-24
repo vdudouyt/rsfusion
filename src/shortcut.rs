@@ -135,6 +135,59 @@ pub fn keys_match(declared: Key, pressed: Key) -> bool {
     }
 }
 
+/// Parse a toolbar/menu shortcut spelling (`"Ctrl+O"`, `"Alt+F4"`,
+/// `"Shift+2"`, `"Ctrl+Shift++"`) into a portable key/modifier pair.
+///
+/// Modifier aliases mirror the iOS toolbar parser: `Ctrl`, `Control`, `Cmd`,
+/// `Command` and `Meta` all map onto the portable Ctrl bit (Android physical
+/// Meta remains an extra modifier in matching and blocks a match); `Alt` and
+/// `Option` map to Alt; `Shift` maps to Shift. Unknown modifier tokens are
+/// ignored for this Chrome spec grammar, while malformed trailing separators
+/// (`"Ctrl+"`, `"Ctrl+Shift+"`) return `None`.
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+pub(crate) fn parse_spec(text: &str) -> Option<(Key, Modifiers)> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let (mods_text, key_text) = if text == "+" {
+        ("", "+")
+    } else if let Some(prefix) = text.strip_suffix("++") {
+        (prefix, "+")
+    } else if let Some(index) = text.rfind('+') {
+        (&text[..index], &text[index + 1..])
+    } else {
+        ("", text)
+    };
+    let key_text = key_text.trim();
+    if key_text.is_empty() {
+        return None;
+    }
+    let key = Key::parse(key_text).or_else(|| {
+        if key_text.eq_ignore_ascii_case("Space") {
+            Some(Key::Char(' '))
+        } else {
+            None
+        }
+    })?;
+    let mut mods = Modifiers::default();
+    if !mods_text.trim().is_empty() {
+        for part in mods_text.split('+') {
+            let token = part.trim();
+            if token.is_empty() {
+                return None;
+            }
+            match token {
+                "Ctrl" | "Control" | "Cmd" | "Command" | "Meta" => mods.ctrl = true,
+                "Alt" | "Option" => mods.alt = true,
+                "Shift" => mods.shift = true,
+                _ => {}
+            }
+        }
+    }
+    Some((key, mods))
+}
+
 /// Deterministic precedence for two candidate widget-shortcut targets on the
 /// same focus ancestry chain: an exact target wins, otherwise the deeper
 /// (descendant) target wins. Used by the Win32 port when several shortcut
@@ -267,5 +320,53 @@ mod tests {
     fn enter_and_keypad_enter_parse_to_the_same_key() {
         assert_eq!(Key::parse("Enter"), Some(Key::Enter));
         assert_eq!(Key::parse("Return"), Some(Key::Enter));
+    }
+
+    #[test]
+    fn toolbar_specs_handle_escaped_plus_and_reject_trailing_plus() {
+        assert_eq!(parse_spec("+"), Some((Key::Char('+'), Modifiers::default())));
+        assert_eq!(
+            parse_spec("Ctrl++"),
+            Some((Key::Char('+'), Modifiers::parse("Ctrl")))
+        );
+        assert_eq!(
+            parse_spec("Ctrl+Shift++"),
+            Some((Key::Char('+'), Modifiers::parse("Ctrl|Shift")))
+        );
+        assert_eq!(parse_spec("Ctrl+"), None);
+        assert_eq!(parse_spec("Ctrl+Shift+"), None);
+        assert_eq!(parse_spec("Ctrl+O"), Some((Key::Char('O'), Modifiers::parse("Ctrl"))));
+    }
+
+    #[test]
+    fn toolbar_specs_capture_shifted_character_intent() {
+        // `Shift+2` names the physical/base key; Android resolves its key event
+        // unicode to '@'. `Shift+@` names the resulting character explicitly.
+        assert_eq!(
+            parse_spec("Shift+2"),
+            Some((Key::Char('2'), Modifiers::parse("Shift")))
+        );
+        assert_eq!(
+            parse_spec("Shift+@"),
+            Some((Key::Char('@'), Modifiers::parse("Shift")))
+        );
+        assert_eq!(
+            parse_spec("Shift+="),
+            Some((Key::Char('='), Modifiers::parse("Shift")))
+        );
+        assert_eq!(
+            parse_spec("Shift++"),
+            Some((Key::Char('+'), Modifiers::parse("Shift")))
+        );
+        assert_eq!(
+            parse_spec("Ctrl+Shift++"),
+            Some((Key::Char('+'), Modifiers::parse("Ctrl|Shift")))
+        );
+        assert_eq!(parse_spec("Ctrl+++"), None);
+        assert_eq!(parse_spec("Ctrl+Shift+++"), None);
+        assert_eq!(
+            parse_spec("Meta+Q"),
+            Some((Key::Char('Q'), Modifiers::parse("Ctrl")))
+        );
     }
 }

@@ -11,6 +11,7 @@ import android.os.Build;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
@@ -48,7 +49,6 @@ final class NativeDialogWindow {
     private final ViewTreeObserver.OnGlobalLayoutListener globalLayoutListener;
     private boolean globalLayoutInstalled = false;
     private boolean shown = false;
-    private boolean shownOnce = false;
     private boolean dismissing = false;
     private boolean destroyed = false;
     private boolean cancelNotified = false;
@@ -61,12 +61,26 @@ final class NativeDialogWindow {
     private int lastWidth = 0;
     private int lastHeight = 0;
 
+    private final class KeyDialog extends Dialog {
+        KeyDialog(Context context) {
+            super(context);
+        }
+
+        @Override
+        public boolean dispatchKeyEvent(KeyEvent event) {
+            if (!destroyed && host.dispatchDialogKeyEvent(handle, event)) {
+                return true;
+            }
+            return super.dispatchKeyEvent(event);
+        }
+    }
+
     NativeDialogWindow(NativeUi host, Activity activity, NativeTheme theme, long handle) {
         this.host = host;
         this.activity = activity;
         this.theme = theme;
         this.handle = handle;
-        this.dialog = new Dialog(activity);
+        this.dialog = new KeyDialog(activity);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         wrapper = new LinearLayout(activity);
         wrapper.setOrientation(LinearLayout.VERTICAL);
@@ -348,17 +362,18 @@ final class NativeDialogWindow {
         wrapper.requestLayout();
     }
 
-    void setContentSizePx(int width, int height) {
-        // Once the dialog is on screen, Rust root geometry reflects the
-        // currently clamped/reflowed content size. Keep the original desired
-        // size so hiding the IME or rotating back can expand the dialog again.
-        if (shownOnce) {
-            return;
-        }
+    void setRequestedContentSizePx(int width, int height) {
         desiredWidth = Math.max(1, width);
         desiredHeight = Math.max(1, height);
         applyClampedContentSize();
         wrapper.requestLayout();
+        if (shown) {
+            Window window = dialog.getWindow();
+            if (window != null) {
+                window.setLayout(ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+            }
+        }
     }
 
     boolean show() {
@@ -371,13 +386,13 @@ final class NativeDialogWindow {
         try {
             dialog.show();
             shown = true;
-            shownOnce = true;
             Window window = dialog.getWindow();
             if (window != null) {
                 window.setLayout(ViewGroup.LayoutParams.WRAP_CONTENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT);
             }
             applyClampedContentSize();
+            host.onDialogWindowShown(handle);
             installGlobalLayoutListener();
             wrapper.post(() -> {
                 if (!shown || destroyed) {

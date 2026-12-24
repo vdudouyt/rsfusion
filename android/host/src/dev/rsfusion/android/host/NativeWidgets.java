@@ -128,6 +128,7 @@ final class NativeWidgets {
     static final int EVENT_CONTEXT_MENU_REQUEST = 23;
     static final int EVENT_WINDOW_CANCELLED = 24;
     static final int EVENT_WINDOW_RESIZED = 25;
+    static final int EVENT_SHORTCUT_TRIGGERED = 26;
 
     // Shared grid property codes with src/ports/android/support.rs.
     static final int GRID_PROP_HEADER = 0;
@@ -342,6 +343,90 @@ final class NativeWidgets {
         return e == null ? null : e.view;
     }
 
+    long mainWindowHandle() {
+        return mainWindowId;
+    }
+
+    boolean isWindowHandle(long id) {
+        Entry e = get(id);
+        return e != null && e.kind == KIND_WINDOW;
+    }
+
+    boolean isMainWindowHandle(long windowHandle) {
+        return windowHandle != 0L && windowHandle == mainWindowId;
+    }
+
+    long windowHandleForView(View view) {
+        if (view == null) {
+            return 0L;
+        }
+        long widget = focusedWidgetHandle(view);
+        return widget == 0L ? 0L : widgetWindowHandle(widget);
+    }
+
+    long windowHandleForUntrackedView(View view) {
+        if (view == null) {
+            return 0L;
+        }
+        for (Entry entry : entries.values()) {
+            if (entry.kind == KIND_WINDOW && entry.view != null
+                    && isSelfOrAncestorView(entry.view, view)) {
+                return entry.windowId;
+            }
+        }
+        return 0L;
+    }
+
+    long focusedWidgetHandle(View focused) {
+        if (focused == null) {
+            return 0L;
+        }
+        Entry best = null;
+        int bestDepth = -1;
+        for (Entry entry : entries.values()) {
+            if (entry.kind == KIND_WINDOW || entry.view == null) {
+                continue;
+            }
+            boolean matches = entry.view == focused
+                    || focusTarget(entry) == focused
+                    || isSelfOrAncestorView(entry.view, focused);
+            if (!matches) {
+                continue;
+            }
+            int depth = entryDepth(entry);
+            if (depth > bestDepth) {
+                best = entry;
+                bestDepth = depth;
+            }
+        }
+        return best == null ? 0L : best.id;
+    }
+
+    private int entryDepth(Entry entry) {
+        int depth = 0;
+        long parent = entry.parentId;
+        int guard = 0;
+        while (parent != 0L && guard++ < 512) {
+            Entry p = entries.get(parent);
+            if (p == null) {
+                break;
+            }
+            depth++;
+            parent = p.parentId;
+        }
+        return depth;
+    }
+
+    long parentWidgetHandle(long handle) {
+        Entry e = get(handle);
+        return e == null ? 0L : e.parentId;
+    }
+
+    long widgetWindowHandle(long handle) {
+        Entry e = get(handle);
+        return e == null ? 0L : e.windowId;
+    }
+
     View getView(long id) {
         Entry e = get(id);
         return e == null ? null : e.view;
@@ -422,6 +507,7 @@ final class NativeWidgets {
                 e.mainWindow = true;
                 e.defaultBackground = cloneDefault(content.getBackground());
                 entries.put(id, e);
+                host.onWindowCreated(id);
                 return;
             }
             NativeDialogWindow dialogWindow =
@@ -432,6 +518,7 @@ final class NativeWidgets {
             e.dialogWindow = dialogWindow;
             e.defaultBackground = cloneDefault(e.view.getBackground());
             entries.put(id, e);
+            host.onWindowCreated(id);
             return;
         }
         Entry e = new Entry();
@@ -1506,7 +1593,7 @@ final class NativeWidgets {
         commitSpinText(e, isDouble);
         hideSoftKeyboard(field);
         field.clearFocus();
-        host.clearFocusToRoot();
+        host.clearFocusForView(field);
     }
 
     private void hideSoftKeyboard(View view) {
@@ -1974,9 +2061,9 @@ final class NativeWidgets {
             return;
         }
         if (e.kind == KIND_WINDOW) {
-            if (e.dialogWindow != null) {
-                e.dialogWindow.setContentSizePx(width, height);
-            }
+            // Dialog desired content size is driven explicitly by the Rust
+            // layout hint (setDialogRequestedSize) so clamps do not overwrite
+            // the natural size used after IME/content changes.
             return;
         }
         if (e.kind == KIND_RICH_TEXT_AREA && e.richInitialResetPending
@@ -2607,6 +2694,7 @@ final class NativeWidgets {
             }
         } else {
             clearPendingFocus(e);
+            host.clearSavedFocusForView(target);
             if (target.hasFocus()) {
                 if (target instanceof EditText) {
                     hideSoftKeyboard(target);
@@ -2816,6 +2904,15 @@ final class NativeWidgets {
         } else {
             activity.setTitle(value);
         }
+    }
+
+    long setDialogRequestedSize(long id, int widthPx, int heightPx) {
+        Entry e = get(id);
+        if (e == null || e.dialogWindow == null) {
+            return pack(Math.max(1, widthPx), Math.max(1, heightPx));
+        }
+        e.dialogWindow.setRequestedContentSizePx(widthPx, heightPx);
+        return pack(e.dialogWindow.getContentWidthPx(), e.dialogWindow.getContentHeightPx());
     }
 
     long showDialogWindow(long id) {

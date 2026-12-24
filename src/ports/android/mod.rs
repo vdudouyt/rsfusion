@@ -24,6 +24,7 @@
 //! and have the same guards. No Rust panic may unwind across JNI.
 
 mod bridge;
+mod chrome;
 mod dialogs;
 mod support;
 mod widgets;
@@ -243,6 +244,8 @@ pub struct AndroidBackend {
     main_window: Option<EltId>,
     next_dialog_request: u64,
     next_progress_dialog_id: u64,
+    widget_shortcuts: HashMap<EltId, Vec<crate::shortcut::Shortcut>>,
+    window_shortcuts: HashMap<EltId, (EltId, Vec<crate::shortcut::Shortcut>)>,
     quitting: bool,
 }
 
@@ -298,6 +301,8 @@ impl AndroidBackend {
             main_window: None,
             next_dialog_request: 1,
             next_progress_dialog_id: 1,
+            widget_shortcuts: HashMap::new(),
+            window_shortcuts: HashMap::new(),
             quitting: false,
         }
     }
@@ -371,6 +376,44 @@ impl AndroidBackend {
         }
     }
 
+    fn push_widget_shortcuts(&self, id: EltId) {
+        let Some(host) = self.host.as_ref() else {
+            return;
+        };
+        let Some(handle) = self.id_to_handle.get(&id).copied() else {
+            return;
+        };
+        let empty: Vec<crate::shortcut::Shortcut> = Vec::new();
+        let shortcuts = self.widget_shortcuts.get(&id).unwrap_or(&empty);
+        if let Err(err) = host.set_widget_shortcuts(handle, shortcuts) {
+            support::log_warn(&format!("setWidgetShortcuts(handle {handle}) failed: {err}"));
+        }
+    }
+
+    fn push_window_shortcuts(&self, window: EltId) {
+        let Some(host) = self.host.as_ref() else {
+            return;
+        };
+        let Some(window_handle) = self.id_to_handle.get(&window).copied() else {
+            return;
+        };
+        let empty: Vec<crate::shortcut::Shortcut> = Vec::new();
+        let (root, shortcuts) = match self.window_shortcuts.get(&window) {
+            Some((root, shortcuts)) => (*root, shortcuts.as_slice()),
+            None => (window, empty.as_slice()),
+        };
+        let root_handle = self
+            .id_to_handle
+            .get(&root)
+            .copied()
+            .unwrap_or(window_handle);
+        if let Err(err) = host.set_window_shortcuts(window_handle, root_handle, shortcuts) {
+            support::log_warn(&format!(
+                "setWindowShortcuts(window {window_handle}) failed: {err}"
+            ));
+        }
+    }
+
     fn create_widget(&mut self, id: EltId, parent: Option<EltId>, kind: WidgetKind) {
         let handle = self.next_handle;
         self.next_handle = self.next_handle.saturating_add(1);
@@ -435,7 +478,37 @@ impl AndroidBackend {
 
     fn destroy_widget(&mut self, id: EltId) {
         let was_window = self.kinds.get(&id) == Some(&WidgetKind::Window);
+        let handle_before = self.id_to_handle.get(&id).copied();
+        if let Some(host) = self.host.as_ref() {
+            if self.widget_shortcuts.remove(&id).is_some() {
+                if let Some(handle) = handle_before {
+                    if let Err(err) = host.set_widget_shortcuts(handle, &[]) {
+                        support::log_warn(&format!(
+                            "clear widget shortcuts(handle {handle}) failed: {err}"
+                        ));
+                    }
+                }
+            }
+        } else {
+            self.widget_shortcuts.remove(&id);
+        }
         if was_window {
+            self.window_shortcuts.remove(&id);
+            if let (Some(host), Some(handle)) = (self.host.as_ref(), handle_before) {
+                if let Err(err) = host.set_window_shortcuts(handle, handle, &[]) {
+                    support::log_warn(&format!(
+                        "clear window shortcuts(handle {handle}) failed: {err}"
+                    ));
+                }
+            }
+            if self.main_window == Some(id) {
+                if let Some(host) = self.host.as_ref() {
+                    let _ = host.remove_toolbar();
+                    if let Some(handle) = handle_before {
+                        let _ = host.set_toolbar_shortcuts(handle, handle, &[]);
+                    }
+                }
+            }
             if let Some(modal) = self
                 .modals
                 .iter_mut()
@@ -736,6 +809,15 @@ impl AndroidBackend {
                         self.window_resized(id, width_px, height_px);
                     }
                 }
+                NativeEvent::ShortcutTriggered(handle, menu_action, action) => {
+                    if let Some(id) = self.active_event_target(handle) {
+                        if menu_action {
+                            self.fire_event(id, Event::MenuAction(action));
+                        } else {
+                            self.fire_event(id, Event::Shortcut(action));
+                        }
+                    }
+                }
                 NativeEvent::OpenUrl(url) => {
                     crate::open_url(&url);
                 }
@@ -820,8 +902,13 @@ impl Services for AndroidBackend {
                         }
                     }
                 }
-                InboundUpdate::SetShortcuts { .. } => {
-                    // Hardware keyboard shortcuts are not part of slice 0.
+                InboundUpdate::SetShortcuts { id, shortcuts } => {
+                    if shortcuts.is_empty() {
+                        self.widget_shortcuts.remove(&id);
+                    } else {
+                        self.widget_shortcuts.insert(id, shortcuts);
+                    }
+                    self.push_widget_shortcuts(id);
                 }
             }
         }
@@ -1011,6 +1098,35 @@ impl Services for AndroidBackend {
         android_font_metrics(font)
     }
 
+    fn prepare_window_content_size(
+        &self,
+        root: EltId,
+        desired: (i32, i32),
+    ) -> Option<(i32, i32)> {
+        let entry = self.windows.get(&root)?;
+        if !entry.is_dialog {
+            return None;
+        }
+        let handle = self.id_to_handle.get(&root).copied()?;
+        let host = self.host.as_ref()?;
+        let width_px = support::dp_to_px(desired.0.max(1), self.density);
+        let height_px = support::dp_to_px(desired.1.max(1), self.density);
+        match host.set_dialog_requested_size(handle, width_px, height_px) {
+            Ok((w_px, h_px)) if w_px > 0 && h_px > 0 => {
+                let w = support::px_to_dp_floor(w_px as f64, self.density).max(1);
+                let h = support::px_to_dp_floor(h_px as f64, self.density).max(1);
+                Some((w, h))
+            }
+            Ok(_) => Some((desired.0.max(1), desired.1.max(1))),
+            Err(err) => {
+                support::log_warn(&format!(
+                    "setDialogRequestedSize(handle {handle}) failed: {err}"
+                ));
+                Some((desired.0.max(1), desired.1.max(1)))
+            }
+        }
+    }
+
     fn content_size(&self) -> Option<(i32, i32)> {
         let top = *self.window_stack.last()?;
         let entry = self.windows.get(&top)?;
@@ -1146,13 +1262,145 @@ impl Services for AndroidBackend {
         }
     }
 
-    fn install_shortcuts(&mut self, _root: EltId, _shortcuts: &[crate::shortcut::Shortcut]) {}
+    fn install_shortcuts(&mut self, root: EltId, shortcuts: &[crate::shortcut::Shortcut]) {
+        let window = self.window_stack.last().copied().unwrap_or(root);
+        if shortcuts.is_empty() {
+            self.window_shortcuts.remove(&window);
+        } else {
+            self.window_shortcuts.insert(window, (root, shortcuts.to_vec()));
+        }
+        self.push_window_shortcuts(window);
+    }
 
-    fn install_menu_bar(&mut self, _root: EltId, _entries: &[crate::menu::MenuBarEntry]) {}
+    fn install_menu_bar(&mut self, _root: EltId, _entries: &[crate::menu::MenuBarEntry]) {
+        // Android has no application menu bar, matching the iOS no-op.
+    }
 
-    fn install_tool_bar(&mut self, _root: EltId, _config: &crate::toolbar::ToolBarConfig) {}
+    fn install_tool_bar(&mut self, root: EltId, config: &crate::toolbar::ToolBarConfig) {
+        let Some(root_handle) = self.id_to_handle.get(&root).copied() else {
+            support::log_warn("install_tool_bar skipped: main window handle missing");
+            return;
+        };
+        let window_handle = self
+            .main_window
+            .and_then(|window| self.id_to_handle.get(&window).copied())
+            .unwrap_or(root_handle);
+        let Some(host) = self.host.as_ref() else {
+            return;
+        };
+        if config.hidden {
+            if let Err(err) = host.remove_toolbar() {
+                support::log_warn(&format!("removeToolbar failed: {err}"));
+            }
+            if let Err(err) = host.set_toolbar_shortcuts(window_handle, root_handle, &[]) {
+                support::log_warn(&format!("clear toolbar shortcuts failed: {err}"));
+            }
+            return;
+        }
 
-    fn install_tray_icon(&mut self, _root: EltId, _config: &crate::tray::TrayIconConfig) {}
+        let bottom = config.position.trim().eq_ignore_ascii_case("bottom");
+        let mut labels: Vec<String> = Vec::new();
+        let mut actions: Vec<String> = Vec::new();
+        let mut tooltips: Vec<String> = Vec::new();
+        let mut separators: Vec<bool> = Vec::new();
+        let mut enabled: Vec<bool> = Vec::new();
+        let mut checked: Vec<bool> = Vec::new();
+        let mut has_checked: Vec<bool> = Vec::new();
+        let mut icons: Vec<Option<&'static [u8]>> = Vec::new();
+        let mut toolbar_shortcuts: Vec<chrome::ToolbarShortcut> = Vec::new();
+        let mut has_item = false;
+        for item in &config.items {
+            if item.separator {
+                labels.push(String::new());
+                actions.push(String::new());
+                tooltips.push(String::new());
+                separators.push(true);
+                enabled.push(false);
+                checked.push(false);
+                has_checked.push(false);
+                icons.push(None);
+                continue;
+            }
+            let has_action = item.action.as_deref().is_some_and(|name| !name.is_empty());
+            if item.label.is_empty()
+                && !has_action
+                && item.icon.is_none()
+                && item.tooltip.is_none()
+                && item.shortcut.is_none()
+                && item.checked.is_none()
+            {
+                continue;
+            }
+            has_item = true;
+            let enabled_row = has_action && item.children.is_empty();
+            let action = item.action.clone().unwrap_or_default();
+            labels.push(item.label.clone());
+            actions.push(action.clone());
+            tooltips.push(item.tooltip.clone().unwrap_or_default());
+            separators.push(false);
+            enabled.push(enabled_row);
+            let has_checked_row = item.checked.is_some();
+            checked.push(has_checked_row && item.checked == Some(true));
+            has_checked.push(has_checked_row);
+            let icon = item
+                .icon
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .and_then(crate::icon::icon_bytes);
+            icons.push(icon);
+            if enabled_row {
+                if let Some((key, mods)) = item
+                    .shortcut
+                    .as_deref()
+                    .and_then(chrome::parse_shortcut_spec)
+                {
+                    toolbar_shortcuts.push(chrome::ToolbarShortcut {
+                        key,
+                        mods,
+                        action,
+                    });
+                }
+            }
+        }
+        if !has_item {
+            if let Err(err) = host.remove_toolbar() {
+                support::log_warn(&format!("removeToolbar failed: {err}"));
+            }
+            if let Err(err) = host.set_toolbar_shortcuts(window_handle, root_handle, &[]) {
+                support::log_warn(&format!("clear toolbar shortcuts failed: {err}"));
+            }
+            return;
+        }
+        match host.install_toolbar(
+            root_handle,
+            &config.label,
+            bottom,
+            &labels,
+            &actions,
+            &tooltips,
+            &separators,
+            &enabled,
+            &checked,
+            &has_checked,
+            &icons,
+        ) {
+            Ok(()) => {
+                if let Err(err) =
+                    host.set_toolbar_shortcuts(window_handle, root_handle, &toolbar_shortcuts)
+                {
+                    support::log_warn(&format!("set toolbar shortcuts failed: {err}"));
+                }
+            }
+            Err(err) => {
+                support::log_error(&format!("installToolbar failed: {err}"));
+                let _ = host.set_toolbar_shortcuts(window_handle, root_handle, &[]);
+            }
+        }
+    }
+
+    fn install_tray_icon(&mut self, _root: EltId, _config: &crate::tray::TrayIconConfig) {
+        // Android has no system tray, matching the iOS no-op.
+    }
 
     fn quit(&mut self) {
         if self.quitting {

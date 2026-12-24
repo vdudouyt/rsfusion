@@ -51,6 +51,7 @@ pub(super) enum NativeEvent {
     ContextMenuRequest(u64, Option<usize>, Option<i32>, Option<i32>),
     WindowCancelled(u64),
     WindowResized(u64, i32, i32),
+    ShortcutTriggered(u64, bool, String),
     Input(u64, crate::input::InputEvent),
     OpenUrl(String),
     Resize,
@@ -463,6 +464,28 @@ impl HostRuntime {
         })
     }
 
+    pub(super) fn set_dialog_requested_size(
+        &self,
+        handle: u64,
+        width_px: i32,
+        height_px: i32,
+    ) -> Result<(i32, i32), String> {
+        let packed = self.jni_call(|env, ui| {
+            env.call_method(
+                ui,
+                "setDialogRequestedSize",
+                "(JII)J",
+                &[
+                    JValue::Long(handle as jlong),
+                    JValue::Int(width_px),
+                    JValue::Int(height_px),
+                ],
+            )?
+            .j()
+        })?;
+        Ok(unpack_size(packed))
+    }
+
     pub(super) fn show_dialog(&self, handle: u64) -> Result<(i32, i32), String> {
         let packed = self.jni_call(|env, ui| {
             env.call_method(
@@ -792,6 +815,190 @@ impl HostRuntime {
             )?
             .v()
         })
+    }
+
+    fn call_shortcut_bindings(
+        &self,
+        method: &str,
+        first_handle: u64,
+        second_handle: Option<u64>,
+        entries: &[(String, i32, String)],
+    ) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            let keys_vec: Vec<String> = entries.iter().map(|(key, _, _)| key.clone()).collect();
+            let actions_vec: Vec<String> =
+                entries.iter().map(|(_, _, action)| action.clone()).collect();
+            let keys = jni_string_array(env, &keys_vec)?;
+            let actions = jni_string_array(env, &actions_vec)?;
+            let mods_vec: Vec<jint> = entries.iter().map(|(_, mods, _)| *mods).collect();
+            let mods_arr = env.new_int_array(mods_vec.len() as i32)?;
+            if !mods_vec.is_empty() {
+                env.set_int_array_region(&mods_arr, 0, &mods_vec)?;
+            }
+            let mods: JObject = mods_arr.into();
+            match second_handle {
+                Some(second) => env
+                    .call_method(
+                        ui,
+                        method,
+                        "(JJ[Ljava/lang/String;[I[Ljava/lang/String;)V",
+                        &[
+                            JValue::Long(first_handle as jlong),
+                            JValue::Long(second as jlong),
+                            JValue::Object(&keys),
+                            JValue::Object(&mods),
+                            JValue::Object(&actions),
+                        ],
+                    )?
+                    .v(),
+                None => env
+                    .call_method(
+                        ui,
+                        method,
+                        "(J[Ljava/lang/String;[I[Ljava/lang/String;)V",
+                        &[
+                            JValue::Long(first_handle as jlong),
+                            JValue::Object(&keys),
+                            JValue::Object(&mods),
+                            JValue::Object(&actions),
+                        ],
+                    )?
+                    .v(),
+            }
+        })
+    }
+
+    pub(super) fn set_window_shortcuts(
+        &self,
+        window_handle: u64,
+        root_handle: u64,
+        shortcuts: &[crate::shortcut::Shortcut],
+    ) -> Result<(), String> {
+        let entries: Vec<(String, i32, String)> = shortcuts
+            .iter()
+            .map(|shortcut| {
+                (
+                    super::chrome::key_wire(shortcut.key),
+                    super::chrome::mods_bits(shortcut.mods),
+                    shortcut.action.clone().unwrap_or_default(),
+                )
+            })
+            .collect();
+        self.call_shortcut_bindings(
+            "setWindowShortcuts",
+            window_handle,
+            Some(root_handle),
+            &entries,
+        )
+    }
+
+    pub(super) fn set_toolbar_shortcuts(
+        &self,
+        window_handle: u64,
+        root_handle: u64,
+        shortcuts: &[super::chrome::ToolbarShortcut],
+    ) -> Result<(), String> {
+        let entries: Vec<(String, i32, String)> = shortcuts
+            .iter()
+            .map(|shortcut| {
+                (
+                    super::chrome::key_wire(shortcut.key),
+                    super::chrome::mods_bits(shortcut.mods),
+                    shortcut.action.clone(),
+                )
+            })
+            .collect();
+        self.call_shortcut_bindings(
+            "setToolbarShortcuts",
+            window_handle,
+            Some(root_handle),
+            &entries,
+        )
+    }
+
+    pub(super) fn set_widget_shortcuts(
+        &self,
+        target_handle: u64,
+        shortcuts: &[crate::shortcut::Shortcut],
+    ) -> Result<(), String> {
+        let entries: Vec<(String, i32, String)> = shortcuts
+            .iter()
+            .filter_map(|shortcut| {
+                shortcut.action.as_ref().map(|action| {
+                    (
+                        super::chrome::key_wire(shortcut.key),
+                        super::chrome::mods_bits(shortcut.mods),
+                        action.clone(),
+                    )
+                })
+            })
+            .collect();
+        self.call_shortcut_bindings("setWidgetShortcuts", target_handle, None, &entries)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn install_toolbar(
+        &self,
+        root_handle: u64,
+        label: &str,
+        bottom: bool,
+        labels: &[String],
+        actions: &[String],
+        tooltips: &[String],
+        separators: &[bool],
+        enabled: &[bool],
+        checked: &[bool],
+        has_checked: &[bool],
+        icons: &[Option<&'static [u8]>],
+    ) -> Result<(), String> {
+        self.jni_call(|env, ui| {
+            let label_value = env.new_string(label)?;
+            let label_obj: JObject = label_value.into();
+            let labels_obj = jni_string_array(env, labels)?;
+            let actions_obj = jni_string_array(env, actions)?;
+            let tooltips_obj = jni_string_array(env, tooltips)?;
+            let separators_obj = jni_boolean_array(env, separators)?;
+            let enabled_obj = jni_boolean_array(env, enabled)?;
+            let checked_obj = jni_boolean_array(env, checked)?;
+            let has_checked_obj = jni_boolean_array(env, has_checked)?;
+            let icon_array = env.new_object_array(
+                icons.len() as i32,
+                "[B",
+                JObject::null(),
+            )?;
+            for (index, icon) in icons.iter().enumerate() {
+                if let Some(bytes) = icon {
+                    let arr = env.byte_array_from_slice(bytes)?;
+                    let obj: JObject = arr.into();
+                    env.set_object_array_element(&icon_array, index as i32, &obj)?;
+                    env.delete_local_ref(obj)?;
+                }
+            }
+            let icons_obj: JObject = icon_array.into();
+            env.call_method(
+                ui,
+                "installToolbar",
+                "(JLjava/lang/String;Z[Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;[Z[Z[Z[Z[[B)V",
+                &[
+                    JValue::Long(root_handle as jlong),
+                    JValue::Object(&label_obj),
+                    JValue::Bool(bottom as u8),
+                    JValue::Object(&labels_obj),
+                    JValue::Object(&actions_obj),
+                    JValue::Object(&tooltips_obj),
+                    JValue::Object(&separators_obj),
+                    JValue::Object(&enabled_obj),
+                    JValue::Object(&checked_obj),
+                    JValue::Object(&has_checked_obj),
+                    JValue::Object(&icons_obj),
+                ],
+            )?
+            .v()
+        })
+    }
+
+    pub(super) fn remove_toolbar(&self) -> Result<(), String> {
+        self.jni_call(|env, ui| env.call_method(ui, "removeToolbar", "()V", &[])?.v())
     }
 
     pub(super) fn show_msgbox_dialog(
@@ -1633,6 +1840,31 @@ fn take_java_exception(env: &mut JNIEnv, err: jni::errors::Error) -> String {
     message
 }
 
+fn jni_string_array<'local>(
+    env: &mut JNIEnv<'local>,
+    values: &[String],
+) -> jni::errors::Result<JObject<'local>> {
+    let array = env.new_object_array(values.len() as i32, "java/lang/String", JObject::null())?;
+    for (index, value) in values.iter().enumerate() {
+        let string = env.new_string(value)?;
+        env.set_object_array_element(&array, index as i32, &string)?;
+        env.delete_local_ref(string)?;
+    }
+    Ok(array.into())
+}
+
+fn jni_boolean_array<'local>(
+    env: &mut JNIEnv<'local>,
+    values: &[bool],
+) -> jni::errors::Result<JObject<'local>> {
+    let bools: Vec<jboolean> = values.iter().map(|flag| *flag as jboolean).collect();
+    let array = env.new_boolean_array(bools.len() as i32)?;
+    if !bools.is_empty() {
+        env.set_boolean_array_region(&array, 0, &bools)?;
+    }
+    Ok(array.into())
+}
+
 fn unpack_size(packed: jlong) -> (i32, i32) {
     let bits = packed as u64;
     ((bits >> 32) as u32 as i32, bits as u32 as i32)
@@ -2005,6 +2237,11 @@ pub(super) fn handle_event(
         }
         24 => NativeEvent::WindowCancelled(handle),
         25 => NativeEvent::WindowResized(handle, int_arg, long_arg as i32),
+        26 => NativeEvent::ShortcutTriggered(
+            handle,
+            int_arg != 0,
+            text.unwrap_or_default(),
+        ),
         other => {
             support::log_warn(&format!("unknown Android widget event code {other}"));
             return;

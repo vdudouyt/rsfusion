@@ -783,14 +783,7 @@ pub(crate) fn layout_area(
         ),
         None => (min_content_w, min_content_h),
     };
-    if let Some((w, h)) = backend.content_size() {
-        // The size the window really has wins. In particular a QMainWindow's
-        // central widget is its client area *minus the menu bar*, which the
-        // declared `minheight=` counts as part of the window; taking the max
-        // here would lay content out 20px beyond the bottom of the window.
-        return (w, h);
-    }
-    match view.window_config() {
+    let desired = match view.window_config() {
         Some(cfg) => (
             if cfg.width > 0 {
                 cfg.width.max(min_w)
@@ -804,7 +797,18 @@ pub(crate) fn layout_area(
             },
         ),
         None => (nat_w, nat_h),
+    };
+    if let Some((w, h)) = backend.prepare_window_content_size(root, desired) {
+        return (w, h);
     }
+    if let Some((w, h)) = backend.content_size() {
+        // The size the window really has wins. In particular a QMainWindow's
+        // central widget is its client area *minus the menu bar*, which the
+        // declared `minheight=` counts as part of the window; taking the max
+        // here would lay content out 20px beyond the bottom of the window.
+        return (w, h);
+    }
+    desired
 }
 
 fn compute_and_push_layout(

@@ -47,6 +47,9 @@ final class TabBarView extends HorizontalScrollView {
             setPadding(dp(16), 0, dp(16), 0);
             setClickable(true);
             setFocusable(true);
+            setFocusableInTouchMode(true);
+            setOnFocusChangeListener((v, hasFocus) ->
+                    host.onWidgetFocusChanged(v, hasFocus));
             setContentDescription(text);
             try {
                 TypedValue tv = new TypedValue();
@@ -76,6 +79,7 @@ final class TabBarView extends HorizontalScrollView {
                 if (!TabBarView.this.isEnabled() || !isEnabled()) {
                     return;
                 }
+                requestFocus();
                 onTabClicked(index);
             });
         }
@@ -130,6 +134,10 @@ final class TabBarView extends HorizontalScrollView {
         setClipToPadding(false);
         setMinimumHeight(dp(48));
         setContentDescription("Tabs");
+        setFocusable(true);
+        setFocusableInTouchMode(true);
+        setOnFocusChangeListener((v, hasFocus) ->
+                host.onWidgetFocusChanged(v, hasFocus));
 
         row = new LinearLayout(context);
         row.setOrientation(LinearLayout.HORIZONTAL);

@@ -157,6 +157,16 @@ pub trait Services {
     /// one, so a modal dialog reports its own. `None` until the window is on
     /// screen and has a real size, in which case the declared size is used.
     fn content_size(&self) -> Option<(i32, i32)>;
+    /// Optional platform hook for windows whose native chrome clamps a
+    /// requested content size (Android modal dialog windows). Return the actual
+    /// usable content size after applying `desired` to the native window.
+    fn prepare_window_content_size(
+        &self,
+        _root: EltId,
+        _desired: (i32, i32),
+    ) -> Option<(i32, i32)> {
+        None
+    }
     fn wake(&self);
     /// A `Send + Sync` wake handle for a worker thread. Unlike [`wake`](Self::wake),
     /// which runs on the UI thread and may inspect the backend, this handle only

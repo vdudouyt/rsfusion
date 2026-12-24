@@ -9,10 +9,10 @@
 //!   queue (`bridge::SharedState`) and wake this thread's condition variable.
 //!   `run_event_loop` drains that queue and dispatches events into the active
 //!   view/tree on the Rust thread, exactly like the desktop ports.
-//! - The same event pump is deliberately separable from the main loop: a later
-//!   slice can block in `exec_modal` waiting on a modal result while still
-//!   calling the pump for incoming events. The Java UI thread stays responsive
-//!   because Java callbacks never wait on Rust.
+//! - The event pump is deliberately separable from the main loop: `exec_modal`
+//!   blocks waiting on a modal result while still calling the pump for incoming
+//!   events. The Java UI thread stays responsive because Java callbacks never
+//!   wait on Rust.
 //!
 //! Geometry is carried in density-independent units (dp) by the shared layout
 //! engine. The port converts dp to pixels when applying geometry and converts
@@ -222,8 +222,8 @@ pub struct AndroidBackend {
     theme: crate::theme::Theme,
     event_handler: Option<Box<dyn FnMut(&mut AndroidBackend, EltId, Event)>>,
     /// Backend-assigned ids handed to Java. Using a fresh handle per node avoids
-    /// colliding node numbers between the main tree and future dialog trees,
-    /// and keeps Java callbacks from ever carrying a Rust pointer.
+    /// colliding node numbers between the main tree and dialog trees, and keeps
+    /// Java callbacks from ever carrying a Rust pointer.
     id_to_handle: HashMap<EltId, u64>,
     handle_to_id: HashMap<u64, EltId>,
     kinds: HashMap<EltId, WidgetKind>,
@@ -669,9 +669,9 @@ impl AndroidBackend {
         if widgets::apply(self, id, handle, kind, prop, &value) {
             return;
         }
-        // Properties not yet implemented by the slice-0 widget set (icons,
-        // tooltips, alignment, …) are accepted as no-ops; later slices extend
-        // the widget modules without changing the bridge or runner.
+        // Widget properties not handled by `widgets::apply` are accepted as
+        // no-ops so new props do not require bridge or runner changes; core
+        // geometry/visibility/enabled fallthroughs are still reported below.
         if matches!(
             prop,
             PropKind::Geometry | PropKind::Visible | PropKind::Enabled
@@ -718,9 +718,9 @@ impl AndroidBackend {
         }
     }
 
-    /// Dispatch one batch of queued native events. Split out so a future modal
-    /// loop can pump events while waiting for a dialog response without
-    /// duplicating the main event loop.
+    /// Dispatch one batch of queued native events. Shared by the main event
+    /// loop and `exec_modal`, which pumps events while waiting for a dialog
+    /// response without duplicating the main loop.
     fn pump_batch(&mut self, batch: bridge::EventBatch) {
         if batch.quit {
             self.quitting = true;

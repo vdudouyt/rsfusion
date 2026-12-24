@@ -83,11 +83,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *       again returning a stable local directory path. SAF does not display
  *       the supplied title; copies are bounded by a depth/document limit and
  *       reject duplicate/cyclic document ids.</li>
- *   <li>{@code save_file} mirrors the iOS deviation: SAF does not yield a
- *       future writable destination path after the dialog closes, so a unique
- *       empty file is atomically created in the app's external Documents (or
- *       fallback app directory) and its path returned; the caller writes to
- *       it afterwards.</li>
+ *   <li>{@code save_file} mirrors the iOS deviation: SAF does not provide a
+ *       writable local destination path, so a unique empty file is atomically
+ *       created in the app's external Documents (or fallback app directory)
+ *       and its path returned; the caller writes to it afterwards.</li>
  *   <li>Mobile submenus are not flattened: like iOS, submenu parents appear as
  *       disabled rows and their children remain inaccessible in the flat
  *       context-menu picker.</li>

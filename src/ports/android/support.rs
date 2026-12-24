@@ -287,8 +287,8 @@ pub(super) fn color_rgb(color: Color) -> Option<(u8, u8, u8)> {
     }
 }
 
-/// Fallback hints in dp for widgets not yet backed by a real Android view (or
-/// one that reports no measurement). Mirrors the iOS port's table.
+/// Fallback hints in dp for widgets with no native measurement (or not backed
+/// by a native Android view). Mirrors the iOS port's table.
 pub(super) fn fallback_query(kind: Option<WidgetKind>, what: QueryKind) -> (i32, i32) {
     match what {
         QueryKind::SizeHint => match kind {

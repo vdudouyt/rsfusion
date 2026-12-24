@@ -3,7 +3,7 @@
 RSFusion is a **native look-and-feel** reactive GUI framework for Rust.
 For defining the views, it puts an emphasis on the compact XUL-inspired XML dialect - so think of it like a statically-typed compiled dialect of XUL with Angular-like data binding capabilities.
 
-When rendering the widgets, it **actually** uses the underlying OS libraries instead of mocking them: [WinAPI](https://crates.io/crates/winapi) on Windows, [AppKit](https://crates.io/crates/objc2-app-kit) on macOS, and a minimal subset of Qt5 on Linux (which we consider a **lingua franca** tookit of the Linux world UIs, among with GTK).
+When rendering the widgets, it **actually** uses the underlying OS libraries instead of mocking them: [WinAPI](https://crates.io/crates/winapi) on Windows, [AppKit](https://crates.io/crates/objc2-app-kit) on macOS, a minimal subset of Qt5 on Linux (which we consider a **lingua franca** toolkit of the Linux world UIs, alongside GTK), native Android framework widgets through a minimal Java host + JNI harness on Android, and UIKit on iOS.
 
 ## Getting started
 
@@ -169,9 +169,16 @@ Declared as non-visual root-level `<Shortcut>` entries:
 `key` is a character or a named key (`Escape`, `Enter`, `F1`…`F12`, arrows, etc.);
 `mods` is optional (`Ctrl`, `Shift`, `Alt`, combinable with `|`).
 
+On Android, shortcuts require a hardware keyboard. `mods="Ctrl"` matches the
+physical Ctrl key (toolbar/menu shortcut specs accept `Meta`/`Cmd` as portable
+aliases that map to Ctrl, but a physical Meta modifier prevents matching),
+active IME composition/marked text takes precedence over shortcut matching, and
+`Escape` maps to Android's Back key. Back cancels native/modal dialogs when no
+shortcut consumes it.
+
 ## Menu bars & tray icons
 
-A top menu bar uses `<MenuBar>` with nested `<Menu label="…">`:
+On desktop ports, a top menu bar uses `<MenuBar>` with nested `<Menu label="…">`:
 
 ```xml
 <MenuBar>
@@ -181,6 +188,11 @@ A top menu bar uses `<MenuBar>` with nested `<Menu label="…">`:
     </Menu>
 </MenuBar>
 ```
+
+On Android and iOS there is no native application menu bar or system tray:
+`<MenuBar>` and `<TrayIcon>` are accepted as documented no-ops. Use `<ToolBar>`
+(supported as native main-window chrome on Android) or in-view controls for
+those actions.
 
 A toolbar and a tray icon reuse the same menu-entry vocabulary:
 
@@ -239,6 +251,14 @@ colour and font pickers, file choosers, message boxes and progress windows.
 They are opened by calling a function and use the platform's native dialog
 where one exists.
 
+On Android the standard dialogs are native `AlertDialog`-based dialogs; the
+colour and font pickers are custom pickers built from native `AlertDialog`
+controls, and custom `<Dialog>` views use native Android `Dialog` windows. The
+Rust core waits for a result on its own thread while the Java UI thread remains
+responsive. In snapshot mode (used by `scripts/android-run.sh`), blocking
+dialogs, context menus, and file pickers are skipped and return their default
+values (while `msgbox` logs its message) so the main view can be captured.
+
 ### `rsfusion::inputdialog::text`
 
 <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom modal prompt (STATIC + EDIT) | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSAlert + NSTextField / NSSecureTextField | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QInputDialog::getText
@@ -285,6 +305,10 @@ Opens the native colour chooser seeded with `initial`; `show(initial)` is an
 alias. `Color::Inherit` has no concrete value and is seeded as black on Qt5 and
 AppKit. Returns `None` when cancelled.
 
+On Android this is a custom native `AlertDialog` picker with preset colours,
+RGB sliders, a hex value, and a preview; Android has no platform colour-chooser
+intent that returns a `Color`.
+
 ### `rsfusion::fontdialog::pick`
 
 <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> ChooseFontW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSAlert + NSFontManager controls | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QFontDialog::getFont
@@ -295,6 +319,10 @@ Opens the native font chooser seeded with `initial`; `show(initial)` is an
 alias. The returned [`Font`](crate::types::Font) carries `family`, `point_size`,
 `bold`, `italic`, `underline` and `strikeout`. Returns `None` when cancelled.
 
+On Android this is a custom native `AlertDialog` picker with family presets,
+point-size field/slider, bold/italic/underline/strikeout toggles, and a live
+preview.
+
 ### `rsfusion::filedialog::open_file`
 
 <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> GetOpenFileNameW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSOpenPanel | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QFileDialog::getOpenFileName
@@ -303,6 +331,10 @@ alias. The returned [`Font`](crate::types::Font) carries `family`, `point_size`,
 
 Opens a file chooser. `filter` is the customary Qt-style string with
 `;;`-separated groups. Returns the chosen path, or `None` when cancelled.
+
+On Android this uses the Storage Access Framework (`ACTION_OPEN_DOCUMENT`) and
+asynchronously copies the picked document into the app cache, returning a
+stable local `PathBuf`; SAF does not display the `title` argument.
 
 ### `rsfusion::filedialog::save_file`
 
@@ -313,6 +345,13 @@ Opens a file chooser. `filter` is the customary Qt-style string with
 Opens a save chooser. `filter` uses the same `;;`-separated syntax as
 `open_file`. Returns the chosen path, or `None` when cancelled.
 
+On Android, mirroring the iOS sandbox deviation, SAF does not provide a
+writable local destination path. The call atomically reserves a unique empty
+writable file in this fallback order: the app's external app-specific Documents
+directory, the app external files root, then the app internal files directory;
+it returns that path, and you write the saved data there after the call
+returns.
+
 ### `rsfusion::filedialog::pick_directory`
 
 <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> SHBrowseForFolderW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSOpenPanel (directories only) | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QFileDialog::getExistingDirectory
@@ -321,6 +360,11 @@ Opens a save chooser. `filter` uses the same `;;`-separated syntax as
 
 Opens a directory chooser. Returns the chosen directory, or `None` when
 cancelled.
+
+On Android this uses the Storage Access Framework directory picker
+(`ACTION_OPEN_DOCUMENT_TREE`) and copies the picked document tree into the app
+cache, returning a stable local directory `PathBuf`. SAF does not display
+`title`; the copy is bounded and rejects duplicate/cyclic document ids.
 
 ### `rsfusion::msgbox::show`
 
@@ -352,6 +396,18 @@ label, polls for cancellation, and closes the dialog; dropping it also closes
 the dialog. The operation driving it should yield regularly: the Qt5 and AppKit
 implementations pump their native event queues from `set_value`, while Win32
 updates the control directly and handles input through the normal message loop.
+
+On Android, `ProgressDialog` is a modeless native `AlertDialog` containing a
+native `ProgressBar` and label. When cancelable, Cancel/Back marks it cancelled;
+it is also dismissed on host teardown. `set_value`/`set_label` updates are
+asynchronous and coalesced on the Java UI thread: the first update is posted
+immediately, while subsequent updates drain at most every 16 ms, so fast loops
+can skip intermediate values and must yield regularly to let the UI thread
+process input and render. On a slow or software-rendered emulator, a loop that
+sleeps briefly between updates (for example the `progress_dialog_demo` 100×10 ms
+loop) can take several seconds (~7–8 s observed) instead of about 1 s. Standard
+modal dialogs and progress windows run on the Java UI thread without blocking it
+while Rust waits for the dialog result.
 
 | Method | Returns | Purpose |
 |---|---|---|
@@ -412,9 +468,11 @@ fn open_name_dialog(&mut self) {
 ```
 
 Inside the dialog's handlers, call [`dialog_accept`](crate::dialog_accept) or
-[`dialog_cancel`](crate::dialog_cancel). Escape and the window manager's close
-button cancel the dialog without needing a handler. The `default` attribute on
-a button marks it as the Enter-activated button.
+[`dialog_cancel`](crate::dialog_cancel). Escape (and on Android, Back) and the
+window manager's/system close button cancel the dialog without needing a
+handler. The `default` attribute on a button marks it as the Enter-activated
+button where the platform supports a native default (Qt5 and Win32); on Android,
+iOS, and AppKit it is accepted as a no-op.
 
 The lower-level [`dialog`](crate::dialog::dialog) function takes any
 [`View`](crate::core::View) and returns `Option<V>` instead of extracting a
@@ -434,7 +492,15 @@ if let Some(done) = rsfusion::run_dialog(dlg) {
 ```
 
 Platform widgets: Qt5 `QDialog`; Win32 a custom modal top-level window; AppKit
-`NSWindow` + `runModalForWindow:`.
+`NSWindow` + `runModalForWindow:`; Android a native `Dialog` window with its own
+content view; iOS a UIKit modal view controller.
+
+On Android, custom dialog content size is clamped to the available window area
+minus system bars and IME, and changes reflow through resize callbacks. Nested
+dialogs keep a window stack: closing an inner dialog restores focus to the
+outer dialog, and closing the last dialog restores focus to the main window so
+its widget shortcuts continue to work. Dialog windows have their own shortcut
+dispatcher and do not inherit the main window's toolbar bindings.
 
 ---
 
@@ -729,6 +795,9 @@ and deliver them as `Event::Input(…)` to the widget's node:
   through `interpretKeyEvents:`, so dead keys, Option-composed characters and
   input methods (marked text plus commit) go through the native text input
   system. Control/Command/function keys map directly to portable key events.
+* **Android** uses `SelfDrawnView` and its custom input connection to deliver
+  key/text/preedit/focus/mouse events, and paints canvas commands with Android
+  `Canvas`.
 
 `on_key` returns whether the key was handled; ports treat input delivered to a
 self-drawn surface as consumed by it. `on_preedit` receives in-progress IME
@@ -836,15 +905,19 @@ cells. Children may specify their cell:
 A child with no `row` is auto-placed. Window `margin` (on
 `<MainWindow>`/`<Dialog>`) insets the whole content from the window edge.
 
+On mobile ports (iOS/Android), compact stacks keep their natural size on the
+phone viewport while expanding widgets (tables, text areas, splitters, spacers)
+fill the available space.
+
 ---
 
 # Widget reference
 
 This is the exhaustive lookup for the XML vocabulary: each tag, its
-attributes, and the native widget the Qt5, Win32 and AppKit ports create.
-Visual tags open with their native counterpart on Windows, macOS and
-Linux/Qt5. The tutorial sections above explain the reactive model; this part
-is for finding the exact spelling.
+attributes, and the native widget the ports create. Visual tags open with
+their native counterpart on Windows, macOS, Linux/Qt5, Android, and iOS. The
+tutorial sections above explain the reactive model; this part is for finding
+the exact spelling.
 
 ## Button
 
@@ -860,7 +933,7 @@ A push button; the body is its label.
 | `iconsize` | `int` | Square pixel size for the icon. |
 | `down` | `bool` | Draw the button in its pressed/down state. |
 | `tooltip` | `string` | Hover help. |
-| `default` | `bool` | Marks the dialog's Enter-activated button where the platform supports a native default. |
+| `default` | `bool` | Marks the dialog's Enter-activated button where the platform supports a native default (Qt5 and Win32); accepted as a no-op on Android, iOS, and AppKit. |
 
 ```xml
 <Button onclick="#save" icon="icons/save.png" default>Save</Button>
@@ -919,6 +992,10 @@ A date field. The model is an ISO `yyyy-mm-dd` string.
 | `model` | `field` (`Scalar<String>`) | The date, two-way. |
 | `fgcolor`, `bgcolor` | `color` | Colour overrides. |
 
+On Android, `DatePicker` is a compact button field that opens the native
+`DatePickerDialog` when tapped; choosing a date updates the field and the
+`yyyy-mm-dd` model.
+
 ## Dialog
 
 <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom modal window | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSWindow | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QDialog
@@ -936,6 +1013,10 @@ file.
 | `resizable` | `bool` | Accepted; not applied by the current ports. |
 | `margin` | `int` | Content inset. Default is 10. |
 | `icon` | embedded path | Accepted; `run_dialog` does not currently apply it. |
+
+On Android, `<Dialog>` opens as a native Android `Dialog` window with a
+dedicated content view; see Custom dialogs for clamping, reflow, nested focus
+restoration, and shortcut dispatch behavior.
 
 `<Dialog>` does **not** run an `oninit` hook in the current implementation:
 [`run_dialog`](crate::run_dialog) calls `prepare` and builds/sizes the dialog
@@ -1107,7 +1188,9 @@ matching `<Shortcut>`. A plain `onpressed="name"` is passed to
 `handle_menu_action(action)`, which a view only needs when at least one such
 entry exists.
 
-A native menu bar. It has no attributes; its children are `<Menu>` entries.
+On Android and iOS there is no native application menu bar; `<MenuBar>` is
+accepted as a documented no-op. On desktop ports, it is a native menu bar. It
+has no attributes; its children are `<Menu>` entries.
 
 ```xml
 <MenuBar>
@@ -1180,6 +1263,13 @@ when `row` is `Some`; items with `context="empty"` appear only when `row` is `No
 Hidden items are removed before the popup is shown, and separators are collapsed
 so no leading, trailing or doubled separator remains. Plain `onpressed="name"`
 context actions fall back to `handle_menu_action(name)`.
+
+On mobile ports (Android/iOS), context menus are flat pickers: Android uses a
+native `AlertDialog` list and iOS uses a native `UIAlertController` action
+sheet. Separators are skipped, checked items get a `✓ ` text prefix, and
+submenu parents are shown as disabled rows marked `›`; nested submenu children
+are not navigable. Row/empty filtering and separator collapsing still run
+before the list is shown.
 
 Context-menu ids and `contextmenu` references are trimmed of surrounding
 whitespace; empty ids, interior whitespace, and `{{ … }}` interpolation are
@@ -1266,6 +1356,9 @@ A standalone scroll bar.
 | `horizontal` | `bool` | `true` for a horizontal bar; default vertical. |
 | `fgcolor`, `bgcolor` | `color` | Colour overrides. |
 
+On iOS and Android, `ScrollBar` is a custom native view supporting thumb drag
+and track-tap paging.
+
 ## Separator
 
 <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> menu separator / STATIC | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSMenuItem separator / NSToolbarSpaceItemIdentifier | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QMenu / QToolBar separator
@@ -1317,9 +1410,13 @@ and invalid modifier tokens are rejected at macro expansion time and by the
 programmatic builders.
 
 On macOS, `Ctrl` means the Command key (the same translation Qt applies).
-The handler takes `&mut self` and no arguments. Window-scoped shortcuts use the
-view's shortcut handler registry (`handle_shortcut`); widget-scoped shortcuts
-use their target node's own handler.
+On Android, shortcuts require a hardware keyboard; `Ctrl` is the physical Ctrl
+key, active IME composition/marked text takes precedence over matching, and
+`Escape` maps to the Android Back key (Back cancels native/modal dialogs when no
+shortcut consumes it). The handler takes `&mut self` and no arguments.
+Window-scoped shortcuts use the view's shortcut handler registry
+(`handle_shortcut`); widget-scoped shortcuts use their target node's own
+handler.
 
 ## Slider
 
@@ -1366,6 +1463,10 @@ Resizable panes.
 | `horizontal` | `bool` | `true` = side-by-side panes; `false`/omitted = stacked top-to-bottom. |
 
 The direct visual children are the panes.
+
+On iOS and Android, `Splitter` is a custom native view: dragging a divider
+resizes panes immediately and clips each pane's content to its bounds, with the
+authoritative layout refreshed on the next geometry pass.
 
 ## TabBar
 
@@ -1586,6 +1687,10 @@ A time field. The model is an `hh:mm:ss` string.
 | `model` | `field` (`Scalar<String>`) | The time, two-way. |
 | `fgcolor`, `bgcolor` | `color` | Colour overrides. |
 
+On Android, `TimePicker` is a compact button field that opens the native
+`TimePickerDialog`; choosing an hour/minute updates the field and the
+`hh:mm:ss` model while preserving the seconds component.
+
 ## ToolBar
 
 <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom child window | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSToolbar | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QToolBar
@@ -1597,17 +1702,36 @@ A native toolbar at the root of a view.
 | `label` | `string` | Toolbar title. Default `Toolbar`. |
 | `title` | `string` | Original spelling; same meaning as `label`. |
 | `icon` | embedded path | Optional toolbar icon. |
-| `position` | `top` \| `bottom` \| `left` \| `right` | Qt5 toolbar area. Win32 and AppKit always place it at the top. |
+| `position` | `top` \| `bottom` \| `left` \| `right` | Qt5 toolbar area. Win32 and AppKit always place it at the top; Android supports `top`/`bottom` and treats other positions as `top`. |
 | `hidden` | `bool` | Start hidden. |
 
 Children are `<MenuItem>` and `<Separator>` entries. Actions use
 `onpressed="#method"` on the leaf, or fall back to `handle_menu_action`.
+
+On Android, `<ToolBar>` is supported for the main window only and renders as a
+native `android.widget.Toolbar` above or below the content. The toolbar is
+installed once for the window: the content area reflows when the bar is
+installed or removed (including teardown), but there is no runtime show/hide
+path. `hidden="true"` omits the bar at installation (and does not install its
+shortcuts). As the window width changes, the action strip reflows and moves
+overflowing actions into a native `PopupMenu`; separators are shown in the bar
+but omitted from the overflow popup, and checked styling reflects the initial
+`checked=` configuration. Inline item tooltips use native tooltip support on
+Android 8.0+ with a long-press toast fallback below Android 8.0; overflow popup
+entries only have native tooltips on Android 8.0+ and no fallback below that.
+The `label` is exposed as the bar's accessibility description. Dialog windows
+have their own key dispatcher and do not inherit the main toolbar or its
+shortcuts.
 
 ## TrayIcon
 
 <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> Shell_NotifyIconW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSStatusItem | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QSystemTrayIcon
 
 A system-tray/status-bar icon at the root of a view.
+
+On Android and iOS, `<TrayIcon>` is accepted as a documented no-op because
+mobile platforms provide no application system-tray API; its entries are
+validated but not displayed.
 
 | Attribute | Type | Notes |
 |---|---|---|
@@ -1641,6 +1765,11 @@ recent row at depth `n`.
 | `fgcolor`, `bgcolor` | `color` | Colour overrides. |
 | `contextmenu` | `string` (literal) | Id of a root-level `<ContextMenu>` definition to show on right-click. |
 | `rowmenu` | `string` (literal) | Legacy alias for `contextmenu`. |
+
+On mobile ports (iOS/Android), `Tree` uses one uniform row height configured by
+`rowheight` in logical pixels: the default is 44dp on Android and 44pt on iOS.
+Per-cell markup `rowheight=` overrides are ignored (they apply only to
+`Table`).
 
 ```xml
 <Tree model="rows" selection="picked" onrowclick="#row_clicked">

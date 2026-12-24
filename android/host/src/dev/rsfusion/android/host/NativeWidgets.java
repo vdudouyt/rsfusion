@@ -543,6 +543,10 @@ final class NativeWidgets {
             }
             case KIND_TEXT: {
                 TextView text = new TextView(activity);
+                // Desktop labels (QLabel/NSTextField) center their text
+                // vertically within the allocated rect; match that when the
+                // layout stretches a label to a taller sibling's row height.
+                text.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
                 text.setText("");
                 view = text;
                 break;
@@ -614,6 +618,7 @@ final class NativeWidgets {
             }
             case KIND_HYPERLINK: {
                 TextView link = new TextView(activity);
+                link.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
                 link.setClickable(true);
                 link.setFocusable(true);
                 link.setPaintFlags(link.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG);

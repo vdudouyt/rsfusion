@@ -243,7 +243,7 @@ cp "$dex_dir/classes.dex" "$stage/classes.dex"
 cp "$so" "$stage/lib/$abi/librsfusion_app.so"
 (
     cd "$stage"
-    zip -q -0 "$base" classes.dex "lib/$abi/librsfusion_app.so"
+    zip -q "$base" classes.dex "lib/$abi/librsfusion_app.so"
 ) >&2
 
 aligned="$work/aligned.apk"

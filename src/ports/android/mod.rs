@@ -3,8 +3,8 @@
 //! Structure:
 //! - The rsfusion core runs on a dedicated Rust thread started by the minimal
 //!   Java host harness. This module never touches Android Views directly; all
-//!   view work crosses the JNI bridge in `bridge` and executes synchronously on
-//!   the Java UI thread.
+//!   view work crosses the JNI bridge in `bridge` and is marshalled onto the
+//!   Java UI thread through the `AndroidHost` task trampoline.
 //! - Java input/layout callbacks only enqueue `NativeEvent`s into the shared
 //!   queue (`bridge::SharedState`) and wake this thread's condition variable.
 //!   `run_event_loop` drains that queue and dispatches events into the active
@@ -23,10 +23,15 @@
 //! `panic_guard::catch_handler`; exported JNI entry points live in the harness
 //! and have the same guards. No Rust panic may unwind across JNI.
 
+mod android_api;
 mod bridge;
 mod chrome;
 mod dialogs;
+mod dialogs_ui;
+mod jni_support;
+mod runtime;
 mod support;
+mod theme;
 mod widgets;
 
 use crate::canvas::{FontMetrics, FontSpec};
@@ -41,14 +46,24 @@ use std::sync::Arc;
 
 fn android_measure_text(font: &FontSpec, text: &str) -> (i32, i32) {
     if let Some(host) = bridge::current_core_host() {
-        if let Ok((width_px, height_px)) = host.measure_text_px(
-            &font.family,
-            font.size as f32,
-            font.bold,
-            font.italic,
-            font.underline,
-            text,
-        ) {
+        let family = font.family.clone();
+        let text = text.to_string();
+        let size = font.size as f32;
+        let bold = font.bold;
+        let italic = font.italic;
+        let underline = font.underline;
+        if let Ok((width_px, height_px)) = host.call_ui(move |env, host| {
+            android_api::measure_text_px(
+                env,
+                host,
+                &family,
+                size,
+                bold,
+                italic,
+                underline,
+                &text,
+            )
+        }) {
             let density = host.density;
             return (
                 support::px_to_dp_ceil(width_px as f64, density),
@@ -67,13 +82,14 @@ fn android_measure_text(font: &FontSpec, text: &str) -> (i32, i32) {
 
 fn android_font_metrics(font: &FontSpec) -> FontMetrics {
     if let Some(host) = bridge::current_core_host() {
-        if let Ok((height_px, ascent_px, descent_px)) = host.font_metrics_px(
-            &font.family,
-            font.size as f32,
-            font.bold,
-            font.italic,
-            font.underline,
-        ) {
+        let family = font.family.clone();
+        let size = font.size as f32;
+        let bold = font.bold;
+        let italic = font.italic;
+        let underline = font.underline;
+        if let Ok((height_px, ascent_px, descent_px)) = host.call_ui(move |env, host| {
+            android_api::font_metrics_px(env, host, &family, size, bold, italic, underline)
+        }) {
             let density = host.density;
             let height = support::px_to_dp_ceil(height_px as f64, density).max(1);
             let ascent = support::px_to_dp_ceil(ascent_px as f64, density);
@@ -104,19 +120,13 @@ pub fn enter_core_session(session: u64) {
     bridge::set_core_session(session);
 }
 
-/// Java click callback entry point (non-blocking; queues an event for the
-/// matching session only, ignoring stale Activities).
-pub fn handle_click(session: u64, handle: u64) {
-    bridge::handle_click(session, handle);
-}
-
 /// Java content-area resize callback entry point (non-blocking, session-bound).
 pub fn handle_content_resized(session: u64, width: i32, height: i32) {
     bridge::handle_content_resized(session, width, height);
 }
 
 /// General Java widget-event callback entry point (non-blocking, session-bound).
-/// `code` is the stable event-kind ABI shared with `NativeWidgets.java`.
+/// `code` is the stable event-kind ABI shared with `AndroidHost.java`.
 #[allow(clippy::too_many_arguments)]
 pub fn handle_event(
     session: u64,
@@ -130,32 +140,20 @@ pub fn handle_event(
     bridge::handle_event(session, handle, code, int_arg, long_arg, double_arg, text);
 }
 
-/// Java services-dialog result callback (non-blocking, session/request
-/// filtered; stale responses are rejected by the shared state).
+/// Variant used by the bundled harness that reuses the nativeOnEvent JNIEnv
+/// instead of re-attaching/re-fetching it on every UI event.
 #[allow(clippy::too_many_arguments)]
-pub fn handle_dialog_result(
+pub fn handle_event_with_env(
+    env: &mut jni::JNIEnv<'_>,
     session: u64,
-    request_id: u64,
+    handle: u64,
     code: i32,
     int_arg: i32,
     long_arg: i64,
     double_arg: f64,
     text: Option<String>,
 ) {
-    bridge::handle_dialog_result(
-        session,
-        request_id,
-        code,
-        int_arg,
-        long_arg,
-        double_arg,
-        text,
-    );
-}
-
-/// Java progress-dialog cancellation callback (session/filtered local state).
-pub fn handle_progress_cancelled(session: u64, progress_id: u64) {
-    bridge::handle_progress_cancelled(session, progress_id);
+    bridge::handle_event_with_env(env, session, handle, code, int_arg, long_arg, double_arg, text);
 }
 
 /// Ask the matching Android backend session to stop (snapshot completion /
@@ -189,7 +187,11 @@ pub fn run<V: crate::runner::IntoView + 'static>(view: V) {
 /// Open a URL through an Android VIEW intent (called from `rsfusion::open_url`).
 pub fn open_url(url: &str) {
     if let Some(host) = bridge::current_core_host() {
-        host.open_url(url);
+        let url = url.to_string();
+        let _ = host.post_ui(move |env, host| {
+            android_api::open_url(env, host, &url);
+            Ok(())
+        });
     } else {
         support::log_warn(&format!(
             "open_url({url}) called without a bound Android host session"
@@ -232,7 +234,14 @@ pub struct AndroidBackend {
     widget_visible: HashMap<EltId, bool>,
     widget_enabled: HashMap<EltId, bool>,
     scroll_bar_horizontal: HashMap<EltId, bool>,
-    image_states: HashMap<EltId, widgets::image::ImageState>,
+    scroll_bars: HashMap<EltId, widgets::scroll_bar::State>,
+    group_boxes: HashMap<EltId, widgets::group_box::State>,
+    pub(in crate::ports::android) tables: HashMap<EltId, widgets::table::State>,
+    pub(in crate::ports::android) trees: HashMap<EltId, widgets::tree::State>,
+    pub(in crate::ports::android) tab_bars: HashMap<EltId, widgets::tabs::State>,
+    pub(in crate::ports::android) splitters: HashMap<EltId, widgets::splitter::State>,
+    widget_states: HashMap<EltId, widgets::state::State>,
+    pub(in crate::ports::android) dirty_grids: std::collections::HashSet<EltId>,
     next_handle: u64,
     root_id: Option<EltId>,
     pending_outbound: Vec<OutboundUpdate>,
@@ -289,7 +298,14 @@ impl AndroidBackend {
             widget_visible: HashMap::new(),
             widget_enabled: HashMap::new(),
             scroll_bar_horizontal: HashMap::new(),
-            image_states: HashMap::new(),
+            scroll_bars: HashMap::new(),
+            group_boxes: HashMap::new(),
+            tables: HashMap::new(),
+            trees: HashMap::new(),
+            tab_bars: HashMap::new(),
+            splitters: HashMap::new(),
+            widget_states: HashMap::new(),
+            dirty_grids: std::collections::HashSet::new(),
             next_handle: 1,
             root_id: None,
             pending_outbound: Vec::new(),
@@ -309,6 +325,18 @@ impl AndroidBackend {
 
     pub(super) fn density(&self) -> f32 {
         self.density
+    }
+
+    pub(super) fn theme_snapshot(&self) -> &crate::theme::Theme {
+        &self.theme
+    }
+
+    pub(in crate::ports::android) fn scroll_bar_state(&mut self, id: EltId) -> &mut widgets::scroll_bar::State {
+        self.scroll_bars.entry(id).or_default()
+    }
+
+    pub(in crate::ports::android) fn group_box_state(&mut self, id: EltId) -> &mut widgets::group_box::State {
+        self.group_boxes.entry(id).or_default()
     }
 
     pub(in crate::ports::android) fn host(&self) -> Option<&bridge::HostRuntime> {
@@ -385,9 +413,30 @@ impl AndroidBackend {
         };
         let empty: Vec<crate::shortcut::Shortcut> = Vec::new();
         let shortcuts = self.widget_shortcuts.get(&id).unwrap_or(&empty);
-        if let Err(err) = host.set_widget_shortcuts(handle, shortcuts) {
-            support::log_warn(&format!("setWidgetShortcuts(handle {handle}) failed: {err}"));
+        let bindings: Vec<bridge::ShortcutBinding> = shortcuts
+            .iter()
+            .filter_map(|shortcut| {
+                shortcut.action.as_ref().map(|action| bridge::ShortcutBinding {
+                    key: chrome::key_wire(shortcut.key),
+                    mods: chrome::mods_bits(shortcut.mods),
+                    target: handle,
+                    action: action.clone(),
+                    menu_action: false,
+                })
+            })
+            .collect();
+        let mut state = host
+            .ui_state
+            .shortcuts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if bindings.is_empty() {
+            state.widget.remove(&handle);
+        } else {
+            state.widget.insert(handle, bindings);
         }
+        drop(state);
+        bridge::sync_shortcuts_active(host);
     }
 
     fn push_window_shortcuts(&self, window: EltId) {
@@ -407,11 +456,61 @@ impl AndroidBackend {
             .get(&root)
             .copied()
             .unwrap_or(window_handle);
-        if let Err(err) = host.set_window_shortcuts(window_handle, root_handle, shortcuts) {
-            support::log_warn(&format!(
-                "setWindowShortcuts(window {window_handle}) failed: {err}"
-            ));
+        let bindings: Vec<bridge::ShortcutBinding> = shortcuts
+            .iter()
+            .map(|shortcut| bridge::ShortcutBinding {
+                key: chrome::key_wire(shortcut.key),
+                mods: chrome::mods_bits(shortcut.mods),
+                target: root_handle,
+                action: shortcut.action.clone().unwrap_or_default(),
+                menu_action: false,
+            })
+            .collect();
+        let mut state = host
+            .ui_state
+            .shortcuts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if bindings.is_empty() {
+            state.window.remove(&window_handle);
+        } else {
+            state.window.insert(window_handle, bindings);
         }
+        drop(state);
+        bridge::sync_shortcuts_active(host);
+    }
+
+    fn set_toolbar_shortcuts(
+        &self,
+        window_handle: u64,
+        root_handle: u64,
+        shortcuts: &[chrome::ToolbarShortcut],
+    ) {
+        let Some(host) = self.host.as_ref() else {
+            return;
+        };
+        let bindings: Vec<bridge::ShortcutBinding> = shortcuts
+            .iter()
+            .map(|shortcut| bridge::ShortcutBinding {
+                key: chrome::key_wire(shortcut.key),
+                mods: chrome::mods_bits(shortcut.mods),
+                target: root_handle,
+                action: shortcut.action.clone(),
+                menu_action: true,
+            })
+            .collect();
+        let mut state = host
+            .ui_state
+            .shortcuts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if bindings.is_empty() {
+            state.toolbar.remove(&window_handle);
+        } else {
+            state.toolbar.insert(window_handle, bindings);
+        }
+        drop(state);
+        bridge::sync_shortcuts_active(host);
     }
 
     fn create_widget(&mut self, id: EltId, parent: Option<EltId>, kind: WidgetKind) {
@@ -420,7 +519,6 @@ impl AndroidBackend {
         self.id_to_handle.insert(id, handle);
         self.handle_to_id.insert(handle, id);
         self.kinds.insert(id, kind);
-        self.image_states.remove(&id);
         let is_window = kind == WidgetKind::Window;
         if is_window {
             let is_dialog = self.main_window.is_some();
@@ -450,29 +548,25 @@ impl AndroidBackend {
         if let Some(parent) = parent {
             self.widget_children.entry(parent).or_default().push(id);
         }
-        let parent_handle = parent.and_then(|parent| self.id_to_handle.get(&parent).copied());
-        widgets::create(self, kind, handle, parent_handle);
-        if !is_window {
-            if let Some(window) = parent
+        let window_id = if is_window {
+            id
+        } else {
+            parent
                 .and_then(|parent| self.window_of.get(&parent).copied())
                 .or_else(|| self.window_stack.last().copied())
-            {
-                self.window_of.insert(id, window);
-            }
+                .unwrap_or(id)
+        };
+        if !is_window {
+            self.window_of.insert(id, window_id);
         }
+        widgets::create(self, id, kind, handle, parent, window_id);
         let visible = self.effective_visible(id);
         let enabled = self.effective_enabled(id);
-        if let Some(host) = self.host.as_ref() {
-            if !visible {
-                if let Err(err) = host.set_visible(handle, false) {
-                    support::log_error(&format!("setVisible(handle {handle}) failed: {err}"));
-                }
-            }
-            if !enabled {
-                if let Err(err) = host.set_enabled(handle, false) {
-                    support::log_error(&format!("setEnabled(handle {handle}) failed: {err}"));
-                }
-            }
+        if !visible {
+            self.apply_widget_visibility(id);
+        }
+        if !enabled {
+            self.apply_widget_enabled(id);
         }
     }
 
@@ -483,34 +577,44 @@ impl AndroidBackend {
     fn detach_widget(&mut self, id: EltId) -> Option<u64> {
         let was_window = self.kinds.get(&id) == Some(&WidgetKind::Window);
         let handle_before = self.id_to_handle.get(&id).copied();
-        if let Some(host) = self.host.as_ref() {
-            if self.widget_shortcuts.remove(&id).is_some() {
-                if let Some(handle) = handle_before {
-                    if let Err(err) = host.set_widget_shortcuts(handle, &[]) {
-                        support::log_warn(&format!(
-                            "clear widget shortcuts(handle {handle}) failed: {err}"
-                        ));
-                    }
-                }
+        let widget_shortcut_removed = self.widget_shortcuts.remove(&id).is_some();
+        if widget_shortcut_removed {
+            if let (Some(host), Some(handle)) = (self.host.as_ref(), handle_before) {
+                host.ui_state
+                    .shortcuts
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .widget
+                    .remove(&handle);
             }
-        } else {
-            self.widget_shortcuts.remove(&id);
         }
+        let mut window_focus_restore = None;
         if was_window {
+            let was_main = self.main_window == Some(id);
+            let previous_handle = self
+                .window_stack
+                .iter()
+                .rev()
+                .find(|&&entry| entry != id)
+                .copied()
+                .or_else(|| self.main_window.filter(|&entry| entry != id))
+                .and_then(|entry| self.id_to_handle.get(&entry).copied());
+            if let Some(handle) = handle_before {
+                window_focus_restore = Some((handle, previous_handle.unwrap_or(0), was_main));
+            }
             self.window_shortcuts.remove(&id);
             if let (Some(host), Some(handle)) = (self.host.as_ref(), handle_before) {
-                if let Err(err) = host.set_window_shortcuts(handle, handle, &[]) {
-                    support::log_warn(&format!(
-                        "clear window shortcuts(handle {handle}) failed: {err}"
-                    ));
-                }
+                let mut shortcuts = host
+                    .ui_state
+                    .shortcuts
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                shortcuts.window.remove(&handle);
+                shortcuts.toolbar.remove(&handle);
             }
             if self.main_window == Some(id) {
                 if let Some(host) = self.host.as_ref() {
-                    let _ = host.remove_toolbar();
-                    if let Some(handle) = handle_before {
-                        let _ = host.set_toolbar_shortcuts(handle, handle, &[]);
-                    }
+                    widgets::window::remove_toolbar(host);
                 }
             }
             if let Some(modal) = self
@@ -529,9 +633,14 @@ impl AndroidBackend {
                 self.main_window = self.window_stack.first().copied();
             }
         }
+        if let Some(kind) = self.kinds.get(&id).copied() {
+            widgets::destroy(self, id, kind);
+        }
+        self.dirty_grids.remove(&id);
         self.kinds.remove(&id);
-        self.image_states.remove(&id);
         self.scroll_bar_horizontal.remove(&id);
+        self.scroll_bars.remove(&id);
+        self.group_boxes.remove(&id);
         self.unregister_widget(id);
         let handle = self.id_to_handle.remove(&id);
         if let Some(handle) = handle {
@@ -543,6 +652,21 @@ impl AndroidBackend {
         self.window_of.remove(&id);
         if self.root_id == Some(id) {
             self.root_id = self.window_stack.first().copied();
+        }
+        if let Some((window_handle, previous_handle, was_main)) = window_focus_restore {
+            if let Some(host) = self.host.clone() {
+                bridge::focus_after_window_destroyed(
+                    &host,
+                    window_handle,
+                    previous_handle,
+                    was_main,
+                );
+            }
+        }
+        if widget_shortcut_removed || was_window {
+            if let Some(host) = self.host.as_ref() {
+                bridge::sync_shortcuts_active(host);
+            }
         }
         handle
     }
@@ -575,7 +699,7 @@ impl AndroidBackend {
         true
     }
 
-    fn apply_widget_visibility(&self, root: EltId) {
+    fn apply_widget_visibility(&mut self, root: EltId) {
         let ancestor_visible = self
             .widget_parents
             .get(&root)
@@ -583,15 +707,29 @@ impl AndroidBackend {
             .flatten()
             .is_none_or(|parent| self.effective_visible(parent));
         let mut stack = vec![(root, ancestor_visible)];
+        let Some(host) = self.host.clone() else {
+            return;
+        };
         while let Some((id, ancestors_visible)) = stack.pop() {
             let own_visible = self.widget_visible.get(&id).copied().unwrap_or(true);
             let visible = ancestors_visible && own_visible;
-            if let (Some(handle), Some(host)) =
-                (self.id_to_handle.get(&id).copied(), self.host.as_ref())
-            {
-                if let Err(err) = host.set_visible(handle, visible) {
-                    support::log_error(&format!("setVisible(handle {handle}) failed: {err}"));
-                }
+            if widgets::splitter::is_direct_pane(self, id) {
+                widgets::splitter::set_pane_visible_for(self, id, visible);
+            } else if let Some(handle) = self.id_to_handle.get(&id).copied() {
+                let _ = host.post_ui(move |env, host| {
+                    if let Some(view) = host.view_ref(handle) {
+                        android_api::set_visibility(
+                            env,
+                            &view,
+                            if visible {
+                                android_api::VIEW_VISIBLE
+                            } else {
+                                android_api::VIEW_INVISIBLE
+                            },
+                        )?;
+                    }
+                    Ok(())
+                });
             }
             if let Some(children) = self.widget_children.get(&id) {
                 for &child in children.iter().rev() {
@@ -617,7 +755,7 @@ impl AndroidBackend {
         true
     }
 
-    fn apply_widget_enabled(&self, root: EltId) {
+    fn apply_widget_enabled(&mut self, root: EltId) {
         let ancestor_enabled = self
             .widget_parents
             .get(&root)
@@ -625,14 +763,39 @@ impl AndroidBackend {
             .flatten()
             .is_none_or(|parent| self.effective_enabled(parent));
         let mut stack = vec![(root, ancestor_enabled)];
+        let Some(host) = self.host.clone() else {
+            return;
+        };
         while let Some((id, ancestors_enabled)) = stack.pop() {
             let own_enabled = self.widget_enabled.get(&id).copied().unwrap_or(true);
             let enabled = ancestors_enabled && own_enabled;
-            if let (Some(handle), Some(host)) =
-                (self.id_to_handle.get(&id).copied(), self.host.as_ref())
-            {
-                if let Err(err) = host.set_enabled(handle, enabled) {
-                    support::log_error(&format!("setEnabled(handle {handle}) failed: {err}"));
+            if let Some(handle) = self.id_to_handle.get(&id).copied() {
+                let kind = self.kinds.get(&id).copied();
+                let _ = host.post_ui(move |env, host| {
+                    if let Some(view) = host.view_ref(handle) {
+                        android_api::set_enabled_recursive(env, &view, enabled)?;
+                    }
+                    Ok(())
+                });
+                match kind {
+                    Some(WidgetKind::Table) => {
+                        widgets::table::set_enabled(self, id, enabled);
+                    }
+                    Some(WidgetKind::Tree) => {
+                        widgets::tree::set_enabled(self, id, enabled);
+                    }
+                    Some(WidgetKind::TabBar) => {
+                        widgets::tabs::set_enabled(self, id, enabled);
+                    }
+                    Some(WidgetKind::Splitter) => {
+                        widgets::splitter::set_enabled(self, id, enabled);
+                    }
+                    Some(WidgetKind::ScrollBar) => {
+                        if let Some(handle) = self.id_to_handle.get(&id).copied() {
+                            widgets::scroll_bar::set_enabled(self, id, handle, enabled);
+                        }
+                    }
+                    _ => {}
                 }
             }
             if let Some(children) = self.widget_children.get(&id) {
@@ -707,7 +870,7 @@ impl AndroidBackend {
         }
     }
 
-    fn fire_event(&mut self, id: EltId, event: Event) {
+    pub(in crate::ports::android) fn fire_event(&mut self, id: EltId, event: Event) {
         let kind = self.kinds.get(&id).copied();
         let invalidates = match event {
             Event::TextChanged(_) => !matches!(
@@ -781,22 +944,102 @@ impl AndroidBackend {
             match event {
                 NativeEvent::Click(handle) => {
                     if let Some(id) = self.active_event_target(handle) {
-                        self.fire_event(id, Event::Clicked);
+                        match self.kinds.get(&id).copied() {
+                            Some(WidgetKind::DatePicker | WidgetKind::TimePicker) => {
+                                widgets::native::open_picker_dialog(self, id, handle);
+                            }
+                            _ => self.fire_event(id, Event::Clicked),
+                        }
                     }
                 }
                 NativeEvent::TextChanged(handle, text) => {
                     if let Some(id) = self.active_event_target(handle) {
-                        self.fire_event(id, Event::TextChanged(text));
+                        let kind = self.kinds.get(&id).copied();
+                        match kind {
+                            Some(WidgetKind::TextField | WidgetKind::TextArea) => {
+                                let duplicate = self
+                                    .widget_states
+                                    .get(&id)
+                                    .is_some_and(|state| state.last_text == text);
+                                if !duplicate {
+                                    if let Some(state) = self.widget_states.get_mut(&id) {
+                                        state.last_text = text.clone();
+                                    }
+                                    self.fire_event(id, Event::TextChanged(text));
+                                }
+                            }
+                            Some(WidgetKind::RichTextArea) => {
+                                let duplicate = self
+                                    .widget_states
+                                    .get(&id)
+                                    .is_some_and(|state| state.last_text == text);
+                                if !duplicate {
+                                    if let Some(state) = self.widget_states.get_mut(&id) {
+                                        state.last_text = text.clone();
+                                    }
+                                    self.fire_event(id, Event::TextChanged(text));
+                                }
+                            }
+                            Some(WidgetKind::DatePicker) => {
+                                if let Some((y, m, d)) =
+                                    widgets::native::parse_date_text(&text)
+                                {
+                                    if let Some(state) = self.widget_states.get_mut(&id) {
+                                        state.date_year = y;
+                                        state.date_month = m;
+                                        state.date_day = d;
+                                        state.last_text = text.clone();
+                                    }
+                                    self.fire_event(id, Event::TextChanged(text));
+                                }
+                            }
+                            Some(WidgetKind::TimePicker) => {
+                                if let Some((h, m, s)) =
+                                    widgets::native::parse_time_text(&text)
+                                {
+                                    if let Some(state) = self.widget_states.get_mut(&id) {
+                                        state.time_hour = h;
+                                        state.time_minute = m;
+                                        state.time_second = s;
+                                        state.last_text = text.clone();
+                                    }
+                                    self.fire_event(id, Event::TextChanged(text));
+                                }
+                            }
+                            _ => {
+                                self.fire_event(id, Event::TextChanged(text));
+                            }
+                        }
                     }
                 }
                 NativeEvent::SelectionChanged(handle, selection) => {
                     if let Some(id) = self.active_event_target(handle) {
-                        self.fire_event(id, Event::SelectionChanged(selection));
+                        if self.kinds.get(&id) == Some(&WidgetKind::ListBox) {
+                            let enabled = self.effective_enabled(id);
+                            if enabled {
+                                if let Some(state) = self.widget_states.get_mut(&id) {
+                                    state.list_selection = selection.clone();
+                                }
+                                self.fire_event(id, Event::SelectionChanged(selection));
+                            }
+                        } else {
+                            self.fire_event(id, Event::SelectionChanged(selection));
+                        }
                     }
                 }
                 NativeEvent::CheckToggled(handle, checked) => {
                     if let Some(id) = self.active_event_target(handle) {
-                        self.fire_event(id, Event::CheckToggled(checked));
+                        let previous = self
+                            .widget_states
+                            .get(&id)
+                            .map(|state| state.checked)
+                            .unwrap_or(!checked);
+                        if previous != checked {
+                            if let Some(state) = self.widget_states.get_mut(&id) {
+                                state.checked = checked;
+                            }
+                            self.fire_event(id, Event::CheckToggled(checked));
+                        }
                     }
                 }
                 NativeEvent::ValueChanged(handle, value) => {
@@ -809,9 +1052,171 @@ impl AndroidBackend {
                         self.fire_event(id, Event::ValueChangedFloat(value));
                     }
                 }
+                NativeEvent::SliderProgress(handle, progress, from_user) => {
+                    if let Some(id) = self.active_event_target(handle) {
+                        if self.kinds.get(&id) == Some(&WidgetKind::Slider) && from_user {
+                            let value = self
+                                .widget_states
+                                .get(&id)
+                                .map(|state| {
+                                    state
+                                        .slider_min
+                                        .saturating_add(progress as i64)
+                                        .clamp(state.slider_min, state.slider_max)
+                                })
+                                .unwrap_or(progress as i64);
+                            if let Some(state) = self.widget_states.get_mut(&id) {
+                                state.slider_value = value;
+                            }
+                            self.fire_event(id, Event::ValueChanged(value));
+                        }
+                    }
+                }
+                NativeEvent::ComboSelected(handle, position) => {
+                    if let Some(id) = self.active_event_target(handle) {
+                        if self.kinds.get(&id) == Some(&WidgetKind::ComboBox) {
+                            let mut changed = None;
+                            if let Some(state) = self.widget_states.get_mut(&id) {
+                                if position < state.options.len()
+                                    && state.combo_selection != position as i32
+                                {
+                                    state.combo_selection = position as i32;
+                                    let text = state.options[position].clone();
+                                    state.combo_desired_text = text.clone();
+                                    state.last_text = text.clone();
+                                    changed = Some(text);
+                                }
+                            }
+                            if let Some(text) = changed {
+                                self.fire_event(id, Event::TextChanged(text));
+                            }
+                        }
+                    }
+                }
+                NativeEvent::SpinNudge(handle, delta) => {
+                    if let Some(id) = self.active_event_target(handle) {
+                        if matches!(
+                            self.kinds.get(&id),
+                            Some(WidgetKind::SpinBox | WidgetKind::DoubleSpinBox)
+                        ) {
+                            if let Some(event) =
+                                widgets::native::handle_spin_nudge(self, id, handle, delta)
+                            {
+                                match event {
+                                    NativeEvent::ValueChanged(_, value) => {
+                                        self.fire_event(id, Event::ValueChanged(value))
+                                    }
+                                    NativeEvent::ValueChangedFloat(_, value) => {
+                                        self.fire_event(id, Event::ValueChangedFloat(value))
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+                NativeEvent::EditorAction(handle, _action) => {
+                    if let Some(id) = self.active_event_target(handle) {
+                        if matches!(
+                            self.kinds.get(&id),
+                            Some(WidgetKind::SpinBox | WidgetKind::DoubleSpinBox)
+                        ) {
+                            if let Some(event) =
+                                widgets::native::commit_spin_field(self, id, handle, true)
+                            {
+                                match event {
+                                    NativeEvent::ValueChanged(_, value) => {
+                                        self.fire_event(id, Event::ValueChanged(value))
+                                    }
+                                    NativeEvent::ValueChangedFloat(_, value) => {
+                                        self.fire_event(id, Event::ValueChangedFloat(value))
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+                NativeEvent::FocusChanged(handle, has_focus) => {
+                    if let Some(id) = self.active_event_target(handle) {
+                        match self.kinds.get(&id) {
+                            Some(WidgetKind::SpinBox | WidgetKind::DoubleSpinBox) if !has_focus => {
+                                if let Some(event) =
+                                    widgets::native::commit_spin_field(self, id, handle, false)
+                                {
+                                    match event {
+                                        NativeEvent::ValueChanged(_, value) => {
+                                            self.fire_event(id, Event::ValueChanged(value))
+                                        }
+                                        NativeEvent::ValueChangedFloat(_, value) => {
+                                            self.fire_event(id, Event::ValueChangedFloat(value))
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            Some(WidgetKind::TextField) if has_focus => {
+                                widgets::native::apply_focus_selection(self, id, handle);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                NativeEvent::GridScroll(handle, x, y, h, v) => {
+                    if let Some(id) = self.active_event_target(handle) {
+                        match self.kinds.get(&id).copied() {
+                            Some(WidgetKind::Table) => {
+                                widgets::table::handle_scroll(self, id, x, y, h, v);
+                            }
+                            Some(WidgetKind::Tree) => {
+                                widgets::tree::handle_scroll(self, id, x, y, h, v);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                NativeEvent::GridAccessibility(handle, virtual_id, action) => {
+                    if let Some(id) = self.active_event_target(handle) {
+                        match self.kinds.get(&id).copied() {
+                            Some(WidgetKind::Table) => {
+                                widgets::table::handle_accessibility_action(
+                                    self, id, virtual_id, action,
+                                );
+                            }
+                            Some(WidgetKind::Tree) => {
+                                widgets::tree::handle_accessibility_action(
+                                    self, id, virtual_id, action,
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                NativeEvent::Touch(handle, action, x, y) => {
+                    if let Some(id) = self.active_event_target(handle) {
+                        match self.kinds.get(&id).copied() {
+                            Some(WidgetKind::Splitter) => {
+                                widgets::splitter::handle_touch(self, id, action, x, y);
+                            }
+                            Some(WidgetKind::Table) => {
+                                widgets::table::handle_touch(self, id, action, x, y);
+                            }
+                            Some(WidgetKind::Tree) => {
+                                widgets::tree::handle_touch(self, id, action, x, y);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 NativeEvent::TabChanged(handle, tab) => {
                     if let Some(id) = self.active_event_target(handle) {
-                        self.fire_event(id, Event::TabChanged(tab));
+                        if self.kinds.get(&id) == Some(&WidgetKind::TabBar) {
+                            if let Some(index) = widgets::tabs::user_select(self, id, tab) {
+                                self.fire_event(id, Event::TabChanged(index));
+                            }
+                        } else {
+                            self.fire_event(id, Event::TabChanged(tab));
+                        }
                     }
                 }
                 NativeEvent::RowClicked(handle, row) => {
@@ -841,7 +1246,40 @@ impl AndroidBackend {
                 }
                 NativeEvent::Input(handle, input) => {
                     if let Some(id) = self.active_event_target(handle) {
-                        self.fire_event(id, Event::Input(input));
+                        match self.kinds.get(&id).copied() {
+                            Some(WidgetKind::ScrollBar) => {
+                                if let Some(value) =
+                                    widgets::scroll_bar::handle_input(self, id, handle, &input)
+                                {
+                                    self.fire_event(id, Event::ValueChanged(value));
+                                }
+                            }
+                            Some(WidgetKind::SelfDrawn) => {
+                                self.fire_event(id, Event::Input(input));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                NativeEvent::CanvasFrameRejected(handle, cache_miss) => {
+                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                        match self.kinds.get(&id).copied() {
+                            Some(WidgetKind::Table) => {
+                                if cache_miss {
+                                    widgets::table::resend_images(self, id);
+                                } else {
+                                    widgets::table::clear_sent_images(self, id);
+                                }
+                            }
+                            Some(WidgetKind::Tree) => {
+                                if cache_miss {
+                                    widgets::tree::resend_images(self, id);
+                                } else {
+                                    widgets::tree::clear_sent_images(self, id);
+                                }
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 NativeEvent::WindowCancelled(handle) => {
@@ -877,6 +1315,21 @@ impl AndroidBackend {
                         }
                     }
                 }
+            }
+        }
+        self.flush_dirty_grids();
+    }
+
+    fn flush_dirty_grids(&mut self) {
+        if self.dirty_grids.is_empty() {
+            return;
+        }
+        let ids: Vec<EltId> = self.dirty_grids.drain().collect();
+        for id in ids {
+            if self.tables.contains_key(&id) {
+                widgets::table::flush_repaint(self, id);
+            } else if self.trees.contains_key(&id) {
+                widgets::tree::flush_repaint(self, id);
             }
         }
     }
@@ -950,18 +1403,18 @@ impl Services for AndroidBackend {
                         if let (Some(table_handle), Some(child_handle)) =
                             (table_handle, child_handle)
                         {
+                            let _ = host;
                             let row = row.min(i32::MAX as usize) as i32;
                             let column = column.min(i32::MAX as usize) as i32;
-                            if let Err(err) = host.set_table_cell(
+                            widgets::table::set_cell(
+                                self,
+                                table,
+                                child,
                                 table_handle,
                                 child_handle,
                                 row,
                                 column,
-                            ) {
-                                support::log_error(&format!(
-                                    "setTableCell(table {table_handle}, child {child_handle}) failed: {err}"
-                                ));
-                            }
+                            );
                         }
                     }
                 }
@@ -1024,15 +1477,20 @@ impl Services for AndroidBackend {
     }
 
     fn set_clipboard_text(&mut self, text: &str) {
-        if let Some(host) = self.host.as_ref() {
-            host.set_clipboard_text(text);
+        if let Some(host) = self.host.clone() {
+            let text = text.to_string();
+            let _ = host.post_ui(move |env, host| {
+                android_api::set_clipboard_text(env, host, &text);
+                Ok(())
+            });
         }
     }
 
     fn get_clipboard_text(&mut self) -> Option<String> {
-        self.host
-            .as_ref()
-            .and_then(|host| host.get_clipboard_text())
+        let host = self.host.clone()?;
+        host.call_ui(|env, host| Ok(android_api::get_clipboard_text(env, host)))
+            .ok()
+            .flatten()
     }
 
     fn show_context_menu(&mut self, items: &[MenuItem]) -> Option<usize> {
@@ -1130,8 +1588,11 @@ impl Services for AndroidBackend {
         _icon_size: i32,
         flat: bool,
     ) -> (i32, i32) {
-        if let Some(host) = self.host.as_ref() {
-            if let Ok((width_px, height_px)) = host.measure_button_px(text.unwrap_or(""), flat) {
+        if let Some(host) = self.host.clone() {
+            let label = text.unwrap_or("").to_string();
+            if let Ok((width_px, height_px)) = host.call_ui(move |env, host| {
+                android_api::measure_button_px(env, host, &label, flat)
+            }) {
                 let width = support::px_to_dp_ceil(width_px as f64, self.density).max(1);
                 let height = support::px_to_dp_ceil(height_px as f64, self.density).max(1);
                 return (width, height);
@@ -1352,12 +1813,8 @@ impl Services for AndroidBackend {
             return;
         };
         if config.hidden {
-            if let Err(err) = host.remove_toolbar() {
-                support::log_warn(&format!("removeToolbar failed: {err}"));
-            }
-            if let Err(err) = host.set_toolbar_shortcuts(window_handle, root_handle, &[]) {
-                support::log_warn(&format!("clear toolbar shortcuts failed: {err}"));
-            }
+            widgets::toolbar::remove(host);
+            self.set_toolbar_shortcuts(window_handle, root_handle, &[]);
             return;
         }
 
@@ -1426,15 +1883,12 @@ impl Services for AndroidBackend {
             }
         }
         if !has_item {
-            if let Err(err) = host.remove_toolbar() {
-                support::log_warn(&format!("removeToolbar failed: {err}"));
-            }
-            if let Err(err) = host.set_toolbar_shortcuts(window_handle, root_handle, &[]) {
-                support::log_warn(&format!("clear toolbar shortcuts failed: {err}"));
-            }
+            widgets::toolbar::remove(host);
+            self.set_toolbar_shortcuts(window_handle, root_handle, &[]);
             return;
         }
-        match host.install_toolbar(
+        match widgets::toolbar::install(
+            host,
             root_handle,
             &config.label,
             bottom,
@@ -1448,15 +1902,11 @@ impl Services for AndroidBackend {
             &icons,
         ) {
             Ok(()) => {
-                if let Err(err) =
-                    host.set_toolbar_shortcuts(window_handle, root_handle, &toolbar_shortcuts)
-                {
-                    support::log_warn(&format!("set toolbar shortcuts failed: {err}"));
-                }
+                self.set_toolbar_shortcuts(window_handle, root_handle, &toolbar_shortcuts);
             }
             Err(err) => {
                 support::log_error(&format!("installToolbar failed: {err}"));
-                let _ = host.set_toolbar_shortcuts(window_handle, root_handle, &[]);
+                self.set_toolbar_shortcuts(window_handle, root_handle, &[]);
             }
         }
     }

@@ -39,4 +39,4 @@ mkdir -p "$work/classes" "$work/test-classes"
 "$javac" -source 8 -target 8 -Xlint:-options -classpath "$work/classes:$platform_jar" \
     -d "$work/test-classes" $(find android/host/test -name '*.java' | sort)
 "$java" -classpath "$work/test-classes:$work/classes:$platform_jar" \
-    dev.rsfusion.android.host.NativeShortcutsTest
+    dev.rsfusion.android.host.AndroidHostTest

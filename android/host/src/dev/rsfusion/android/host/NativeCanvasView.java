@@ -4,8 +4,13 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.Typeface;
 import android.graphics.RectF;
 import android.text.InputType;
+import android.text.Layout;
+import android.text.StaticLayout;
+import android.text.TextPaint;
 import android.text.TextUtils;
 import android.util.Log;
 import android.view.KeyEvent;
@@ -31,14 +36,17 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Native Android paint/input surface for {@code <SelfDrawn>}.
+ * Generic native Android display-list surface for {@code <SelfDrawn>} and
+ * table/tree grid painting.
  *
  * <p>Canvas commands are decoded from a compact big-endian stream sent by the
- * Rust backend. Images are carried in a per-frame identity table and cached as
- * decoded Bitmaps for the lifetime of the view. Canvas coordinates are in dp
- * and font sizes/spacing are scaled by the shared NativeTheme text helpers.
+ * Rust backend as one {@code byte[]} per repaint. Images are carried in a
+ * per-frame identity table and cached as decoded Bitmaps for the lifetime of
+ * the view. Self-drawn frames use dp coordinates scaled by the configured
+ * density/text metrics (the Rust port calls {@link #configure} after
+ * construction); grid frames use pixel coordinates via {@link #setCanvasPx}.
  * Pointer, keyboard, text/IME preedit and focus events are forwarded through
- * the session-bound {@link NativeUi} event bridge.
+ * the session-bound {@link AndroidHost} event trampoline.
  *
  * <p>InputConnection and hardware navigation operate on a shadow text/selection
  * snapshot because the core SelfDrawn trait exposes Canvas drawing and input
@@ -47,7 +55,7 @@ import java.util.Set;
  * Canvas wire format is drawing data only); common IME edits, composing,
  * selection and hardware navigation/select-all stay synchronized.
  */
-final class SelfDrawnView extends View {
+final class NativeCanvasView extends View {
     private static final String TAG = "rsfusion";
 
     private static final int OP_CLEAR = 0;
@@ -63,6 +71,9 @@ final class SelfDrawnView extends View {
     private static final int OP_IMAGE = 10;
     private static final int OP_SET_FONT = 11;
     private static final int OP_TEXT = 12;
+    private static final int OP_TEXT_BOX = 13;
+    private static final int OP_TRIANGLE = 14;
+    private static final int OP_ROUND_RECT_F = 15;
 
     // Keep in sync with src/ports/android/widgets/self_drawn.rs.
     private static final int MAX_COMMANDS = 1_000_000;
@@ -81,6 +92,13 @@ final class SelfDrawnView extends View {
         int i3;
         int i4;
         int i5;
+        int i6;
+        float f1;
+        float f2;
+        float f3;
+        float f4;
+        float f5;
+        float f6;
         int color;
         boolean b1;
         boolean b2;
@@ -89,15 +107,21 @@ final class SelfDrawnView extends View {
         Bitmap bitmap;
     }
 
-    private final NativeUi host;
-    private final NativeTheme theme;
+    private final AndroidHost host;
     private final long id;
-    private final float density;
+    private float density = 1f;
+    private float scaledDensity = 1f;
+    private float fontSizeSp = 14f;
+    private int backgroundColor = 0xFFFFFFFF;
+    private int foregroundColor = 0xFF000000;
     private final List<Op> ops = new ArrayList<>();
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint imagePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final TextPaint layoutPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private final Path path = new Path();
+    private float coordScale = 1f;
     private final LinkedHashMap<Long, Bitmap> imageCache =
             new LinkedHashMap<>(16, 0.75f, true);
     private long imageCacheBytes = 0L;
@@ -113,20 +137,53 @@ final class SelfDrawnView extends View {
     private int activePointerId = -1;
     private int activeButton = 0;
     private boolean hoverInside = false;
+    private boolean selfDrawnInput;
+    private boolean touchable = true;
+    private boolean drawBackground = true;
 
-    SelfDrawnView(Context context, NativeTheme theme, NativeUi host, long id) {
+    public NativeCanvasView(Context context, AndroidHost host, long id, String description,
+                            boolean selfDrawnInput, boolean focusable) {
         super(context);
         this.host = host;
-        this.theme = theme;
         this.id = id;
-        this.density = theme.density;
-        setFocusable(true);
-        setFocusableInTouchMode(true);
-        setClickable(true);
+        setupView(description, selfDrawnInput, focusable);
+    }
+
+    void setTouchable(boolean touchable) {
+        this.touchable = touchable;
+    }
+
+    boolean isTouchable() {
+        return touchable;
+    }
+
+    void setDrawBackground(boolean drawBackground) {
+        this.drawBackground = drawBackground;
+        invalidate();
+    }
+
+    public void configure(float density, float scaledDensity, float fontSizeSp,
+                          int background, int foreground) {
+        this.density = density > 0f ? density : 1f;
+        this.scaledDensity = scaledDensity > 0f ? scaledDensity : this.density;
+        this.fontSizeSp = fontSizeSp > 0f ? fontSizeSp : 14f;
+        this.backgroundColor = background;
+        this.foregroundColor = foreground;
+        resetTextPaint();
+        invalidate();
+    }
+
+    private void setupView(String description, boolean selfDrawnInput, boolean focusable) {
+        this.selfDrawnInput = selfDrawnInput;
+        setFocusable(focusable);
+        setFocusableInTouchMode(focusable);
+        setClickable(selfDrawnInput);
         setLongClickable(false);
         setWillNotDraw(false);
-        setContentDescription("Self-drawn canvas");
-        setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        setContentDescription(description);
+        setImportantForAccessibility(focusable
+                ? View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                : View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
         fillPaint.setStyle(Paint.Style.FILL);
         strokePaint.setStyle(Paint.Style.STROKE);
         imagePaint.setFilterBitmap(true);
@@ -135,19 +192,44 @@ final class SelfDrawnView extends View {
             if (destroyed) {
                 return;
             }
-            host.onWidgetFocusChanged(v, hasFocus);
-            host.dispatchEvent(NativeWidgets.EVENT_INPUT_FOCUS, id,
-                    hasFocus ? 1 : 0, 0, 0.0, null);
+            if (host != null) {
+                host.dispatchWidgetEvent(id, AndroidHost.EVENT_FOCUS_CHANGED,
+                        hasFocus ? 1 : 0, 0L, 0.0, null);
+                if (selfDrawnInput) {
+                    host.dispatchWidgetEvent(id, AndroidHost.EVENT_INPUT_FOCUS,
+                            hasFocus ? 1 : 0, 0L, 0.0, null);
+                }
+            }
         });
     }
 
     private float dp(float value) {
-        return value * density;
+        return value * coordScale;
+    }
+
+    private float resolvedTextSizePx(float sizeSp) {
+        float use = sizeSp > 0f ? sizeSp : fontSizeSp;
+        return use * scaledDensity;
+    }
+
+    private static Typeface typefaceFor(String family, boolean bold, boolean italic) {
+        int style = (bold ? Typeface.BOLD : 0) | (italic ? Typeface.ITALIC : 0);
+        String name = family == null ? "" : family.trim();
+        if (name.isEmpty() || name.equalsIgnoreCase("sans-serif")
+                || name.equalsIgnoreCase("system")
+                || name.equalsIgnoreCase("system-ui")) {
+            return Typeface.create(Typeface.DEFAULT, style);
+        }
+        if (name.equalsIgnoreCase("monospace")) {
+            return Typeface.create(Typeface.MONOSPACE, style);
+        }
+        Typeface custom = Typeface.create(name, style);
+        return custom != null ? custom : Typeface.create(Typeface.DEFAULT, style);
     }
 
     private void resetTextPaint() {
-        textPaint.setTypeface(NativeTheme.typefaceFor("", false, false));
-        textPaint.setTextSize(theme.resolvedTextSizePx(0f));
+        textPaint.setTypeface(typefaceFor("", false, false));
+        textPaint.setTextSize(resolvedTextSizePx(0f));
         textPaint.setUnderlineText(false);
     }
 
@@ -237,7 +319,7 @@ final class SelfDrawnView extends View {
             }
             return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888);
         } catch (RuntimeException | OutOfMemoryError ex) {
-            throw new IOException("SelfDrawn image decode failed", ex);
+            throw new IOException("Canvas image decode failed", ex);
         }
     }
 
@@ -255,18 +337,38 @@ final class SelfDrawnView extends View {
         }
     }
 
+    private void notifyFrameRejected(boolean cacheMiss) {
+        if (destroyed || host == null) {
+            return;
+        }
+        long target = id & Long.MAX_VALUE;
+        host.dispatchWidgetEvent(target, AndroidHost.EVENT_CANVAS_FRAME_REJECTED,
+                cacheMiss ? 1 : 0, 0L, 0.0, null);
+    }
+
     void setCanvas(int width, int height, byte[] data) {
+        setCanvas(width, height, data, density);
+    }
+
+    void setCanvasPx(int width, int height, byte[] data) {
+        setCanvas(width, height, data, 1f);
+    }
+
+    private void setCanvas(int width, int height, byte[] data, float scale) {
         if (destroyed) {
             return;
         }
+        coordScale = scale > 0f ? scale : 1f;
         if (data != null && (long) data.length > MAX_FRAME_BYTES) {
-            Log.w(TAG, "SelfDrawn canvas rejected: frame " + data.length
+            Log.w(TAG, "Canvas frame rejected: frame " + data.length
                     + " bytes exceeds budget " + MAX_FRAME_BYTES);
+            notifyFrameRejected(false);
             return;
         }
         List<Op> parsed = new ArrayList<>();
         Map<Long, Bitmap> newlyDecoded = new LinkedHashMap<>();
         List<Long> frameImageIds = new ArrayList<>();
+        boolean cacheMiss = false;
         if (data != null && data.length > 0) {
             DataInputStream in = new DataInputStream(new ByteArrayInputStream(data));
             try {
@@ -282,9 +384,11 @@ final class SelfDrawnView extends View {
                 long totalImageBytes = 0L;
                 for (int imageIndex = 0; imageIndex < imageCount; imageIndex++) {
                     long imageId = in.readLong();
-                    int imageWidth = in.readInt();
+                    int signedWidth = in.readInt();
                     int imageHeight = in.readInt();
-                    if (imageWidth < 0 || imageHeight < 0
+                    boolean hasData = signedWidth >= 0;
+                    int imageWidth = hasData ? signedWidth : -signedWidth;
+                    if (imageWidth <= 0 || imageHeight <= 0
                             || imageWidth > MAX_IMAGE_DIMENSION
                             || imageHeight > MAX_IMAGE_DIMENSION) {
                         throw new IOException("invalid image size "
@@ -294,13 +398,15 @@ final class SelfDrawnView extends View {
                     if (byteCount < 0L || byteCount > MAX_IMAGE_BYTES) {
                         throw new IOException("image byte size out of range " + byteCount);
                     }
-                    if (totalImageBytes > MAX_TOTAL_IMAGE_BYTES - byteCount) {
-                        throw new IOException("total image data exceeds budget "
-                                + MAX_TOTAL_IMAGE_BYTES);
-                    }
-                    totalImageBytes += byteCount;
-                    if (byteCount > in.available()) {
-                        throw new IOException("truncated image data");
+                    if (hasData) {
+                        if (totalImageBytes > MAX_TOTAL_IMAGE_BYTES - byteCount) {
+                            throw new IOException("total image data exceeds budget "
+                                    + MAX_TOTAL_IMAGE_BYTES);
+                        }
+                        totalImageBytes += byteCount;
+                        if (byteCount > in.available()) {
+                            throw new IOException("truncated image data");
+                        }
                     }
                     Bitmap cached = imageCache.get(imageId);
                     if (cached != null && (cached.isRecycled()
@@ -309,7 +415,20 @@ final class SelfDrawnView extends View {
                         cached = null;
                     }
                     Bitmap bitmap = cached;
-                    if (bitmap != null) {
+                    if (!hasData) {
+                        if (bitmap == null) {
+                            bitmap = newlyDecoded.get(imageId);
+                            if (bitmap != null
+                                    && (bitmap.getWidth() != imageWidth
+                                    || bitmap.getHeight() != imageHeight)) {
+                                bitmap = null;
+                            }
+                        }
+                        if (bitmap == null) {
+                            cacheMiss = true;
+                            throw new IOException("missing cached image " + imageId);
+                        }
+                    } else if (bitmap != null) {
                         skipFully(in, byteCount);
                     } else {
                         Bitmap frameExisting = newlyDecoded.get(imageId);
@@ -395,14 +514,39 @@ final class SelfDrawnView extends View {
                             op.i2 = in.readInt();
                             op.text = readString(in);
                             break;
+                        case OP_TEXT_BOX:
+                            op.f1 = in.readFloat();
+                            op.f2 = in.readFloat();
+                            op.f3 = in.readFloat();
+                            op.f4 = in.readFloat();
+                            op.i5 = in.readInt();
+                            op.b1 = in.readUnsignedByte() != 0;
+                            op.text = readString(in);
+                            break;
+                        case OP_TRIANGLE:
+                            op.f1 = in.readFloat();
+                            op.f2 = in.readFloat();
+                            op.f3 = in.readFloat();
+                            op.f4 = in.readFloat();
+                            op.f5 = in.readFloat();
+                            op.f6 = in.readFloat();
+                            break;
+                        case OP_ROUND_RECT_F:
+                            op.f1 = in.readFloat();
+                            op.f2 = in.readFloat();
+                            op.f3 = in.readFloat();
+                            op.f4 = in.readFloat();
+                            op.f5 = in.readFloat();
+                            break;
                         default:
                             throw new IOException("unknown canvas op " + op.code);
                     }
                     parsed.add(op);
                 }
             } catch (IOException | RuntimeException | OutOfMemoryError ex) {
-                Log.w(TAG, "SelfDrawn canvas rejected; keeping previous frame", ex);
+                Log.w(TAG, "Canvas frame rejected; keeping previous frame", ex);
                 recycleFrameFailure(newlyDecoded);
+                notifyFrameRejected(cacheMiss);
                 return;
             }
         }
@@ -431,7 +575,7 @@ final class SelfDrawnView extends View {
                 recycleLater.add(entry.getValue());
             }
             if (imageCacheBytes > MAX_IMAGE_CACHE_BYTES) {
-                Log.w(TAG, "SelfDrawn image cache still above budget after eviction: "
+                Log.w(TAG, "Canvas image cache still above budget after eviction: "
                         + imageCacheBytes + " > " + MAX_IMAGE_CACHE_BYTES);
             }
         }
@@ -530,7 +674,7 @@ final class SelfDrawnView extends View {
         composingStart = -1;
         composingEnd = -1;
         if (had && notify && !destroyed) {
-            fireInput(NativeWidgets.EVENT_INPUT_PREEDIT, -1, 0L, 0.0, "");
+            fireInput(AndroidHost.EVENT_INPUT_PREEDIT, -1, 0L, 0.0, "");
         }
     }
 
@@ -816,18 +960,18 @@ final class SelfDrawnView extends View {
         }
 
         for (int i = 0; i < beforePoints; i++) {
-            fireInput(NativeWidgets.EVENT_INPUT_KEY, 2, 0L, 0.0, "");
+            fireInput(AndroidHost.EVENT_INPUT_KEY, 2, 0L, 0.0, "");
         }
         for (int i = 0; i < afterPoints; i++) {
-            fireInput(NativeWidgets.EVENT_INPUT_KEY, 3, 0L, 0.0, "");
+            fireInput(AndroidHost.EVENT_INPUT_KEY, 3, 0L, 0.0, "");
         }
         if (hadComposing) {
             if (!composing) {
-                fireInput(NativeWidgets.EVENT_INPUT_PREEDIT, -1, 0L, 0.0, "");
+                fireInput(AndroidHost.EVENT_INPUT_PREEDIT, -1, 0L, 0.0, "");
             } else {
                 String composingText = shadowText.substring(composingStart, composingEnd);
                 int cursor = clampi(selMin() - composingStart, 0, composingText.length());
-                fireInput(NativeWidgets.EVENT_INPUT_PREEDIT, cursor, 0L, 0.0, composingText);
+                fireInput(AndroidHost.EVENT_INPUT_PREEDIT, cursor, 0L, 0.0, composingText);
             }
         }
         return true;
@@ -946,8 +1090,15 @@ final class SelfDrawnView extends View {
     }
 
     private void fireInput(int eventCode, int intArg, long longArg, double doubleArg, String text) {
-        if (!destroyed) {
-            host.dispatchEvent(eventCode, id, intArg, longArg, doubleArg, text);
+        if (!destroyed && host != null) {
+            host.dispatchWidgetEvent(id, eventCode, intArg, longArg, doubleArg, text);
+        }
+    }
+
+    private void dispatchEvent(int eventCode, long targetId, int intArg, long longArg,
+                               double doubleArg, String text) {
+        if (!destroyed && host != null) {
+            host.dispatchWidgetEvent(targetId, eventCode, intArg, longArg, doubleArg, text);
         }
     }
 
@@ -1020,6 +1171,9 @@ final class SelfDrawnView extends View {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (!selfDrawnInput) {
+            return super.onKeyDown(keyCode, event);
+        }
         if (!isEnabled() || destroyed) {
             return false;
         }
@@ -1050,7 +1204,7 @@ final class SelfDrawnView extends View {
                 default:
                     break;
             }
-            host.dispatchEvent(NativeWidgets.EVENT_INPUT_KEY, id, named, payload, 0.0, "");
+            dispatchEvent(AndroidHost.EVENT_INPUT_KEY, id, named, payload, 0.0, "");
             return true;
         }
         boolean ctrl = (modifiers & 1) != 0;
@@ -1066,7 +1220,7 @@ final class SelfDrawnView extends View {
                     shadowSelStart = 0;
                     shadowSelEnd = shadowLength();
                 }
-                host.dispatchEvent(NativeWidgets.EVENT_INPUT_KEY, id,
+                dispatchEvent(AndroidHost.EVENT_INPUT_KEY, id,
                         1000 + (int) ch, payload, 0.0, "");
                 return true;
             }
@@ -1084,7 +1238,7 @@ final class SelfDrawnView extends View {
                     && Character.isValidCodePoint(unicode)) {
                 String text = new String(Character.toChars(unicode));
                 shadowInsertText(text);
-                host.dispatchEvent(NativeWidgets.EVENT_INPUT_KEY, id,
+                dispatchEvent(AndroidHost.EVENT_INPUT_KEY, id,
                         1000 + unicode, payload, 0.0, text);
                 return true;
             }
@@ -1094,6 +1248,9 @@ final class SelfDrawnView extends View {
 
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (!selfDrawnInput) {
+            return super.onKeyUp(keyCode, event);
+        }
         if (!isEnabled() || destroyed) {
             return false;
         }
@@ -1117,12 +1274,12 @@ final class SelfDrawnView extends View {
 
     @Override
     public boolean onCheckIsTextEditor() {
-        return !destroyed && isEnabled();
+        return selfDrawnInput && !destroyed && isEnabled();
     }
 
     @Override
     public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
-        if (destroyed || !isEnabled()) {
+        if (!selfDrawnInput || destroyed || !isEnabled()) {
             return null;
         }
         outAttrs.inputType = InputType.TYPE_CLASS_TEXT
@@ -1161,15 +1318,15 @@ final class SelfDrawnView extends View {
                 collapseShadowSelection(cursor);
                 if (hadMarked) {
                     if (!value.isEmpty()) {
-                        fireInput(NativeWidgets.EVENT_INPUT_TEXT, 0, 0L, 0.0, value);
+                        fireInput(AndroidHost.EVENT_INPUT_TEXT, 0, 0L, 0.0, value);
                     }
-                    fireInput(NativeWidgets.EVENT_INPUT_PREEDIT, -1, 0L, 0.0, "");
+                    fireInput(AndroidHost.EVENT_INPUT_PREEDIT, -1, 0L, 0.0, "");
                 } else if (value.codePointCount(0, value.length()) > 1) {
-                    fireInput(NativeWidgets.EVENT_INPUT_TEXT, 0, 0L, 0.0, value);
-                    fireInput(NativeWidgets.EVENT_INPUT_PREEDIT, -1, 0L, 0.0, "");
+                    fireInput(AndroidHost.EVENT_INPUT_TEXT, 0, 0L, 0.0, value);
+                    fireInput(AndroidHost.EVENT_INPUT_PREEDIT, -1, 0L, 0.0, "");
                 } else if (!value.isEmpty()) {
                     int codePoint = value.codePointAt(0);
-                    fireInput(NativeWidgets.EVENT_INPUT_KEY, 1000 + codePoint,
+                    fireInput(AndroidHost.EVENT_INPUT_KEY, 1000 + codePoint,
                             0L, 0.0, value);
                 }
                 return true;
@@ -1205,10 +1362,10 @@ final class SelfDrawnView extends View {
                 }
                 collapseShadowSelection(cursor);
                 if (value.isEmpty()) {
-                    fireInput(NativeWidgets.EVENT_INPUT_PREEDIT, -1, 0L, 0.0, "");
+                    fireInput(AndroidHost.EVENT_INPUT_PREEDIT, -1, 0L, 0.0, "");
                 } else {
                     int cursorInText = clampi(cursor - inserted, 0, value.length());
-                    fireInput(NativeWidgets.EVENT_INPUT_PREEDIT, cursorInText, 0L, 0.0, value);
+                    fireInput(AndroidHost.EVENT_INPUT_PREEDIT, cursorInText, 0L, 0.0, value);
                 }
                 return true;
             }
@@ -1234,14 +1391,14 @@ final class SelfDrawnView extends View {
                     composing = false;
                     composingStart = -1;
                     composingEnd = -1;
-                    fireInput(NativeWidgets.EVENT_INPUT_PREEDIT, -1, 0L, 0.0, "");
+                    fireInput(AndroidHost.EVENT_INPUT_PREEDIT, -1, 0L, 0.0, "");
                 } else {
                     composing = true;
                     composingStart = a;
                     composingEnd = b;
                     String composingText = shadowText.substring(a, b);
                     int cursor = clampi(selMin() - a, 0, composingText.length());
-                    fireInput(NativeWidgets.EVENT_INPUT_PREEDIT, cursor, 0L, 0.0, composingText);
+                    fireInput(AndroidHost.EVENT_INPUT_PREEDIT, cursor, 0L, 0.0, composingText);
                 }
                 return true;
             }
@@ -1343,7 +1500,7 @@ final class SelfDrawnView extends View {
                 if (!valid()) {
                     return false;
                 }
-                return SelfDrawnView.this.dispatchKeyEvent(event);
+                return NativeCanvasView.this.dispatchKeyEvent(event);
             }
         };
     }
@@ -1371,27 +1528,29 @@ final class SelfDrawnView extends View {
         float y = pointerIndex >= 0 ? event.getY(pointerIndex) : event.getY();
         int dpX = Math.round(x / density);
         int dpY = Math.round(y / density);
-        host.dispatchEvent(eventCode, id, dpX, dpY, button, null);
+        dispatchEvent(eventCode, id, dpX, dpY, button, null);
     }
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
-        if (!isEnabled() || destroyed) {
+        if (!touchable || !isEnabled() || destroyed) {
             return false;
         }
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 requestFocus();
-                showSoftKeyboard();
+                if (selfDrawnInput) {
+                    showSoftKeyboard();
+                }
                 activePointerId = event.getPointerId(0);
                 activeButton = buttonCode(event);
-                firePointer(NativeWidgets.EVENT_INPUT_MOUSE_DOWN, event, 0, activeButton);
+                firePointer(AndroidHost.EVENT_INPUT_MOUSE_DOWN, event, 0, activeButton);
                 return true;
             case MotionEvent.ACTION_MOVE: {
                 int index = activePointerId >= 0
                         ? event.findPointerIndex(activePointerId) : -1;
                 if (index >= 0) {
-                    firePointer(NativeWidgets.EVENT_INPUT_MOUSE_MOVE, event, index, 0);
+                    firePointer(AndroidHost.EVENT_INPUT_MOUSE_MOVE, event, index, 0);
                 }
                 return true;
             }
@@ -1399,9 +1558,9 @@ final class SelfDrawnView extends View {
                 int index = activePointerId >= 0
                         ? event.findPointerIndex(activePointerId) : -1;
                 if (index >= 0) {
-                    firePointer(NativeWidgets.EVENT_INPUT_MOUSE_UP, event, index, activeButton);
+                    firePointer(AndroidHost.EVENT_INPUT_MOUSE_UP, event, index, activeButton);
                 } else {
-                    firePointer(NativeWidgets.EVENT_INPUT_MOUSE_UP, event, -1, activeButton);
+                    firePointer(AndroidHost.EVENT_INPUT_MOUSE_UP, event, -1, activeButton);
                 }
                 activePointerId = -1;
                 performClick();
@@ -1410,7 +1569,7 @@ final class SelfDrawnView extends View {
             case MotionEvent.ACTION_CANCEL: {
                 if (activePointerId >= 0) {
                     int index = event.findPointerIndex(activePointerId);
-                    firePointer(NativeWidgets.EVENT_INPUT_MOUSE_UP, event, index, activeButton);
+                    firePointer(AndroidHost.EVENT_INPUT_MOUSE_UP, event, index, activeButton);
                 }
                 activePointerId = -1;
                 return true;
@@ -1422,20 +1581,20 @@ final class SelfDrawnView extends View {
 
     @Override
     public boolean onHoverEvent(MotionEvent event) {
-        if (!isEnabled() || destroyed) {
+        if (!touchable || !isEnabled() || destroyed) {
             return false;
         }
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_HOVER_ENTER:
                 if (!hoverInside) {
                     hoverInside = true;
-                    host.dispatchEvent(NativeWidgets.EVENT_INPUT_MOUSE_ENTER, id, 0, 0, 0.0, null);
+                    dispatchEvent(AndroidHost.EVENT_INPUT_MOUSE_ENTER, id, 0, 0, 0.0, null);
                 }
                 return true;
             case MotionEvent.ACTION_HOVER_EXIT:
                 if (hoverInside) {
                     hoverInside = false;
-                    host.dispatchEvent(NativeWidgets.EVENT_INPUT_MOUSE_LEAVE, id, 0, 0, 0.0, null);
+                    dispatchEvent(AndroidHost.EVENT_INPUT_MOUSE_LEAVE, id, 0, 0, 0.0, null);
                 }
                 return true;
             default:
@@ -1445,7 +1604,7 @@ final class SelfDrawnView extends View {
 
     @Override
     public boolean onGenericMotionEvent(MotionEvent event) {
-        if (!isEnabled() || destroyed) {
+        if (!touchable || !isEnabled() || destroyed) {
             return false;
         }
         if (event.getActionMasked() == MotionEvent.ACTION_SCROLL) {
@@ -1456,7 +1615,7 @@ final class SelfDrawnView extends View {
             if (deltaX != 0 || deltaY != 0) {
                 int dpX = Math.round(event.getX() / density);
                 int dpY = Math.round(event.getY() / density);
-                host.dispatchEvent(NativeWidgets.EVENT_INPUT_WHEEL, id,
+                dispatchEvent(AndroidHost.EVENT_INPUT_WHEEL, id,
                         dpX, dpY, 0.0, deltaX + "," + deltaY);
                 return true;
             }
@@ -1479,12 +1638,14 @@ final class SelfDrawnView extends View {
         int height = getHeight();
         int baseSave = canvas.getSaveCount();
         resetTextPaint();
-        fillPaint.setColor(theme.background);
+        fillPaint.setColor(backgroundColor);
         fillPaint.setStyle(Paint.Style.FILL);
-        canvas.drawRect(0f, 0f, width, height, fillPaint);
+        if (drawBackground) {
+            canvas.drawRect(0f, 0f, width, height, fillPaint);
+        }
 
-        int currentStroke = theme.foreground;
-        int currentFill = theme.background;
+        int currentStroke = foregroundColor;
+        int currentFill = drawBackground ? backgroundColor : 0;
         float strokeWidth = Math.max(1f, density);
         List<RectF> clips = new ArrayList<>();
 
@@ -1585,8 +1746,8 @@ final class SelfDrawnView extends View {
                     break;
                 }
                 case OP_SET_FONT: {
-                    textPaint.setTypeface(NativeTheme.typefaceFor(op.text, op.b1, op.b2));
-                    textPaint.setTextSize(theme.resolvedTextSizePx(op.i1));
+                    textPaint.setTypeface(typefaceFor(op.text, op.b1, op.b2));
+                    textPaint.setTextSize(resolvedTextSizePx(op.i1));
                     textPaint.setUnderlineText(op.b3);
                     break;
                 }
@@ -1594,6 +1755,75 @@ final class SelfDrawnView extends View {
                     textPaint.setColor(currentStroke);
                     String value = op.text == null ? "" : op.text;
                     canvas.drawText(value, dp(op.i1), dp(op.i2), textPaint);
+                    break;
+                }
+                case OP_TEXT_BOX: {
+                    String value = op.text == null ? "" : op.text;
+                    float left = op.f1 * coordScale;
+                    float top = op.f2 * coordScale;
+                    float boxWidth = Math.max(1f, op.f3 * coordScale);
+                    float boxHeight = Math.max(1f, op.f4 * coordScale);
+                    boolean wrap = op.b1;
+                    if (value.isEmpty() || boxWidth <= 1f || boxHeight <= 1f) {
+                        break;
+                    }
+                    layoutPaint.set(textPaint);
+                    layoutPaint.setColor(currentStroke);
+                    layoutPaint.setUnderlineText(false);
+                    Layout.Alignment alignment;
+                    if (op.i5 == 2) {
+                        alignment = Layout.Alignment.ALIGN_OPPOSITE;
+                    } else if (op.i5 == 1) {
+                        alignment = Layout.Alignment.ALIGN_CENTER;
+                    } else {
+                        alignment = Layout.Alignment.ALIGN_NORMAL;
+                    }
+                    StaticLayout.Builder builder = StaticLayout.Builder.obtain(
+                            value, 0, value.length(), layoutPaint,
+                            Math.max(1, (int) Math.ceil(boxWidth)))
+                            .setAlignment(alignment)
+                            .setIncludePad(false)
+                            .setLineSpacing(0f, 1f);
+                    if (!wrap) {
+                        builder.setMaxLines(1).setEllipsize(TextUtils.TruncateAt.END);
+                    }
+                    StaticLayout layout = builder.build();
+                    Paint.FontMetrics metrics = layoutPaint.getFontMetrics();
+                    float naturalHeight = Math.max(1f, metrics.descent - metrics.ascent);
+                    int layoutHeight = layout.getHeight();
+                    boolean centered = !wrap || layout.getLineCount() <= 1
+                            || layoutHeight <= naturalHeight * 1.25f;
+                    float blockHeight = Math.min(layoutHeight, boxHeight);
+                    float blockY = centered
+                            ? top + Math.max(0f, (boxHeight - blockHeight) / 2f)
+                            : top;
+                    int save = canvas.save();
+                    canvas.clipRect(left, top, left + boxWidth, top + boxHeight);
+                    canvas.translate(left, blockY);
+                    layout.draw(canvas);
+                    canvas.restoreToCount(save);
+                    break;
+                }
+                case OP_TRIANGLE: {
+                    path.reset();
+                    path.moveTo(op.f1 * coordScale, op.f2 * coordScale);
+                    path.lineTo(op.f3 * coordScale, op.f4 * coordScale);
+                    path.lineTo(op.f5 * coordScale, op.f6 * coordScale);
+                    path.close();
+                    fillPaint.setColor(currentFill);
+                    fillPaint.setStyle(Paint.Style.FILL);
+                    canvas.drawPath(path, fillPaint);
+                    break;
+                }
+                case OP_ROUND_RECT_F: {
+                    float l = op.f1 * coordScale;
+                    float t = op.f2 * coordScale;
+                    float r = l + op.f3 * coordScale;
+                    float b = t + op.f4 * coordScale;
+                    float radius = Math.max(0f, op.f5 * coordScale);
+                    fillPaint.setColor(currentFill);
+                    fillPaint.setStyle(Paint.Style.FILL);
+                    canvas.drawRoundRect(new RectF(l, t, r, b), radius, radius, fillPaint);
                     break;
                 }
                 default:

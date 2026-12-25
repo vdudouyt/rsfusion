@@ -91,6 +91,7 @@ objc2-app-kit = { version = "0.3.2", features = [
 # through this crate.
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21.1"
+png = "0.18"
 
 # The iOS port's native dependencies. UIKit is the only widget toolkit; the
 # feature list is kept here so the port's modules never touch the manifest.

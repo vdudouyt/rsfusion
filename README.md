@@ -97,9 +97,31 @@ dynamically, so objc2's debug selector encoding check rejects valid sends to
 ## Android development
 
 The Android port renders native Android framework widgets (`android.widget.*`
-and `android.app.*`) through a minimal Java host activity and JNI bridge. The
-Rust core runs on its own thread while the Java host owns the Android Views on
-the UI thread; no Gradle, AndroidX, or CSS is used.
+and `android.app.*`) through a minimal Java runtime shell and JNI bridge. No
+Gradle, AndroidX, or CSS is used.
+
+Architecture:
+
+* The Java shell is exactly three files under
+  `android/host/src/dev/rsfusion/android/host/`: `HostActivity.java`
+  (Activity, theme/insets lifecycle, fixed native entry points),
+  `AndroidHost.java` (UI-thread task trampoline, generic platform listener
+  adapters, ready/snapshot/teardown lifecycle), and `NativeCanvasView.java`
+  (generic display-list `View` with Canvas decoding, pointer input, and
+  shadow-document IME/keyboard handling). There are no per-widget Java classes.
+* All widget, dialog, toolbar, shortcut, table/tree, splitter, tab bar,
+  scrollbar, group box, self-drawn, and window logic lives in Rust under
+  `src/ports/android/`, using class/method/field IDs cached in
+  `jni_support.rs`. Rust runs its core on a dedicated thread; every Android
+  View operation is marshalled to the Java UI thread through `AndroidHost`
+  (`runTask` synchronous, `postTask`/`postDelayedTask` FIFO posted tasks).
+  Java input/layout callbacks queue events back to the Rust core without
+  blocking the UI thread.
+* Self-drawn widgets and table/tree grid surfaces send one compact binary
+  display list per repaint as a single `byte[]`; `NativeCanvasView` decodes and
+  paints it locally on the Android `Canvas` (no per-primitive JNI calls).
+  Geometry updates still touch only changed parts, with measurement and layout
+  caching on the Rust side.
 
 Build requirements:
 
@@ -155,7 +177,8 @@ default 40 seconds) prevents hangs. On failure the app is stopped, logcat is
 saved to `<outdir>/<example>.log`, useful excerpts are printed, and the script
 exits non-zero.
 
-Run the lightweight Java host unit tests (no device or emulator needed):
+Run the lightweight pure-Java shell test (packing/event-code ABI checks; no
+device or emulator needed):
 
 ```nohighlight
 $ scripts/android-test-java.sh
@@ -195,9 +218,11 @@ Android/mobile differences:
   physical Ctrl key, not Meta/Cmd; active IME composition/marked text takes
   precedence over shortcut matching; and `Escape` maps to the Back key. Back
   cancels dialogs or modal dialog windows when no shortcut consumes it.
-* `Splitter`, `ScrollBar`, and self-drawn/custom widgets are custom native
-  Android views. Compact stacks keep their natural size on the phone viewport
-  while expanding widgets (tables, text areas, splitters, spacers) fill the
-  available space.
+* `Splitter`, `ScrollBar`, `GroupBox`, and self-drawn/custom widgets are
+  custom native Android views managed by Rust. Table and Tree render their
+  grid/header surface through the shared `GridCanvas` display list and place
+  native cell widgets in clipped host containers above it. Compact stacks keep
+  their natural size on the phone viewport while expanding widgets (tables,
+  text areas, splitters, spacers) fill the available space.
 * Snapshot mode skips blocking dialogs, context menus, file pickers, and custom
   modal dialogs so the main view can be captured and the app can exit.

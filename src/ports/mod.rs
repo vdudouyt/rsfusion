@@ -10,6 +10,8 @@ use std::cell::Cell;
 use std::path::PathBuf;
 
 pub mod active;
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod android_keys;
 #[cfg(target_os = "android")]
 pub mod android;
 #[cfg(target_os = "macos")]

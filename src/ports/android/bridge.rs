@@ -1,38 +1,81 @@
-//! The JNI bridge between the Rust Android port and the minimal Java host.
+//! JNI bridge between the Rust Android port and the minimal Java runtime shell.
 //!
 //! Threading and lifetime rules:
-//! - The Java UI thread owns every Android View. Methods on `NativeUi` called
-//!   from here dispatch to the main Looper and block the Rust core thread until
-//!   the task has run; the UI thread never waits on the Rust thread in return.
-//! - Java-to-Rust callbacks (clicks, content resizes, stop requests) execute on
-//!   the Java UI thread and only touch `SharedState`: they append to the event
-//!   queue and notify the condition variable without calling back into Java.
-//!   The Rust core thread consumes the queue in `run_event_loop` and dispatches
-//!   into the active view/tree on that thread only.
-//! - Ids passed to Java are backend-assigned handles, never Rust pointers, so a
-//!   late click or layout callback cannot dangle into dropped backend state.
-//! - Every Android host run gets a fresh session id, installed into the Java
-//!   `NativeUi` before its core thread starts. Java callbacks carry the session
-//!   id back, and each `AndroidBackend` holds its own `Arc<HostRuntime>` instead
-//!   of looking up a process-global host per JNI call. A recreated Activity
-//!   therefore cannot receive work from, or steer, an older core run; old
-//!   sessions are ignored and asked to stop. On teardown the runtime is removed
-//!   from the registry, its Java views are torn down via `finishHost`, and the
-//!   global reference is released.
-//! - Every JNI call happens on behalf of the Rust core thread. The thread is
-//!   attached permanently on first use (jni-rs detaches it when it exits). No
-//!   Rust panic may unwind across a JNI boundary; the harness wraps the exported
-//!   entry points with `panic_guard`, and the bridge only returns `Result`s.
+//! - The Java UI thread owns every Android View. The Rust core thread runs on a
+//!   dedicated thread and asks `AndroidHost` to execute Rust-defined UI tasks on
+//!   the main Looper through a fixed `nativeOnEvent` callback. Synchronous tasks
+//!   block the core thread until the UI thread has run them; posted tasks are
+//!   fire-and-forget and stay FIFO ordered on the Looper.
+//! - Java-to-Rust callbacks (widget events, focus, shortcuts, UI callbacks,
+//!   content resizes) execute on the Java UI thread and never wait on the core
+//!   thread. Widget events append to `SharedState`; UI-local callbacks and key
+//!   matching run Rust logic directly on the UI thread.
+//! - Window/widget logic and Android framework calls live in Rust via cached
+//!   JNI class/method/field ids in `jni_support`; the Java shell only provides
+//!   the activity, UI task/listener trampoline, generic canvas view and
+//!   snapshot lifecycle.
+//! - Ids passed from Java are backend-assigned handles, never Rust pointers.
+//!   Every Android host run has a fresh session id; stale callbacks are ignored.
 
-use jni::objects::{GlobalRef, JObject, JString, JValue};
-use jni::sys::{jboolean, jint, jlong};
+use jni::objects::{GlobalRef, JObject, JValue, JValueOwned};
+use jni::sys::jlong;
 use jni::{JNIEnv, JavaVM};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::sync::{Arc, Condvar, Mutex};
 
+use super::android_api as api;
+use super::jni_support::*;
+pub(super) use super::runtime::ShortcutBinding;
+use super::runtime::{DialogUiState, FocusTarget, UiRuntime};
+use super::theme::AndroidTheme;
 use super::support;
+
+pub(super) const EVENT_UI_TASK: i32 = 100;
+pub(super) const EVENT_UI_CALLBACK: i32 = 101;
+pub(super) const EVENT_KEY: i32 = 102;
+pub(super) const EVENT_ACTIVITY_RESULT: i32 = 103;
+pub(super) const EVENT_DESTROY: i32 = 104;
+pub(super) const EVENT_CLEAR_KEYS: i32 = 105;
+pub(super) const EVENT_FOCUS_CHECK: i32 = 106;
+
+pub(super) const EVENT_CLICKED: i32 = 1;
+pub(super) const EVENT_TEXT_CHANGED: i32 = 2;
+pub(super) const EVENT_SELECTION_CHANGED: i32 = 3;
+pub(super) const EVENT_CHECK_TOGGLED: i32 = 4;
+pub(super) const EVENT_VALUE_CHANGED: i32 = 5;
+pub(super) const EVENT_VALUE_CHANGED_FLOAT: i32 = 6;
+pub(super) const EVENT_TAB_CHANGED: i32 = 7;
+pub(super) const EVENT_ROW_CLICKED: i32 = 8;
+pub(super) const EVENT_ROW_DOUBLE_CLICKED: i32 = 9;
+pub(super) const EVENT_ROW_RIGHT_CLICKED: i32 = 10;
+pub(super) const EVENT_HEADER_CLICKED: i32 = 11;
+pub(super) const EVENT_INPUT_MOUSE_DOWN: i32 = 12;
+pub(super) const EVENT_INPUT_MOUSE_UP: i32 = 13;
+pub(super) const EVENT_INPUT_MOUSE_MOVE: i32 = 14;
+pub(super) const EVENT_INPUT_MOUSE_ENTER: i32 = 15;
+pub(super) const EVENT_INPUT_MOUSE_LEAVE: i32 = 16;
+pub(super) const EVENT_INPUT_WHEEL: i32 = 17;
+pub(super) const EVENT_INPUT_KEY: i32 = 18;
+pub(super) const EVENT_INPUT_TEXT: i32 = 19;
+pub(super) const EVENT_INPUT_PREEDIT: i32 = 20;
+pub(super) const EVENT_INPUT_FOCUS: i32 = 21;
+pub(super) const EVENT_OPEN_URL: i32 = 22;
+pub(super) const EVENT_CONTEXT_MENU_REQUEST: i32 = 23;
+pub(super) const EVENT_WINDOW_CANCELLED: i32 = 24;
+pub(super) const EVENT_WINDOW_RESIZED: i32 = 25;
+pub(super) const EVENT_SHORTCUT_TRIGGERED: i32 = 26;
+pub(super) const EVENT_FOCUS_CHANGED: i32 = 27;
+pub(super) const EVENT_SLIDER_PROGRESS: i32 = 28;
+pub(super) const EVENT_TOUCH: i32 = 29;
+pub(super) const EVENT_EDITOR_ACTION: i32 = 30;
+pub(super) const EVENT_COMBO_SELECTED: i32 = 31;
+pub(super) const EVENT_GRID_SCROLL: i32 = 32;
+pub(super) const EVENT_A11Y_ACTION: i32 = 33;
+pub(super) const EVENT_CANVAS_FRAME_REJECTED: i32 = 34;
 
 /// Events posted from the Java UI thread into the Rust core thread.
 #[derive(Debug)]
@@ -43,7 +86,12 @@ pub(super) enum NativeEvent {
     CheckToggled(u64, bool),
     ValueChanged(u64, i64),
     ValueChangedFloat(u64, f64),
+    SliderProgress(u64, i32, bool),
+    ComboSelected(u64, usize),
+    SpinNudge(u64, i32),
+    FocusChanged(u64, bool),
     TabChanged(u64, usize),
+    GridScroll(u64, i32, i32, f32, f32),
     RowClicked(u64, usize),
     RowDoubleClicked(u64, usize),
     RowRightClicked(u64, usize),
@@ -53,6 +101,10 @@ pub(super) enum NativeEvent {
     WindowResized(u64, i32, i32),
     ShortcutTriggered(u64, bool, String),
     Input(u64, crate::input::InputEvent),
+    Touch(u64, i32, f64, f64),
+    GridAccessibility(u64, i32, i32),
+    CanvasFrameRejected(u64, bool),
+    EditorAction(u64, i32),
     OpenUrl(String),
     Resize,
 }
@@ -63,8 +115,8 @@ pub(super) struct EventBatch {
     pub(super) events: Vec<NativeEvent>,
 }
 
-/// Result posted back by a Java services dialog. Responses are keyed by the
-/// Rust-assigned request id and only accepted while that request is active.
+/// Result posted back by a dialog. Responses are keyed by the Rust-assigned
+/// request id and only accepted while that request is active.
 #[derive(Debug)]
 pub(super) struct DialogResponse {
     pub(super) code: i32,
@@ -86,9 +138,8 @@ struct QueueInner {
     progress_cancelled: HashSet<u64>,
 }
 
-/// Cross-thread control/event queue shared by the Rust backend, its `Waker`
-/// handles and the Java callbacks. It owns no raw pointers and can outlive the
-/// `AndroidBackend` during teardown safely.
+/// Cross-thread control/event queue shared by the Rust backend, its waker
+/// handles and the Java callbacks.
 pub(super) struct SharedState {
     inner: Mutex<QueueInner>,
     wake: Condvar,
@@ -122,6 +173,10 @@ impl SharedState {
 
     pub(super) fn is_quit_requested(&self) -> bool {
         self.lock().quit_requested
+    }
+
+    pub(super) fn is_finished(&self) -> bool {
+        self.lock().finished
     }
 
     pub(super) fn push_event(&self, event: NativeEvent) {
@@ -183,7 +238,8 @@ impl SharedState {
     pub(super) fn mark_progress_cancelled(&self, progress_id: u64) -> bool {
         let mut inner = self.lock();
         if progress_id == 0 || inner.quit_requested || inner.finished
-                || !inner.active_progress.contains(&progress_id) {
+            || !inner.active_progress.contains(&progress_id)
+        {
             return false;
         }
         inner.progress_cancelled.insert(progress_id);
@@ -249,8 +305,6 @@ impl SharedState {
         }
     }
 
-    /// Block the Rust core thread until there is a wake tick, a queued event,
-    /// or a quit request. A spurious wake-up simply loops.
     pub(super) fn wait_batch(&self) -> EventBatch {
         let mut inner = self.lock();
         loop {
@@ -275,73 +329,440 @@ impl SharedState {
     }
 }
 
-/// One Android Activity/NativeUi host and the Rust core session bound to it.
-///
-/// `ui` is a JNI global reference kept alive until the owning backend and the
-/// registry entry are gone, so a late callback/thread can never target a newer
-/// Activity through process-global lookup.
+type UiTask = Box<dyn FnOnce(&mut JNIEnv, &HostRuntime) + Send + 'static>;
+type UiCallback =
+    Arc<dyn Fn(&mut JNIEnv, &HostRuntime, i32, i64, f64, Option<String>) + Send + Sync + 'static>;
+
+/// One Android Activity/AndroidHost runtime and the Rust core session bound to it.
 pub(super) struct HostRuntime {
-    vm: JavaVM,
-    ui: GlobalRef,
+    pub(super) vm: JavaVM,
+    pub(super) ui: GlobalRef,
+    pub(super) activity: GlobalRef,
+    pub(super) root: GlobalRef,
+    pub(super) content: GlobalRef,
     pub(super) density: f32,
+    pub(super) android_theme: AndroidTheme,
     pub(super) theme: crate::theme::Theme,
     pub(super) shared: Arc<SharedState>,
     pub(super) session: u64,
     pub(super) snapshot: bool,
-    /// Cached native SizeHint/MinSizeHint measurements per widget handle.
-    /// Android's measureViewPx ignores the query kind, so both hints share one
-    /// UI-thread roundtrip; entries are dropped when size-affecting content or
-    /// state changes. Without this, every layout pass across a dialog did a
-    /// blocking JNI roundtrip per widget on every keystroke.
+    pub(super) ui_state: UiRuntime,
+    pub(super) main_window_handle: AtomicU64,
+    pub(super) double_tap_timeout_ms: i64,
+    pub(super) long_press_timeout_ms: i64,
+    pub(super) touch_slop_px: f32,
+    pub(super) min_fling_velocity: f32,
+    pub(super) max_fling_velocity: f32,
     measure_cache: Mutex<HashMap<u64, (i32, i32)>>,
+    ui_tasks: Mutex<HashMap<u64, UiTask>>,
+    next_task_id: AtomicU64,
+    callbacks: Mutex<HashMap<u64, UiCallback>>,
+    next_callback_id: AtomicU64,
 }
 
 impl HostRuntime {
-    fn jni_call<R>(
-        &self,
-        f: impl FnOnce(&mut JNIEnv, &JObject<'static>) -> jni::errors::Result<R>,
-    ) -> Result<R, String> {
-        let mut env = self
-            .vm
-            .attach_current_thread_permanently()
-            .map_err(|e| format!("JNI attach failed: {e}"))?;
-        // Every call runs inside a local reference frame: the Rust core thread
-        // is attached permanently and lives for the whole run, so local JNI
-        // references must be released after each operation instead of
-        // accumulating until the thread detaches. All returned values are
-        // primitives or owned Rust strings.
-        let result = env.with_local_frame(16, |env| f(env, self.ui.as_obj()));
-        match result {
-            Ok(value) => Ok(value),
-            Err(err) => Err(take_java_exception(&mut env, err)),
-        }
-    }
-
     pub(super) fn invalidate_measure(&self, handle: u64) {
         if let Ok(mut cache) = self.measure_cache.lock() {
             cache.remove(&handle);
         }
     }
 
-    pub(super) fn create_view(
+    fn java_call_core<F, R>(&self, f: F) -> Result<R, String>
+    where
+        F: FnOnce(&mut JNIEnv, &JObject) -> Result<R, String>,
+    {
+        let mut env = match self.vm.get_env() {
+            Ok(env) => env,
+            Err(_) => self
+                .vm
+                .attach_current_thread_permanently()
+                .map_err(|e| format!("JNI attach failed: {e}"))?,
+        };
+        let ui_obj = self.ui.as_obj();
+        f(&mut env, ui_obj)
+    }
+
+    pub(super) fn run_ui_task_inline(
+        &self,
+        env: &mut JNIEnv,
+        task_id: u64,
+    ) {
+        let task = {
+            let mut tasks = self.ui_tasks.lock().unwrap_or_else(|e| e.into_inner());
+            tasks.remove(&task_id)
+        };
+        if let Some(task) = task {
+            local_frame(env, |env| {
+                task(env, self);
+            });
+        } else {
+            support::log_warn(&format!(
+                "Android UI task {task_id} missing or already executed"
+            ));
+        }
+    }
+
+    pub(super) fn run_ui_task_from_event(
+        &self,
+        task_id: u64,
+        env: Option<&mut JNIEnv>,
+    ) {
+        if let Some(env) = env {
+            self.run_ui_task_inline(env, task_id);
+            return;
+        }
+        match self.vm.get_env() {
+            Ok(mut env) => self.run_ui_task_inline(&mut env, task_id),
+            Err(err) => support::log_error(&format!(
+                "get_env for UI task {task_id} failed: {err}"
+            )),
+        }
+    }
+
+    pub(super) fn invoke_ui_callback_from_event(
+        &self,
+        callback_id: u64,
+        int_arg: i32,
+        long_arg: i64,
+        double_arg: f64,
+        text: Option<String>,
+        env: Option<&mut JNIEnv>,
+    ) {
+        let callback = {
+            let callbacks = self.callbacks.lock().unwrap_or_else(|e| e.into_inner());
+            callbacks.get(&callback_id).cloned()
+        };
+        let Some(callback) = callback else {
+            support::log_warn(&format!("Android UI callback {callback_id} is missing"));
+            return;
+        };
+        if let Some(env) = env {
+            local_frame(env, |env| {
+                callback(env, self, int_arg, long_arg, double_arg, text);
+            });
+            return;
+        }
+        match self.vm.get_env() {
+            Ok(mut env) => {
+                local_frame(&mut env, |env| {
+                    callback(env, self, int_arg, long_arg, double_arg, text);
+                });
+            }
+            Err(err) => support::log_error(&format!(
+                "get_env for UI callback {callback_id} failed: {err}"
+            )),
+        }
+    }
+
+    /// Execute a Rust closure synchronously on the Java UI thread, returning
+    /// its result. The core thread blocks while the UI thread runs the closure.
+    pub(super) fn call_ui<R, F>(&self, f: F) -> Result<R, String>
+    where
+        R: Send + 'static,
+        F: FnOnce(&mut JNIEnv, &HostRuntime) -> Result<R, String> + Send + 'static,
+    {
+        let slot = Arc::new(Mutex::new(None::<Result<R, String>>));
+        let task_slot = Arc::clone(&slot);
+        let task_id = self.next_task_id.fetch_add(1, Ordering::SeqCst).max(1);
+        let task: UiTask = Box::new(move |env, host| {
+            let result = catch_unwind(AssertUnwindSafe(|| f(env, host)))
+                .unwrap_or_else(|_| Err("Android UI task panicked".to_string()));
+            *task_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+        });
+        {
+            let mut tasks = self.ui_tasks.lock().unwrap_or_else(|e| e.into_inner());
+            tasks.insert(task_id, task);
+        }
+        let call_result = self.java_call_core(|env, ui| {
+            let result = call_method(
+                env,
+                ui,
+                "dev/rsfusion/android/host/AndroidHost",
+                "runTask",
+                "(J)V",
+                &[JValue::Long(task_id as jlong)],
+            )?;
+            ret_void(result)
+        });
+        if let Err(err) = &call_result {
+            let mut tasks = self.ui_tasks.lock().unwrap_or_else(|e| e.into_inner());
+            tasks.remove(&task_id);
+            return Err(err.clone());
+        }
+        let result = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+        match result {
+            Some(result) => result,
+            None => Err(format!("Android UI task {task_id} did not execute")),
+        }
+    }
+
+    /// Queue a Rust closure on the Java UI thread without waiting.
+    pub(super) fn post_ui<F>(&self, f: F) -> Result<(), String>
+    where
+        F: FnOnce(&mut JNIEnv, &HostRuntime) -> Result<(), String> + Send + 'static,
+    {
+        let task_id = self.next_task_id.fetch_add(1, Ordering::SeqCst).max(1);
+        let task: UiTask = Box::new(move |env, host| {
+            let result = catch_unwind(AssertUnwindSafe(|| f(env, host)))
+                .unwrap_or_else(|_| Err("Android UI task panicked".to_string()));
+            if let Err(err) = result {
+                support::log_error(&format!("Android UI task {task_id} failed: {err}"));
+            }
+        });
+        {
+            let mut tasks = self.ui_tasks.lock().unwrap_or_else(|e| e.into_inner());
+            tasks.insert(task_id, task);
+        }
+        let call_result = self.java_call_core(|env, ui| {
+            let result = call_method(
+                env,
+                ui,
+                "dev/rsfusion/android/host/AndroidHost",
+                "postTask",
+                "(J)V",
+                &[JValue::Long(task_id as jlong)],
+            )?;
+            ret_void(result)
+        });
+        if let Err(err) = call_result {
+            let mut tasks = self.ui_tasks.lock().unwrap_or_else(|e| e.into_inner());
+            tasks.remove(&task_id);
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    pub(super) fn post_ui_delayed<F>(&self, delay_ms: i64, f: F) -> Result<(), String>
+    where
+        F: FnOnce(&mut JNIEnv, &HostRuntime) -> Result<(), String> + Send + 'static,
+    {
+        let task_id = self.next_task_id.fetch_add(1, Ordering::SeqCst).max(1);
+        let task: UiTask = Box::new(move |env, host| {
+            let result = catch_unwind(AssertUnwindSafe(|| f(env, host)))
+                .unwrap_or_else(|_| Err("Android UI task panicked".to_string()));
+            if let Err(err) = result {
+                support::log_error(&format!("Android UI delayed task {task_id} failed: {err}"));
+            }
+        });
+        {
+            let mut tasks = self.ui_tasks.lock().unwrap_or_else(|e| e.into_inner());
+            tasks.insert(task_id, task);
+        }
+        let call_result = self.java_call_core(|env, ui| {
+            let posted = call_method(
+                env,
+                ui,
+                "dev/rsfusion/android/host/AndroidHost",
+                "postDelayedTask",
+                "(JJ)Z",
+                &[JValue::Long(task_id as jlong), JValue::Long(delay_ms as jlong)],
+            )
+            .and_then(ret_bool)?;
+            if posted {
+                Ok(())
+            } else {
+                Err("Java Looper rejected delayed UI task".to_string())
+            }
+        });
+        if let Err(err) = call_result {
+            let mut tasks = self.ui_tasks.lock().unwrap_or_else(|e| e.into_inner());
+            tasks.remove(&task_id);
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    pub(super) fn register_callback<F>(&self, f: F) -> u64
+    where
+        F: Fn(&mut JNIEnv, &HostRuntime, i32, i64, f64, Option<String>) + Send + Sync + 'static,
+    {
+        let id = self.next_callback_id.fetch_add(1, Ordering::SeqCst).max(1);
+        let mut callbacks = self.callbacks.lock().unwrap_or_else(|e| e.into_inner());
+        callbacks.insert(id, Arc::new(f));
+        id
+    }
+
+    pub(super) fn unregister_callback(&self, id: u64) {
+        let mut callbacks = self.callbacks.lock().unwrap_or_else(|e| e.into_inner());
+        callbacks.remove(&id);
+    }
+
+    pub(super) fn view_ref(&self, handle: u64) -> Option<GlobalRef> {
+        let views = self.ui_state.views.lock().unwrap_or_else(|e| e.into_inner());
+        views.get(&handle).map(|entry| entry.view.clone())
+    }
+
+    pub(super) fn request_focus_check(&self, env: &mut JNIEnv) {
+        if let Err(err) = call_method(
+            env,
+            self.ui.as_obj(),
+            "dev/rsfusion/android/host/AndroidHost",
+            "requestEnsureFocusedVisible",
+            "()V",
+            &[],
+        ) {
+            support::log_warn(&format!("requestEnsureFocusedVisible failed: {err}"));
+        }
+    }
+
+    pub(super) fn notify_ready(&self) -> Result<(), String> {
+        self.java_call_core(|env, ui| {
+            let result = call_method(
+                env,
+                ui,
+                "dev/rsfusion/android/host/AndroidHost",
+                "notifyReady",
+                "()V",
+                &[],
+            )?;
+            ret_void(result)
+        })
+    }
+
+    pub(super) fn finish_host(&self) -> Result<(), String> {
+        // If teardown runs on the Java UI thread itself (for example
+        // nativeStart's core-thread spawn failure path), posting a UI task and
+        // waiting would deadlock the Looper. Run teardown directly on that
+        // thread instead.
+        let on_ui_thread = self
+            .java_call_core(|env, _ui| {
+                call_static_method(
+                    env,
+                    "dev/rsfusion/android/host/AndroidHost",
+                    "isUiThread",
+                    "()Z",
+                    &[],
+                )
+                .and_then(ret_bool)
+            })
+            .unwrap_or(false);
+        if on_ui_thread {
+            return self.java_call_core(|env, ui| {
+                self.dismiss_all_dialogs(env);
+                let result = call_method(
+                    env,
+                    ui,
+                    "dev/rsfusion/android/host/AndroidHost",
+                    "finishHost",
+                    "()V",
+                    &[],
+                )?;
+                ret_void(result)
+            });
+        }
+        let ui_result = self.call_ui(|env, host| {
+            host.dismiss_all_dialogs(env);
+            // Let Java finish the Activity and clear the content hierarchy.
+            let result = call_method(
+                env,
+                host.ui.as_obj(),
+                "dev/rsfusion/android/host/AndroidHost",
+                "finishHost",
+                "()V",
+                &[],
+            )?;
+            ret_void(result)?;
+            Ok(())
+        });
+        if ui_result.is_ok() {
+            return ui_result;
+        }
+        // The task trampoline may already be unavailable during early
+        // teardown. AndroidHost.finishHost is idempotent and posts itself to
+        // the UI thread when called off-thread, so invoke it directly.
+        let fallback = self.java_call_core(|env, ui| {
+            let result = call_method(
+                env,
+                ui,
+                "dev/rsfusion/android/host/AndroidHost",
+                "finishHost",
+                "()V",
+                &[],
+            )?;
+            ret_void(result)
+        });
+        match (ui_result, fallback) {
+            (Err(err), Ok(())) => {
+                support::log_warn(&format!(
+                    "finishHost UI task failed ({err}); direct finishHost succeeded"
+                ));
+                Ok(())
+            }
+            (_, Err(fallback_err)) => Err(fallback_err),
+            (Ok(()), _) => Ok(()),
+        }
+    }
+
+    pub(super) fn dismiss_all_dialogs(&self, env: &mut JNIEnv) {
+        super::widgets::toolbar::teardown(env, self);
+        let dialogs: Vec<GlobalRef> = {
+            let mut active = self
+                .ui_state
+                .active_dialogs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            active.drain().map(|(_, dialog)| dialog).collect()
+        };
+        for dialog in dialogs {
+            let _ = call_method(
+                env,
+                &dialog,
+                "android/app/Dialog",
+                "dismiss",
+                "()V",
+                &[],
+            );
+        }
+        let custom: Vec<DialogUiState> = {
+            let mut windows = self
+                .ui_state
+                .dialog_windows
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            windows.drain().map(|(_, state)| state).collect()
+        };
+        for state in custom {
+            let _ = call_method(
+                env,
+                &state.dialog,
+                "android/app/Dialog",
+                "dismiss",
+                "()V",
+                &[],
+            );
+            if state.layout_callback_id != 0 {
+                self.unregister_callback(state.layout_callback_id);
+            }
+            if state.cancel_callback_id != 0 {
+                self.unregister_callback(state.cancel_callback_id);
+            }
+            if state.insets_callback_id != 0 {
+                self.unregister_callback(state.insets_callback_id);
+            }
+        }
+        self.ui_state
+            .shortcuts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .consumed
+            .clear();
+    }
+
+    pub(super) fn set_dialog_requested_size(
         &self,
         handle: u64,
-        parent: Option<u64>,
-        kind: i32,
-    ) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            env.call_method(
-                ui,
-                "createView",
-                "(JJI)V",
-                &[
-                    JValue::Long(handle as jlong),
-                    JValue::Long(parent.unwrap_or(0) as jlong),
-                    JValue::Int(kind as jint),
-                ],
-            )?
-            .v()
-        })
+        width_px: i32,
+        height_px: i32,
+    ) -> Result<(i32, i32), String> {
+        super::widgets::window::set_dialog_requested_size(self, handle, width_px, height_px)
+    }
+
+    pub(super) fn show_dialog(&self, handle: u64) -> Result<(i32, i32), String> {
+        super::widgets::window::show_dialog(self, handle)
+    }
+
+    pub(super) fn dismiss_dialog(&self, handle: u64) -> Result<(), String> {
+        super::widgets::window::dismiss_dialog(self, handle)
     }
 
     pub(super) fn set_geometry_px(
@@ -352,1339 +773,24 @@ impl HostRuntime {
         width: i32,
         height: i32,
     ) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            env.call_method(
-                ui,
-                "setGeometryPx",
-                "(JIIII)V",
-                &[
-                    JValue::Long(handle as jlong),
-                    JValue::Int(x),
-                    JValue::Int(y),
-                    JValue::Int(width),
-                    JValue::Int(height),
-                ],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn set_text(&self, handle: u64, text: &str) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            let value = env.new_string(text)?;
-            let arg: JValue = (&value).into();
-            env.call_method(
-                ui,
-                "setText",
-                "(JLjava/lang/String;)V",
-                &[JValue::Long(handle as jlong), arg],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn set_visible(&self, handle: u64, visible: bool) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            env.call_method(
-                ui,
-                "setVisible",
-                "(JZ)V",
-                &[JValue::Long(handle as jlong), JValue::Bool(visible as u8)],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn set_enabled(&self, handle: u64, enabled: bool) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            env.call_method(
-                ui,
-                "setEnabled",
-                "(JZ)V",
-                &[JValue::Long(handle as jlong), JValue::Bool(enabled as u8)],
-            )?
-            .v()
-        })
-    }
-
-    fn set_rgb_color(
-        &self,
-        method: &str,
-        handle: u64,
-        r: u8,
-        g: u8,
-        b: u8,
-        inherit: bool,
-    ) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            env.call_method(
-                ui,
-                method,
-                "(JIIIZ)V",
-                &[
-                    JValue::Long(handle as jlong),
-                    JValue::Int(r as jint),
-                    JValue::Int(g as jint),
-                    JValue::Int(b as jint),
-                    JValue::Bool(inherit as u8),
-                ],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn set_text_color_rgb(
-        &self,
-        handle: u64,
-        r: u8,
-        g: u8,
-        b: u8,
-        inherit: bool,
-    ) -> Result<(), String> {
-        self.set_rgb_color("setTextColorRgb", handle, r, g, b, inherit)
-    }
-
-    pub(super) fn set_background_rgb(
-        &self,
-        handle: u64,
-        r: u8,
-        g: u8,
-        b: u8,
-        inherit: bool,
-    ) -> Result<(), String> {
-        self.set_rgb_color("setBackgroundRgb", handle, r, g, b, inherit)
-    }
-
-    pub(super) fn set_window_title(&self, handle: u64, title: &str) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            let value = env.new_string(title)?;
-            let arg: JValue = (&value).into();
-            env.call_method(
-                ui,
-                "setWindowTitle",
-                "(JLjava/lang/String;)V",
-                &[JValue::Long(handle as jlong), arg],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn set_dialog_requested_size(
-        &self,
-        handle: u64,
-        width_px: i32,
-        height_px: i32,
-    ) -> Result<(i32, i32), String> {
-        let packed = self.jni_call(|env, ui| {
-            env.call_method(
-                ui,
-                "setDialogRequestedSize",
-                "(JII)J",
-                &[
-                    JValue::Long(handle as jlong),
-                    JValue::Int(width_px),
-                    JValue::Int(height_px),
-                ],
-            )?
-            .j()
-        })?;
-        Ok(unpack_size(packed))
-    }
-
-    pub(super) fn show_dialog(&self, handle: u64) -> Result<(i32, i32), String> {
-        let packed = self.jni_call(|env, ui| {
-            env.call_method(
-                ui,
-                "showDialog",
-                "(J)J",
-                &[JValue::Long(handle as jlong)],
-            )?
-            .j()
-        })?;
-        Ok(unpack_size(packed))
-    }
-
-    pub(super) fn dismiss_dialog(&self, handle: u64) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            env.call_method(
-                ui,
-                "dismissDialog",
-                "(J)V",
-                &[JValue::Long(handle as jlong)],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn measure_view_px(&self, handle: u64, what: i32) -> Result<(i32, i32), String> {
-        if let Ok(cache) = self.measure_cache.lock() {
-            if let Some(&size) = cache.get(&handle) {
-                return Ok(size);
-            }
-        }
-        let packed = self.jni_call(|env, ui| {
-            env.call_method(
-                ui,
-                "measureViewPx",
-                "(JI)J",
-                &[JValue::Long(handle as jlong), JValue::Int(what as jint)],
-            )?
-            .j()
-        })?;
-        let size = unpack_size(packed);
-        if let Ok(mut cache) = self.measure_cache.lock() {
-            cache.insert(handle, size);
-        }
-        Ok(size)
-    }
-
-    pub(super) fn destroy_views(&self, handles: &[u64]) -> Result<(), String> {
-        if handles.is_empty() {
-            return Ok(());
-        }
-        let ids: Vec<jlong> = handles.iter().map(|handle| *handle as jlong).collect();
-        self.jni_call(|env, ui| {
-            let array = env.new_long_array(ids.len() as i32)?;
-            env.set_long_array_region(&array, 0, &ids)?;
-            let object: JObject = array.into();
-            env.call_method(ui, "destroyViews", "([J)V", &[JValue::Object(&object)])?
-                .v()
-        })
-    }
-
-    pub(super) fn notify_ready(&self) -> Result<(), String> {
-        self.jni_call(|env, ui| env.call_method(ui, "notifyReady", "()V", &[])?.v())
-    }
-
-    pub(super) fn finish_host(&self) -> Result<(), String> {
-        self.jni_call(|env, ui| env.call_method(ui, "finishHost", "()V", &[])?.v())
-    }
-
-    pub(super) fn open_url(&self, url: &str) {
-        let result = self.jni_call(|env, ui| {
-            let value = env.new_string(url)?;
-            let arg: JValue = (&value).into();
-            env.call_method(ui, "openUrl", "(Ljava/lang/String;)V", &[arg])?
-                .v()
-        });
-        if let Err(err) = result {
-            support::log_warn(&format!("openUrl failed: {err}"));
-        }
-    }
-
-    pub(super) fn set_clipboard_text(&self, text: &str) {
-        let result = self.jni_call(|env, ui| {
-            let value = env.new_string(text)?;
-            let arg: JValue = (&value).into();
-            env.call_method(ui, "setClipboardText", "(Ljava/lang/String;)V", &[arg])?
-                .v()
-        });
-        if let Err(err) = result {
-            support::log_warn(&format!("setClipboardText failed: {err}"));
-        }
-    }
-
-    pub(super) fn get_clipboard_text(&self) -> Option<String> {
-        match self.jni_call(|env, ui| {
-            let value = env.call_method(ui, "getClipboardText", "()Ljava/lang/String;", &[])?;
-            let object = value.l()?;
-            if object.is_null() {
-                return Ok(None);
-            }
-            let string = JString::from(object);
-            let text = env.get_string(&string)?;
-            Ok(Some(String::from(text)))
-        }) {
-            Ok(text) => text,
-            Err(err) => {
-                support::log_warn(&format!("getClipboardText failed: {err}"));
-                None
-            }
-        }
-    }
-
-    pub(super) fn set_placeholder(&self, handle: u64, text: &str) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            let value = env.new_string(text)?;
-            let arg: JValue = (&value).into();
-            env.call_method(
-                ui,
-                "setPlaceholder",
-                "(JLjava/lang/String;)V",
-                &[JValue::Long(handle as jlong), arg],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn set_password(&self, handle: u64, password: bool) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            env.call_method(
-                ui,
-                "setPassword",
-                "(JZ)V",
-                &[JValue::Long(handle as jlong), JValue::Bool(password as u8)],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn set_sel_range(
-        &self,
-        handle: u64,
-        mode: i32,
-        start: i32,
-        end: i32,
-    ) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            env.call_method(
-                ui,
-                "setSelRange",
-                "(JIII)V",
-                &[
-                    JValue::Long(handle as jlong),
-                    JValue::Int(mode),
-                    JValue::Int(start),
-                    JValue::Int(end),
-                ],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn set_checked(&self, handle: u64, checked: bool) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            env.call_method(
-                ui,
-                "setChecked",
-                "(JZ)V",
-                &[JValue::Long(handle as jlong), JValue::Bool(checked as u8)],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn set_options(&self, handle: u64, options: &[String]) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            let array =
-                env.new_object_array(options.len() as i32, "java/lang/String", JObject::null())?;
-            for (index, option) in options.iter().enumerate() {
-                let value = env.new_string(option)?;
-                env.set_object_array_element(&array, index as i32, &value)?;
-            }
-            let array_obj: JObject = array.into();
-            env.call_method(
-                ui,
-                "setOptions",
-                "(J[Ljava/lang/String;)V",
-                &[JValue::Long(handle as jlong), JValue::Object(&array_obj)],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn set_selection(&self, handle: u64, indices: &[usize]) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            let values: Vec<jint> = indices
-                .iter()
-                .map(|index| (*index).min(i32::MAX as usize) as i32)
-                .collect();
-            let array = env.new_int_array(values.len() as i32)?;
-            if !values.is_empty() {
-                env.set_int_array_region(&array, 0, &values)?;
-            }
-            let array_obj: JObject = array.into();
-            env.call_method(
-                ui,
-                "setSelection",
-                "(J[I)V",
-                &[JValue::Long(handle as jlong), JValue::Object(&array_obj)],
-            )?
-            .v()
-        })
-    }
-
-    fn call_rows_method(
-        &self,
-        method: &str,
-        handle: u64,
-        rows: &[Vec<String>],
-    ) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            let outer = env.new_object_array(
-                rows.len() as i32,
-                "[Ljava/lang/String;",
-                JObject::null(),
-            )?;
-            for (row_index, row) in rows.iter().enumerate() {
-                let inner = env.new_object_array(
-                    row.len() as i32,
-                    "java/lang/String",
-                    JObject::null(),
+        self.post_ui(move |env, host| {
+            if let Some(view) = host.view_ref(handle) {
+                super::android_api::set_geometry_in_parent(
+                    env,
+                    &view,
+                    x,
+                    y,
+                    width.max(0),
+                    height.max(0),
                 )?;
-                for (cell_index, cell) in row.iter().enumerate() {
-                    let value = env.new_string(cell)?;
-                    env.set_object_array_element(
-                        &inner,
-                        cell_index as i32,
-                        &value,
-                    )?;
-                    env.delete_local_ref(value)?;
-                }
-                let inner_obj: JObject = inner.into();
-                env.set_object_array_element(
-                    &outer,
-                    row_index as i32,
-                    &inner_obj,
-                )?;
-                env.delete_local_ref(inner_obj)?;
-            }
-            let outer_obj: JObject = outer.into();
-            env.call_method(
-                ui,
-                method,
-                "(J[[Ljava/lang/String;)V",
-                &[JValue::Long(handle as jlong), JValue::Object(&outer_obj)],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn set_rows(&self, handle: u64, rows: &[Vec<String>]) -> Result<(), String> {
-        self.call_rows_method("setRows", handle, rows)
-    }
-
-    pub(super) fn set_columns(&self, handle: u64, columns: &[Vec<String>]) -> Result<(), String> {
-        self.call_rows_method("setColumns", handle, columns)
-    }
-
-    pub(super) fn set_grid_prop(
-        &self,
-        handle: u64,
-        prop: i32,
-        flag: bool,
-        value: i32,
-    ) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            env.call_method(
-                ui,
-                "setGridProp",
-                "(JIZI)V",
-                &[
-                    JValue::Long(handle as jlong),
-                    JValue::Int(prop),
-                    JValue::Bool(flag as u8),
-                    JValue::Int(value),
-                ],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn set_table_cell(
-        &self,
-        table: u64,
-        child: u64,
-        row: i32,
-        column: i32,
-    ) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            env.call_method(
-                ui,
-                "setTableCell",
-                "(JJII)V",
-                &[
-                    JValue::Long(table as jlong),
-                    JValue::Long(child as jlong),
-                    JValue::Int(row),
-                    JValue::Int(column),
-                ],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn set_cell_icons(
-        &self,
-        handle: u64,
-        icons: &[(String, &'static [u8])],
-    ) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            let names = env.new_object_array(
-                icons.len() as i32,
-                "java/lang/String",
-                JObject::null(),
-            )?;
-            let data = env.new_object_array(
-                icons.len() as i32,
-                "[B",
-                JObject::null(),
-            )?;
-            for (index, (name, bytes)) in icons.iter().enumerate() {
-                let name_obj = env.new_string(name)?;
-                env.set_object_array_element(&names, index as i32, &name_obj)?;
-                env.delete_local_ref(name_obj)?;
-                let byte_arr = env.byte_array_from_slice(bytes)?;
-                let byte_obj: JObject = byte_arr.into();
-                env.set_object_array_element(&data, index as i32, &byte_obj)?;
-                env.delete_local_ref(byte_obj)?;
-            }
-            let names_obj: JObject = names.into();
-            let data_obj: JObject = data.into();
-            env.call_method(
-                ui,
-                "setCellIcons",
-                "(J[Ljava/lang/String;[[B)V",
-                &[
-                    JValue::Long(handle as jlong),
-                    JValue::Object(&names_obj),
-                    JValue::Object(&data_obj),
-                ],
-            )?
-            .v()
-        })
-    }
-
-    fn call_shortcut_bindings(
-        &self,
-        method: &str,
-        first_handle: u64,
-        second_handle: Option<u64>,
-        entries: &[(String, i32, String)],
-    ) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            let keys_vec: Vec<String> = entries.iter().map(|(key, _, _)| key.clone()).collect();
-            let actions_vec: Vec<String> =
-                entries.iter().map(|(_, _, action)| action.clone()).collect();
-            let keys = jni_string_array(env, &keys_vec)?;
-            let actions = jni_string_array(env, &actions_vec)?;
-            let mods_vec: Vec<jint> = entries.iter().map(|(_, mods, _)| *mods).collect();
-            let mods_arr = env.new_int_array(mods_vec.len() as i32)?;
-            if !mods_vec.is_empty() {
-                env.set_int_array_region(&mods_arr, 0, &mods_vec)?;
-            }
-            let mods: JObject = mods_arr.into();
-            match second_handle {
-                Some(second) => env
-                    .call_method(
-                        ui,
-                        method,
-                        "(JJ[Ljava/lang/String;[I[Ljava/lang/String;)V",
-                        &[
-                            JValue::Long(first_handle as jlong),
-                            JValue::Long(second as jlong),
-                            JValue::Object(&keys),
-                            JValue::Object(&mods),
-                            JValue::Object(&actions),
-                        ],
-                    )?
-                    .v(),
-                None => env
-                    .call_method(
-                        ui,
-                        method,
-                        "(J[Ljava/lang/String;[I[Ljava/lang/String;)V",
-                        &[
-                            JValue::Long(first_handle as jlong),
-                            JValue::Object(&keys),
-                            JValue::Object(&mods),
-                            JValue::Object(&actions),
-                        ],
-                    )?
-                    .v(),
-            }
-        })
-    }
-
-    pub(super) fn set_window_shortcuts(
-        &self,
-        window_handle: u64,
-        root_handle: u64,
-        shortcuts: &[crate::shortcut::Shortcut],
-    ) -> Result<(), String> {
-        let entries: Vec<(String, i32, String)> = shortcuts
-            .iter()
-            .map(|shortcut| {
-                (
-                    super::chrome::key_wire(shortcut.key),
-                    super::chrome::mods_bits(shortcut.mods),
-                    shortcut.action.clone().unwrap_or_default(),
-                )
-            })
-            .collect();
-        self.call_shortcut_bindings(
-            "setWindowShortcuts",
-            window_handle,
-            Some(root_handle),
-            &entries,
-        )
-    }
-
-    pub(super) fn set_toolbar_shortcuts(
-        &self,
-        window_handle: u64,
-        root_handle: u64,
-        shortcuts: &[super::chrome::ToolbarShortcut],
-    ) -> Result<(), String> {
-        let entries: Vec<(String, i32, String)> = shortcuts
-            .iter()
-            .map(|shortcut| {
-                (
-                    super::chrome::key_wire(shortcut.key),
-                    super::chrome::mods_bits(shortcut.mods),
-                    shortcut.action.clone(),
-                )
-            })
-            .collect();
-        self.call_shortcut_bindings(
-            "setToolbarShortcuts",
-            window_handle,
-            Some(root_handle),
-            &entries,
-        )
-    }
-
-    pub(super) fn set_widget_shortcuts(
-        &self,
-        target_handle: u64,
-        shortcuts: &[crate::shortcut::Shortcut],
-    ) -> Result<(), String> {
-        let entries: Vec<(String, i32, String)> = shortcuts
-            .iter()
-            .filter_map(|shortcut| {
-                shortcut.action.as_ref().map(|action| {
-                    (
-                        super::chrome::key_wire(shortcut.key),
-                        super::chrome::mods_bits(shortcut.mods),
-                        action.clone(),
-                    )
-                })
-            })
-            .collect();
-        self.call_shortcut_bindings("setWidgetShortcuts", target_handle, None, &entries)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn install_toolbar(
-        &self,
-        root_handle: u64,
-        label: &str,
-        bottom: bool,
-        labels: &[String],
-        actions: &[String],
-        tooltips: &[String],
-        separators: &[bool],
-        enabled: &[bool],
-        checked: &[bool],
-        has_checked: &[bool],
-        icons: &[Option<&'static [u8]>],
-    ) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            let label_value = env.new_string(label)?;
-            let label_obj: JObject = label_value.into();
-            let labels_obj = jni_string_array(env, labels)?;
-            let actions_obj = jni_string_array(env, actions)?;
-            let tooltips_obj = jni_string_array(env, tooltips)?;
-            let separators_obj = jni_boolean_array(env, separators)?;
-            let enabled_obj = jni_boolean_array(env, enabled)?;
-            let checked_obj = jni_boolean_array(env, checked)?;
-            let has_checked_obj = jni_boolean_array(env, has_checked)?;
-            let icon_array = env.new_object_array(
-                icons.len() as i32,
-                "[B",
-                JObject::null(),
-            )?;
-            for (index, icon) in icons.iter().enumerate() {
-                if let Some(bytes) = icon {
-                    let arr = env.byte_array_from_slice(bytes)?;
-                    let obj: JObject = arr.into();
-                    env.set_object_array_element(&icon_array, index as i32, &obj)?;
-                    env.delete_local_ref(obj)?;
+                if focus_within(host, handle)
+                    || has_pending_focus(host, handle)
+                    || pending_focus_within(host, handle)
+                {
+                    host.request_focus_check(env);
                 }
             }
-            let icons_obj: JObject = icon_array.into();
-            env.call_method(
-                ui,
-                "installToolbar",
-                "(JLjava/lang/String;Z[Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;[Z[Z[Z[Z[[B)V",
-                &[
-                    JValue::Long(root_handle as jlong),
-                    JValue::Object(&label_obj),
-                    JValue::Bool(bottom as u8),
-                    JValue::Object(&labels_obj),
-                    JValue::Object(&actions_obj),
-                    JValue::Object(&tooltips_obj),
-                    JValue::Object(&separators_obj),
-                    JValue::Object(&enabled_obj),
-                    JValue::Object(&checked_obj),
-                    JValue::Object(&has_checked_obj),
-                    JValue::Object(&icons_obj),
-                ],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn remove_toolbar(&self) -> Result<(), String> {
-        self.jni_call(|env, ui| env.call_method(ui, "removeToolbar", "()V", &[])?.v())
-    }
-
-    pub(super) fn show_msgbox_dialog(
-        &self,
-        request_id: u64,
-        kind: i32,
-        title: &str,
-        message: &str,
-    ) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            let title_value = env.new_string(title)?;
-            let message_value = env.new_string(message)?;
-            let title_obj: JObject = title_value.into();
-            let message_obj: JObject = message_value.into();
-            env.call_method(
-                ui,
-                "showMsgBox",
-                "(JILjava/lang/String;Ljava/lang/String;)V",
-                &[
-                    JValue::Long(request_id as jlong),
-                    JValue::Int(kind),
-                    JValue::Object(&title_obj),
-                    JValue::Object(&message_obj),
-                ],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn show_confirm_dialog(
-        &self,
-        request_id: u64,
-        title: &str,
-        message: &str,
-    ) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            let title_value = env.new_string(title)?;
-            let message_value = env.new_string(message)?;
-            let title_obj: JObject = title_value.into();
-            let message_obj: JObject = message_value.into();
-            env.call_method(
-                ui,
-                "showConfirm",
-                "(JLjava/lang/String;Ljava/lang/String;)V",
-                &[
-                    JValue::Long(request_id as jlong),
-                    JValue::Object(&title_obj),
-                    JValue::Object(&message_obj),
-                ],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn show_input_text_dialog(
-        &self,
-        request_id: u64,
-        title: &str,
-        label: &str,
-        initial: &str,
-        password: bool,
-    ) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            let title_value = env.new_string(title)?;
-            let label_value = env.new_string(label)?;
-            let initial_value = env.new_string(initial)?;
-            let title_obj: JObject = title_value.into();
-            let label_obj: JObject = label_value.into();
-            let initial_obj: JObject = initial_value.into();
-            env.call_method(
-                ui,
-                "showInputText",
-                "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V",
-                &[
-                    JValue::Long(request_id as jlong),
-                    JValue::Object(&title_obj),
-                    JValue::Object(&label_obj),
-                    JValue::Object(&initial_obj),
-                    JValue::Bool(password as u8),
-                ],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn show_input_int_dialog(
-        &self,
-        request_id: u64,
-        title: &str,
-        label: &str,
-        initial: i64,
-        min: i64,
-        max: i64,
-        step: i64,
-    ) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            let title_value = env.new_string(title)?;
-            let label_value = env.new_string(label)?;
-            let title_obj: JObject = title_value.into();
-            let label_obj: JObject = label_value.into();
-            env.call_method(
-                ui,
-                "showInputInt",
-                "(JLjava/lang/String;Ljava/lang/String;JJJJ)V",
-                &[
-                    JValue::Long(request_id as jlong),
-                    JValue::Object(&title_obj),
-                    JValue::Object(&label_obj),
-                    JValue::Long(initial),
-                    JValue::Long(min),
-                    JValue::Long(max),
-                    JValue::Long(step),
-                ],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn show_input_double_dialog(
-        &self,
-        request_id: u64,
-        title: &str,
-        label: &str,
-        initial: f64,
-        min: f64,
-        max: f64,
-        decimals: i32,
-    ) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            let title_value = env.new_string(title)?;
-            let label_value = env.new_string(label)?;
-            let title_obj: JObject = title_value.into();
-            let label_obj: JObject = label_value.into();
-            env.call_method(
-                ui,
-                "showInputDouble",
-                "(JLjava/lang/String;Ljava/lang/String;DDDI)V",
-                &[
-                    JValue::Long(request_id as jlong),
-                    JValue::Object(&title_obj),
-                    JValue::Object(&label_obj),
-                    JValue::Double(initial),
-                    JValue::Double(min),
-                    JValue::Double(max),
-                    JValue::Int(decimals),
-                ],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn show_input_item_dialog(
-        &self,
-        request_id: u64,
-        title: &str,
-        label: &str,
-        items: &[String],
-        current: usize,
-        editable: bool,
-    ) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            let title_value = env.new_string(title)?;
-            let label_value = env.new_string(label)?;
-            let title_obj: JObject = title_value.into();
-            let label_obj: JObject = label_value.into();
-            let array = env.new_object_array(
-                items.len() as i32,
-                "java/lang/String",
-                JObject::null(),
-            )?;
-            for (index, item) in items.iter().enumerate() {
-                let value = env.new_string(item)?;
-                env.set_object_array_element(&array, index as i32, &value)?;
-                env.delete_local_ref(value)?;
-            }
-            let items_obj: JObject = array.into();
-            env.call_method(
-                ui,
-                "showInputItem",
-                "(JLjava/lang/String;Ljava/lang/String;[Ljava/lang/String;IZ)V",
-                &[
-                    JValue::Long(request_id as jlong),
-                    JValue::Object(&title_obj),
-                    JValue::Object(&label_obj),
-                    JValue::Object(&items_obj),
-                    JValue::Int(current.min(i32::MAX as usize) as i32),
-                    JValue::Bool(editable as u8),
-                ],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn show_context_menu_dialog(
-        &self,
-        request_id: u64,
-        labels: &[String],
-        enabled: &[bool],
-        original_indices: &[usize],
-    ) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            let mask = env.new_object_array(
-                labels.len() as i32,
-                "java/lang/String",
-                JObject::null(),
-            )?;
-            for (index, label) in labels.iter().enumerate() {
-                let value = env.new_string(label)?;
-                env.set_object_array_element(&mask, index as i32, &value)?;
-                env.delete_local_ref(value)?;
-            }
-            let labels_obj: JObject = mask.into();
-            let enabled_bools: Vec<jboolean> =
-                enabled.iter().map(|flag| *flag as jboolean).collect();
-            let enabled_arr = env.new_boolean_array(enabled_bools.len() as i32)?;
-            if !enabled_bools.is_empty() {
-                env.set_boolean_array_region(&enabled_arr, 0, &enabled_bools)?;
-            }
-            let enabled_obj: JObject = enabled_arr.into();
-            let originals: Vec<jint> = original_indices
-                .iter()
-                .map(|idx| (*idx).min(i32::MAX as usize) as jint)
-                .collect();
-            let original_arr = env.new_int_array(originals.len() as i32)?;
-            if !originals.is_empty() {
-                env.set_int_array_region(&original_arr, 0, &originals)?;
-            }
-            let original_obj: JObject = original_arr.into();
-            env.call_method(
-                ui,
-                "showContextMenuDialog",
-                "(J[Ljava/lang/String;[Z[I)V",
-                &[
-                    JValue::Long(request_id as jlong),
-                    JValue::Object(&labels_obj),
-                    JValue::Object(&enabled_obj),
-                    JValue::Object(&original_obj),
-                ],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn show_color_dialog(
-        &self,
-        request_id: u64,
-        initial_kind: i32,
-        initial_rgb: i32,
-    ) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            env.call_method(
-                ui,
-                "showColorDialog",
-                "(JII)V",
-                &[
-                    JValue::Long(request_id as jlong),
-                    JValue::Int(initial_kind),
-                    JValue::Int(initial_rgb),
-                ],
-            )?
-            .v()
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn show_font_dialog(
-        &self,
-        request_id: u64,
-        family: &str,
-        point_size: i32,
-        bold: bool,
-        italic: bool,
-        underline: bool,
-        strikeout: bool,
-    ) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            let family_value = env.new_string(family)?;
-            let family_obj: JObject = family_value.into();
-            env.call_method(
-                ui,
-                "showFontDialog",
-                "(JLjava/lang/String;IZZZZ)V",
-                &[
-                    JValue::Long(request_id as jlong),
-                    JValue::Object(&family_obj),
-                    JValue::Int(point_size),
-                    JValue::Bool(bold as u8),
-                    JValue::Bool(italic as u8),
-                    JValue::Bool(underline as u8),
-                    JValue::Bool(strikeout as u8),
-                ],
-            )?
-            .v()
-        })
-    }
-
-    fn call_file_dialog(
-        &self,
-        method: &str,
-        request_id: u64,
-        title: &str,
-        filter: Option<&str>,
-    ) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            let title_value = env.new_string(title)?;
-            let title_obj: JObject = title_value.into();
-            match filter {
-                Some(filter) => {
-                    let filter_value = env.new_string(filter)?;
-                    let filter_obj: JObject = filter_value.into();
-                    env.call_method(
-                        ui,
-                        method,
-                        "(JLjava/lang/String;Ljava/lang/String;)V",
-                        &[
-                            JValue::Long(request_id as jlong),
-                            JValue::Object(&title_obj),
-                            JValue::Object(&filter_obj),
-                        ],
-                    )?
-                    .v()
-                }
-                None => env
-                    .call_method(
-                        ui,
-                        method,
-                        "(JLjava/lang/String;)V",
-                        &[
-                            JValue::Long(request_id as jlong),
-                            JValue::Object(&title_obj),
-                        ],
-                    )?
-                    .v(),
-            }
-        })
-    }
-
-    pub(super) fn open_file_dialog(
-        &self,
-        request_id: u64,
-        title: &str,
-        filter: &str,
-    ) -> Result<(), String> {
-        self.call_file_dialog("openFileDialog", request_id, title, Some(filter))
-    }
-
-    pub(super) fn save_file_dialog(
-        &self,
-        request_id: u64,
-        title: &str,
-        filter: &str,
-    ) -> Result<(), String> {
-        self.call_file_dialog("saveFileDialog", request_id, title, Some(filter))
-    }
-
-    pub(super) fn pick_directory_dialog(
-        &self,
-        request_id: u64,
-        title: &str,
-    ) -> Result<(), String> {
-        self.call_file_dialog("pickDirectoryDialog", request_id, title, None)
-    }
-
-    pub(super) fn open_progress_dialog(
-        &self,
-        id: u64,
-        title: &str,
-        label: &str,
-        min: i64,
-        max: i64,
-        cancelable: bool,
-    ) -> Result<bool, String> {
-        let value = self.jni_call(|env, ui| {
-            let title_value = env.new_string(title)?;
-            let label_value = env.new_string(label)?;
-            let title_obj: JObject = title_value.into();
-            let label_obj: JObject = label_value.into();
-            env.call_method(
-                ui,
-                "openProgressDialog",
-                "(JLjava/lang/String;Ljava/lang/String;JJZ)Z",
-                &[
-                    JValue::Long(id as jlong),
-                    JValue::Object(&title_obj),
-                    JValue::Object(&label_obj),
-                    JValue::Long(min),
-                    JValue::Long(max),
-                    JValue::Bool(cancelable as u8),
-                ],
-            )?
-            .z()
-        })?;
-        Ok(value)
-    }
-
-    pub(super) fn set_progress_dialog_value(
-        &self,
-        id: u64,
-        value: i64,
-        label: &str,
-    ) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            let label_value = env.new_string(label)?;
-            let label_obj: JObject = label_value.into();
-            env.call_method(
-                ui,
-                "setProgressDialogValue",
-                "(JJLjava/lang/String;)V",
-                &[
-                    JValue::Long(id as jlong),
-                    JValue::Long(value),
-                    JValue::Object(&label_obj),
-                ],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn close_progress_dialog(&self, id: u64) -> Result<bool, String> {
-        let value = self.jni_call(|env, ui| {
-            env.call_method(
-                ui,
-                "closeProgressDialog",
-                "(J)Z",
-                &[JValue::Long(id as jlong)],
-            )?
-            .z()
-        })?;
-        Ok(value)
-    }
-
-    pub(super) fn set_min(&self, handle: u64, value: f64, is_float: bool) -> Result<(), String> {
-        self.call_number_method("setMin", handle, value, is_float)
-    }
-
-    pub(super) fn set_max(&self, handle: u64, value: f64, is_float: bool) -> Result<(), String> {
-        self.call_number_method("setMax", handle, value, is_float)
-    }
-
-    pub(super) fn set_value(&self, handle: u64, value: f64, is_float: bool) -> Result<(), String> {
-        self.call_number_method("setValue", handle, value, is_float)
-    }
-
-    pub(super) fn set_progress(
-        &self,
-        handle: u64,
-        value: f64,
-        is_float: bool,
-    ) -> Result<(), String> {
-        self.call_number_method("setProgress", handle, value, is_float)
-    }
-
-    fn call_number_method(
-        &self,
-        method: &str,
-        handle: u64,
-        value: f64,
-        is_float: bool,
-    ) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            env.call_method(
-                ui,
-                method,
-                "(JDZ)V",
-                &[
-                    JValue::Long(handle as jlong),
-                    JValue::Double(value),
-                    JValue::Bool(is_float as u8),
-                ],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn set_decimals(&self, handle: u64, decimals: i32) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            env.call_method(
-                ui,
-                "setDecimals",
-                "(JI)V",
-                &[JValue::Long(handle as jlong), JValue::Int(decimals)],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn set_text_visible(&self, handle: u64, visible: bool) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            env.call_method(
-                ui,
-                "setTextVisible",
-                "(JZ)V",
-                &[JValue::Long(handle as jlong), JValue::Bool(visible as u8)],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn set_icon(&self, handle: u64, bytes: &[u8]) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            let data_obj: JObject = if bytes.is_empty() {
-                JObject::null()
-            } else {
-                let array = env.byte_array_from_slice(bytes)?;
-                array.into()
-            };
-            env.call_method(
-                ui,
-                "setIcon",
-                "(J[B)V",
-                &[JValue::Long(handle as jlong), JValue::Object(&data_obj)],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn set_image(
-        &self,
-        handle: u64,
-        source: &str,
-        bytes: Option<&[u8]>,
-    ) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            let source_value = env.new_string(source)?;
-            let data_obj: JObject = match bytes {
-                Some(bytes) if !bytes.is_empty() => {
-                    let array = env.byte_array_from_slice(bytes)?;
-                    array.into()
-                }
-                _ => JObject::null(),
-            };
-            let source_obj: JObject = source_value.into();
-            env.call_method(
-                ui,
-                "setImage",
-                "(JLjava/lang/String;[B)V",
-                &[
-                    JValue::Long(handle as jlong),
-                    JValue::Object(&source_obj),
-                    JValue::Object(&data_obj),
-                ],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn set_icon_size(&self, handle: u64, size_dp: i32) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            env.call_method(
-                ui,
-                "setIconSize",
-                "(JI)V",
-                &[JValue::Long(handle as jlong), JValue::Int(size_dp)],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn set_flat(&self, handle: u64, flat: bool) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            env.call_method(
-                ui,
-                "setFlat",
-                "(JZ)V",
-                &[JValue::Long(handle as jlong), JValue::Bool(flat as u8)],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn set_down(&self, handle: u64, down: bool) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            env.call_method(
-                ui,
-                "setDown",
-                "(JZ)V",
-                &[JValue::Long(handle as jlong), JValue::Bool(down as u8)],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn set_align(&self, handle: u64, align: &str) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            let value = env.new_string(align)?;
-            let arg: JValue = (&value).into();
-            env.call_method(
-                ui,
-                "setAlign",
-                "(JLjava/lang/String;)V",
-                &[JValue::Long(handle as jlong), arg],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn set_tooltip(&self, handle: u64, text: &str) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            let value = env.new_string(text)?;
-            let arg: JValue = (&value).into();
-            env.call_method(
-                ui,
-                "setTooltip",
-                "(JLjava/lang/String;)V",
-                &[JValue::Long(handle as jlong), arg],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn set_focus(&self, handle: u64, focused: bool) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            env.call_method(
-                ui,
-                "setFocus",
-                "(JZ)V",
-                &[JValue::Long(handle as jlong), JValue::Bool(focused as u8)],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn set_orientation(&self, handle: u64, horizontal: bool) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            env.call_method(
-                ui,
-                "setOrientation",
-                "(JZ)V",
-                &[
-                    JValue::Long(handle as jlong),
-                    JValue::Bool(horizontal as u8),
-                ],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn set_page_step(&self, handle: u64, page: i64) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            env.call_method(
-                ui,
-                "setPageStep",
-                "(JJ)V",
-                &[JValue::Long(handle as jlong), JValue::Long(page as jlong)],
-            )?
-            .v()
-        })
-    }
-
-    pub(super) fn set_selected_index(&self, handle: u64, index: i32) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            env.call_method(
-                ui,
-                "setSelectedIndex",
-                "(JI)V",
-                &[JValue::Long(handle as jlong), JValue::Int(index as jint)],
-            )?
-            .v()
+            Ok(())
         })
     }
 
@@ -1693,109 +799,263 @@ impl HostRuntime {
         handle: u64,
         width: i32,
         height: i32,
-        data: &[u8],
+        data: Vec<u8>,
     ) -> Result<(), String> {
-        self.jni_call(|env, ui| {
-            let array = env.byte_array_from_slice(data)?;
-            let data_obj: JObject = array.into();
-            env.call_method(
-                ui,
-                "setCanvas",
-                "(JII[B)V",
-                &[
-                    JValue::Long(handle as jlong),
-                    JValue::Int(width as jint),
-                    JValue::Int(height as jint),
-                    JValue::Object(&data_obj),
-                ],
-            )?
-            .v()
+        self.set_canvas_method(handle, width, height, data, "setCanvas")
+    }
+
+    pub(super) fn set_canvas_px(
+        &self,
+        handle: u64,
+        width: i32,
+        height: i32,
+        data: Vec<u8>,
+    ) -> Result<(), String> {
+        self.set_canvas_method(handle, width, height, data, "setCanvasPx")
+    }
+
+    fn set_canvas_method(
+        &self,
+        handle: u64,
+        width: i32,
+        height: i32,
+        data: Vec<u8>,
+        method: &'static str,
+    ) -> Result<(), String> {
+        self.post_ui(move |env, host| {
+            if let Some(view) = host.view_ref(handle) {
+                let array = byte_array(env, &data)?;
+                let result = call_method(
+                    env,
+                    &view,
+                    "dev/rsfusion/android/host/NativeCanvasView",
+                    method,
+                    "(II[B)V",
+                    &[
+                        JValue::Int(width),
+                        JValue::Int(height),
+                        JValue::Object(&array),
+                    ],
+                )?;
+                ret_void(result)?;
+            }
+            Ok(())
         })
     }
 
-    pub(super) fn measure_text_px(
-        &self,
-        family: &str,
-        size_sp: f32,
-        bold: bool,
-        italic: bool,
-        underline: bool,
-        text: &str,
-    ) -> Result<(i32, i32), String> {
-        let packed = self.jni_call(|env, ui| {
-            let family_value = env.new_string(family)?;
-            let text_value = env.new_string(text)?;
-            let family_obj: JObject = family_value.into();
-            let text_obj: JObject = text_value.into();
-            env.call_method(
-                ui,
-                "measureTextPx",
-                "(Ljava/lang/String;FZZZLjava/lang/String;)J",
-                &[
-                    JValue::Object(&family_obj),
-                    JValue::Float(size_sp),
-                    JValue::Bool(bold as u8),
-                    JValue::Bool(italic as u8),
-                    JValue::Bool(underline as u8),
-                    JValue::Object(&text_obj),
-                ],
-            )?
-            .j()
-        })?;
-        Ok(unpack_size(packed))
+    pub(super) fn destroy_views(&self, handles: &[u64]) -> Result<(), String> {
+        if handles.is_empty() {
+            return Ok(());
+        }
+        let handles: Vec<u64> = handles.to_vec();
+        self.call_ui(move |env, host| {
+            let removed_set: HashSet<u64> = handles.iter().copied().collect();
+            let focused = {
+                let focus = host.ui_state.focus.lock().unwrap_or_else(|e| e.into_inner());
+                focus.focused_handle
+            };
+            let target_snapshot: HashMap<u64, (u64, u64)> = {
+                let targets = host
+                    .ui_state
+                    .focus_targets
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                targets
+                    .iter()
+                    .map(|(&id, entry)| (id, (entry.owner_handle, entry.window)))
+                    .collect()
+            };
+            let (parent_map, window_map) = {
+                let views = host.ui_state.views.lock().unwrap_or_else(|e| e.into_inner());
+                let parents = views.iter().map(|(&h, e)| (h, e.parent)).collect::<HashMap<_, _>>();
+                let windows = views.iter().map(|(&h, e)| (h, e.window)).collect::<HashMap<_, _>>();
+                (parents, windows)
+            };
+            let belongs_to_removed = |mut handle: u64| -> bool {
+                for _ in 0..512 {
+                    if removed_set.contains(&handle) {
+                        return true;
+                    }
+                    match parent_map.get(&handle).copied().flatten() {
+                        Some(parent) if parent != 0 => handle = parent,
+                        _ => return false,
+                    }
+                }
+                false
+            };
+            let owner_of = |handler: u64| -> u64 {
+                target_snapshot
+                    .get(&handler)
+                    .map(|&(owner, _)| owner)
+                    .unwrap_or(handler)
+            };
+            let lost_focused = focused.and_then(|handler| {
+                let owner = owner_of(handler);
+                belongs_to_removed(owner).then_some((handler, owner))
+            });
+            let lost_window = lost_focused
+                .and_then(|(handler, owner)| {
+                    target_snapshot
+                        .get(&handler)
+                        .map(|&(_, window)| window)
+                        .or_else(|| window_map.get(&owner).copied())
+                })
+                .or_else(|| handles.iter().find_map(|handle| window_map.get(handle).copied()));
+            for handle in handles {
+                let removed = {
+                    let mut views = host
+                        .ui_state
+                        .views
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    views.remove(&handle)
+                };
+                if let Some(entry) = removed {
+                    let _ = super::android_api::remove_from_parent(env, entry.view.as_obj());
+                }
+                host.ui_state
+                    .rich_edits
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&handle);
+                let tooltip_callback = host
+                    .ui_state
+                    .tooltip_callbacks
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&handle);
+                if let Some(callback_id) = tooltip_callback {
+                    host.unregister_callback(callback_id);
+                }
+            }
+            {
+                let mut targets = host
+                    .ui_state
+                    .focus_targets
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                targets.retain(|&id, entry| {
+                    !removed_set.contains(&id) && !belongs_to_removed(entry.owner_handle)
+                });
+            }
+            {
+                let mut focus = host.ui_state.focus.lock().unwrap_or_else(|e| e.into_inner());
+                focus.last_focused_by_window.retain(|_, target| {
+                    let owner = owner_of(*target);
+                    !removed_set.contains(target) && !belongs_to_removed(owner)
+                });
+                focus
+                    .pending_focus
+                    .retain(|handle, _| !belongs_to_removed(*handle));
+                if let Some((lost, _)) = lost_focused {
+                    if focus.focused_handle == Some(lost) {
+                        focus.focused_handle = None;
+                    }
+                }
+            }
+            if lost_focused.is_some() {
+                let restored = lost_window
+                    .filter(|window| *window != 0)
+                    .is_some_and(|window| restore_window_focus(env, host, window));
+                if !restored {
+                    if let Some(window) = lost_window {
+                        if window == host.main_window_handle.load(Ordering::SeqCst) {
+                            clear_focus_to_root(env, host);
+                        } else {
+                            host.request_focus_check(env);
+                        }
+                    } else {
+                        host.request_focus_check(env);
+                    }
+                }
+            }
+            Ok(())
+        })
     }
 
-    pub(super) fn font_metrics_px(
-        &self,
-        family: &str,
-        size_sp: f32,
-        bold: bool,
-        italic: bool,
-        underline: bool,
-    ) -> Result<(i32, i32, i32), String> {
-        let packed = self.jni_call(|env, ui| {
-            let family_value = env.new_string(family)?;
-            let family_obj: JObject = family_value.into();
-            env.call_method(
-                ui,
-                "fontMetricsPx",
-                "(Ljava/lang/String;FZZZ)J",
-                &[
-                    JValue::Object(&family_obj),
-                    JValue::Float(size_sp),
-                    JValue::Bool(bold as u8),
-                    JValue::Bool(italic as u8),
-                    JValue::Bool(underline as u8),
-                ],
-            )?
-            .j()
+    pub(super) fn measure_view_px(&self, handle: u64, _what: i32) -> Result<(i32, i32), String> {
+        if let Ok(cache) = self.measure_cache.lock() {
+            if let Some(&size) = cache.get(&handle) {
+                return Ok(size);
+            }
+        }
+        let view = self
+            .view_ref(handle)
+            .ok_or_else(|| format!("measureViewPx: unknown handle {handle}"))?;
+        let size = self.call_ui(move |env, host| {
+            if env
+                .is_same_object(&view, &host.content)
+                .unwrap_or(false)
+            {
+                let width = ret_int(call_method(
+                    env,
+                    &view,
+                    "android/view/View",
+                    "getWidth",
+                    "()I",
+                    &[],
+                )?)?;
+                let height = ret_int(call_method(
+                    env,
+                    &view,
+                    "android/view/View",
+                    "getHeight",
+                    "()I",
+                    &[],
+                )?)?;
+                return Ok((width, height));
+            }
+            // MeasureSpec.makeMeasureSpec(0, UNSPECIFIED) == 0
+            call_method(
+                env,
+                &view,
+                "android/view/View",
+                "measure",
+                "(II)V",
+                &[JValue::Int(0), JValue::Int(0)],
+            )?;
+            let width = ret_int(call_method(
+                env,
+                &view,
+                "android/view/View",
+                "getMeasuredWidth",
+                "()I",
+                &[],
+            )?)?;
+            let height = ret_int(call_method(
+                env,
+                &view,
+                "android/view/View",
+                "getMeasuredHeight",
+                "()I",
+                &[],
+            )?)?;
+            let _ = call_method(
+                env,
+                &view,
+                "android/view/View",
+                "requestLayout",
+                "()V",
+                &[],
+            );
+            Ok((width, height))
         })?;
-        Ok(unpack_font_metrics(packed))
-    }
-
-    pub(super) fn measure_button_px(&self, text: &str, flat: bool) -> Result<(i32, i32), String> {
-        let packed = self.jni_call(|env, ui| {
-            let text_value = env.new_string(text)?;
-            let text_obj: JObject = text_value.into();
-            env.call_method(
-                ui,
-                "measureButtonPx",
-                "(Ljava/lang/String;Z)J",
-                &[JValue::Object(&text_obj), JValue::Bool(flat as u8)],
-            )?
-            .j()
-        })?;
-        Ok(unpack_size(packed))
+        if let Ok(mut cache) = self.measure_cache.lock() {
+            cache.insert(handle, size);
+        }
+        Ok(size)
     }
 }
 
-fn unpack_font_metrics(packed: jlong) -> (i32, i32, i32) {
-    let bits = packed as u64;
-    (
-        ((bits >> 42) & ((1 << 21) - 1)) as i32,
-        ((bits >> 21) & ((1 << 21) - 1)) as i32,
-        (bits & ((1 << 21) - 1)) as i32,
-    )
+fn local_frame<R>(env: &mut JNIEnv, f: impl FnOnce(&mut JNIEnv) -> R) -> R {
+    let pushed = env.push_local_frame(64).is_ok();
+    let result = f(env);
+    if pushed {
+        unsafe {
+            let _ = env.pop_local_frame(&JObject::null());
+        }
+    }
+    result
 }
 
 struct HostRegistry {
@@ -1807,7 +1067,6 @@ static REGISTRY: Mutex<Option<HostRegistry>> = Mutex::new(None);
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 
 thread_local! {
-    /// Session id of the Android host that owns the current Rust core thread.
     static CORE_SESSION: Cell<u64> = const { Cell::new(0) };
 }
 
@@ -1828,8 +1087,6 @@ pub(super) fn current_core_session() -> u64 {
     CORE_SESSION.with(Cell::get)
 }
 
-/// The runtime bound to a specific session (used by a core thread that asked
-/// for its own session, even if a newer Activity has already replaced current).
 pub(super) fn runtime_for_session(session: u64) -> Option<Arc<HostRuntime>> {
     if session == 0 {
         return None;
@@ -1837,8 +1094,6 @@ pub(super) fn runtime_for_session(session: u64) -> Option<Arc<HostRuntime>> {
     with_registry(|registry| registry.runtimes.get(&session).cloned())
 }
 
-/// Runtime for a Java callback only when `session` is still the active host.
-/// Callbacks from stale/replaced Activities are ignored.
 fn active_runtime_for_callback(session: u64) -> Option<Arc<HostRuntime>> {
     if session == 0 {
         return None;
@@ -1852,45 +1107,49 @@ fn active_runtime_for_callback(session: u64) -> Option<Arc<HostRuntime>> {
     })
 }
 
-/// Host bound to the current Rust core thread (for `rsfusion::open_url`, which
-/// has no explicit backend argument).
 pub(super) fn current_core_host() -> Option<Arc<HostRuntime>> {
     runtime_for_session(current_core_session())
 }
 
-fn take_java_exception(env: &mut JNIEnv, err: jni::errors::Error) -> String {
-    let mut message = format!("JNI call failed: {err}");
-    if env.exception_check().unwrap_or(false) {
-        let _ = env.exception_describe();
-        let _ = env.exception_clear();
-        message.push_str(" (Java exception cleared; see logcat)");
+fn read_view_config(
+    env: &mut JNIEnv,
+    activity: &GlobalRef,
+    density: f32,
+) -> (i64, i64, f32, f32, f32) {
+    let defaults = (
+        300i64,
+        400i64,
+        (8.0f32 * density).max(1.0),
+        50.0f32 * density,
+        8000.0f32 * density,
+    );
+    let config = call_static_method(
+        env,
+        "android/view/ViewConfiguration",
+        "get",
+        "(Landroid/content/Context;)Landroid/view/ViewConfiguration;",
+        &[JValue::Object(activity.as_obj())],
+    )
+    .and_then(ret_object);
+    let Ok(config) = config else {
+        return defaults;
+    };
+    if config.is_null() {
+        return defaults;
     }
-    message
-}
-
-fn jni_string_array<'local>(
-    env: &mut JNIEnv<'local>,
-    values: &[String],
-) -> jni::errors::Result<JObject<'local>> {
-    let array = env.new_object_array(values.len() as i32, "java/lang/String", JObject::null())?;
-    for (index, value) in values.iter().enumerate() {
-        let string = env.new_string(value)?;
-        env.set_object_array_element(&array, index as i32, &string)?;
-        env.delete_local_ref(string)?;
-    }
-    Ok(array.into())
-}
-
-fn jni_boolean_array<'local>(
-    env: &mut JNIEnv<'local>,
-    values: &[bool],
-) -> jni::errors::Result<JObject<'local>> {
-    let bools: Vec<jboolean> = values.iter().map(|flag| *flag as jboolean).collect();
-    let array = env.new_boolean_array(bools.len() as i32)?;
-    if !bools.is_empty() {
-        env.set_boolean_array_region(&array, 0, &bools)?;
-    }
-    Ok(array.into())
+    let get_i = |env: &mut JNIEnv, name: &'static str, fallback: i64| -> i64 {
+        call_method(env, &config, "android/view/ViewConfiguration", name, "()I", &[])
+            .and_then(ret_int)
+            .map(|v| v as i64)
+            .unwrap_or(fallback)
+    };
+    (
+        get_i(env, "getDoubleTapTimeout", defaults.0),
+        get_i(env, "getLongPressTimeout", defaults.1),
+        get_i(env, "getScaledTouchSlop", defaults.2.round() as i64) as f32,
+        get_i(env, "getScaledMinimumFlingVelocity", defaults.3.round() as i64) as f32,
+        get_i(env, "getScaledMaximumFlingVelocity", defaults.4.round() as i64) as f32,
+    )
 }
 
 fn unpack_size(packed: jlong) -> (i32, i32) {
@@ -1899,96 +1158,123 @@ fn unpack_size(packed: jlong) -> (i32, i32) {
 }
 
 /// Initialize the bridge from the harness's fixed `nativeStart` entry point.
-/// Runs on the Java UI thread (inside the JNI native method call). Returns the
-/// fresh session id the harness passes to its core thread and Java callbacks.
+/// Runs on the Java UI thread inside the native call.
 pub(super) fn init(env: &mut JNIEnv, activity_ui: &JObject) -> Result<u64, String> {
     let vm = env
         .get_java_vm()
         .map_err(|e| format!("get_java_vm failed: {e}"))?;
+    let host_class = "dev/rsfusion/android/host/AndroidHost";
 
-    let density_value = match env.call_method(activity_ui, "getDensity", "()F", &[]) {
-        Ok(value) => value
-            .f()
-            .map_err(|e| format!("getDensity returned wrong type: {e}"))?,
-        Err(err) => return Err(take_java_exception(env, err)),
-    };
-    let density = if density_value > 0.0 {
-        density_value
-    } else {
-        1.0
-    };
+    let activity = ret_object(call_method(
+        env,
+        activity_ui,
+        host_class,
+        "getActivity",
+        "()Landroid/app/Activity;",
+        &[],
+    )?)?;
+    let activity = global_ref(env, &activity)?;
+    let root = ret_object(call_method(
+        env,
+        activity_ui,
+        host_class,
+        "getRootView",
+        "()Landroid/widget/FrameLayout;",
+        &[],
+    )?)?;
+    let root = global_ref(env, &root)?;
+    let content = ret_object(call_method(
+        env,
+        activity_ui,
+        host_class,
+        "getContentView",
+        "()Landroid/widget/FrameLayout;",
+        &[],
+    )?)?;
+    let content = global_ref(env, &content)?;
 
-    let content_packed = match env.call_method(activity_ui, "getContentSizePx", "()J", &[]) {
-        Ok(value) => value
-            .j()
-            .map_err(|e| format!("getContentSizePx returned wrong type: {e}"))?,
-        Err(err) => return Err(take_java_exception(env, err)),
-    };
+    let android_theme = super::theme::resolve_theme(env, activity.as_obj())?;
+    // Apply the resolved background to the root/content containers now that
+    // the platform theme is known. Use initialBackground parity.
+    let bg = android_theme.background;
+    let _ = call_method(
+        env,
+        root.as_obj(),
+        "android/view/View",
+        "setBackgroundColor",
+        "(I)V",
+        &[JValue::Int(bg)],
+    );
+    let _ = call_method(
+        env,
+        content.as_obj(),
+        "android/view/View",
+        "setBackgroundColor",
+        "(I)V",
+        &[JValue::Int(bg)],
+    );
+
+    let content_packed = ret_long(call_method(
+        env,
+        activity_ui,
+        host_class,
+        "getContentSizePx",
+        "()J",
+        &[],
+    )?)?;
     let (content_w, content_h) = unpack_size(content_packed);
     let content_px = (content_w > 0 && content_h > 0).then_some((content_w, content_h));
 
-    let theme_snapshot =
-        match env.call_method(activity_ui, "getThemeSnapshot", "()Ljava/lang/String;", &[]) {
-            Ok(value) => {
-                let object = value
-                    .l()
-                    .map_err(|e| format!("getThemeSnapshot returned wrong type: {e}"))?;
-                if object.is_null() {
-                    String::new()
-                } else {
-                    let string = JString::from(object);
-                    let text = env
-                        .get_string(&string)
-                        .map_err(|e| format!("getThemeSnapshot read failed: {e}"))?;
-                    String::from(text)
-                }
-            }
-            Err(err) => return Err(take_java_exception(env, err)),
-        };
-    let theme = match support::parse_theme_snapshot(&theme_snapshot) {
-        Some((theme, _scaled_density)) => theme,
-        None => {
-            support::log_warn("could not parse Android theme snapshot; using light fallback");
-            crate::theme::Theme::light()
-        }
-    };
-
-    let snapshot = match env.call_method(activity_ui, "isSnapshotMode", "()Z", &[]) {
-        Ok(value) => value
-            .z()
-            .map_err(|e| format!("isSnapshotMode returned wrong type: {e}"))?,
-        Err(err) => return Err(take_java_exception(env, err)),
-    };
+    let snapshot = ret_bool(call_method(
+        env,
+        activity_ui,
+        host_class,
+        "isSnapshotMode",
+        "()Z",
+        &[],
+    )?)?;
 
     let session = NEXT_SESSION.fetch_add(1, Ordering::SeqCst);
-    match env.call_method(
+    let result = call_method(
+        env,
         activity_ui,
+        host_class,
         "setSessionId",
         "(J)V",
         &[JValue::Long(session as jlong)],
-    ) {
-        Ok(value) => {
-            value
-                .v()
-                .map_err(|e| format!("setSessionId returned wrong type: {e}"))?;
-        }
-        Err(err) => return Err(take_java_exception(env, err)),
-    }
+    )?;
+    ret_void(result)?;
 
-    let ui = match env.new_global_ref(activity_ui) {
-        Ok(reference) => reference,
-        Err(err) => return Err(take_java_exception(env, err)),
-    };
+    let ui = env
+        .new_global_ref(activity_ui)
+        .map_err(|err| format!("new_global_ref failed: {err}"))?;
 
+    let (double_tap_timeout_ms, long_press_timeout_ms, touch_slop_px, min_fling_velocity, max_fling_velocity) =
+        read_view_config(env, &activity, android_theme.density);
     let runtime = Arc::new(HostRuntime {
         vm,
         ui,
-        density,
-        theme,
+        activity,
+        root,
+        content,
+        density: android_theme.density,
+        theme: android_theme.theme.clone(),
+        android_theme,
         shared: Arc::new(SharedState::new(content_px)),
         session,
         snapshot,
+        ui_state: UiRuntime::new(),
+        main_window_handle: AtomicU64::new(0),
+        double_tap_timeout_ms,
+        long_press_timeout_ms,
+        touch_slop_px,
+        min_fling_velocity,
+        max_fling_velocity,
         measure_cache: Mutex::new(HashMap::new()),
+        ui_tasks: Mutex::new(HashMap::new()),
+        next_task_id: AtomicU64::new(1),
+        callbacks: Mutex::new(HashMap::new()),
+        next_callback_id: AtomicU64::new(1),
     });
     let previous = with_registry(|registry| {
         let previous = if registry.current != 0 {
@@ -2006,23 +1292,16 @@ pub(super) fn init(env: &mut JNIEnv, activity_ui: &JObject) -> Result<u64, Strin
                 "Android host re-initialized: session {session} replaces {}; requesting previous core stop",
                 previous.session
             ));
-            // Do not wait for the old core on the Java UI thread here: it may
-            // be blocked in a UI task (which the Looper needs to run). Session
-            // ownership isolates the old backend; it observes the quit flag
-            // and tears down its own runtime when it exits.
             previous.shared.request_quit();
         }
     }
     support::log_info(&format!(
-        "bridge initialized session={session} density={density} dark={} content={content_px:?}",
-        runtime.theme.dark
+        "bridge initialized session={session} density={} dark={} content={content_px:?}",
+        runtime.density, runtime.theme.dark
     ));
     Ok(session)
 }
 
-/// Remove one session's registry entry. Called by backend teardown after it has
-/// already asked Java to finish its own host; clears `current` only when this
-/// session still owns it, so an older backend can never disturb a newer host.
 pub(super) fn remove_session(session: u64) {
     if session == 0 {
         return;
@@ -2035,38 +1314,24 @@ pub(super) fn remove_session(session: u64) {
     });
 }
 
-/// Final cleanup for a core session (idempotent; used by the harness even when
-/// the example panicked before constructing a backend). Schedules Java host
-/// teardown/finish, marks the shared queue finished, and releases the runtime
-/// (including its `GlobalRef`).
 pub(super) fn finish_session(session: u64) {
     if session == 0 {
         return;
     }
-    let runtime = with_registry(|registry| {
-        let runtime = registry.runtimes.remove(&session);
-        if registry.current == session {
-            registry.current = 0;
-        }
-        runtime
-    });
+    // Keep the session registered while finish_host runs so the UI task
+    // trampoline (nativeOnEvent -> active_runtime_for_callback) can still
+    // resolve this runtime. Only then remove it.
+    let runtime = with_registry(|registry| registry.runtimes.get(&session).cloned());
     if let Some(runtime) = runtime {
         runtime.shared.mark_finished();
         if let Err(err) = runtime.finish_host() {
             support::log_warn(&format!("finishHost during session teardown failed: {err}"));
         }
-        // `runtime` (and its GlobalRef) drops here on the core thread, which is
-        // attached to the JVM.
     }
+    remove_session(session);
 }
 
 // ---- Java -> Rust callbacks (called on the Java UI thread, non-blocking) ----
-
-pub(super) fn handle_click(session: u64, handle: u64) {
-    if let Some(host) = active_runtime_for_callback(session) {
-        host.shared.push_event(NativeEvent::Click(handle));
-    }
-}
 
 pub(super) fn handle_content_resized(session: u64, width: i32, height: i32) {
     if let Some(host) = active_runtime_for_callback(session) {
@@ -2179,19 +1444,209 @@ pub(super) fn handle_event(
     let Some(host) = active_runtime_for_callback(session) else {
         return;
     };
+    dispatch_event(None, &host, handle, code, int_arg, long_arg, double_arg, text);
+}
+
+pub(super) fn handle_event_with_env(
+    env: &mut JNIEnv,
+    session: u64,
+    handle: u64,
+    code: i32,
+    int_arg: i32,
+    long_arg: i64,
+    double_arg: f64,
+    text: Option<String>,
+) {
+    let Some(host) = active_runtime_for_callback(session) else {
+        return;
+    };
+    dispatch_event(Some(env), &host, handle, code, int_arg, long_arg, double_arg, text);
+}
+
+fn dispatch_event(
+    env: Option<&mut JNIEnv>,
+    host: &Arc<HostRuntime>,
+    handle: u64,
+    code: i32,
+    int_arg: i32,
+    long_arg: i64,
+    double_arg: f64,
+    text: Option<String>,
+) {
+    match code {
+        EVENT_UI_TASK => {
+            host.run_ui_task_from_event(long_arg as u64, env);
+            return;
+        }
+        EVENT_UI_CALLBACK => {
+            host.invoke_ui_callback_from_event(
+                handle, int_arg, long_arg, double_arg, text, env,
+            );
+            return;
+        }
+        EVENT_KEY => {
+            handle_key_event(host, handle, int_arg, long_arg, double_arg as i32, env);
+            return;
+        }
+        EVENT_ACTIVITY_RESULT => {
+            handle_activity_result(host, handle as i32, int_arg, text);
+            return;
+        }
+        EVENT_DESTROY => {
+            if let Some(env) = env {
+                local_frame(env, |env| {
+                    host.dismiss_all_dialogs(env);
+                    host.ui_state
+                        .shortcuts
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .consumed
+                        .clear();
+                });
+            } else if let Ok(mut env) = host.vm.get_env() {
+                local_frame(&mut env, |env| {
+                    host.dismiss_all_dialogs(env);
+                    host.ui_state
+                        .shortcuts
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .consumed
+                        .clear();
+                });
+            }
+            super::dialogs::handle_destroy(host);
+            return;
+        }
+        EVENT_CLEAR_KEYS => {
+            host.ui_state
+                .shortcuts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .consumed
+                .clear();
+            return;
+        }
+        EVENT_FOCUS_CHECK => {
+            if let Some(env) = env {
+                local_frame(env, |env| {
+                    apply_pending_focus_for_window(env, host, None);
+                    ensure_focused_visible(env, host);
+                });
+            } else if let Ok(mut env) = host.vm.get_env() {
+                local_frame(&mut env, |env| {
+                    apply_pending_focus_for_window(env, &host, None);
+                    ensure_focused_visible(env, &host);
+                });
+            }
+            return;
+        }
+        EVENT_FOCUS_CHANGED => {
+            if let Some(env) = env {
+                local_frame(env, |env| {
+                    handle_focus_changed(env, host, handle, int_arg != 0)
+                });
+            } else if let Ok(mut env) = host.vm.get_env() {
+                local_frame(&mut env, |env| {
+                    handle_focus_changed(env, &host, handle, int_arg != 0)
+                });
+            }
+            host.shared
+                .push_event(NativeEvent::FocusChanged(handle, int_arg != 0));
+            return;
+        }
+        EVENT_SLIDER_PROGRESS => {
+            host.shared
+                .push_event(NativeEvent::SliderProgress(handle, int_arg, long_arg != 0));
+            return;
+        }
+        EVENT_TOUCH => {
+            let x = f64::from_bits(long_arg as u64);
+            let y = double_arg;
+            host.shared
+                .push_event(NativeEvent::Touch(handle, int_arg, x, y));
+            return;
+        }
+        EVENT_A11Y_ACTION => {
+            host.shared.push_event(NativeEvent::GridAccessibility(
+                handle,
+                long_arg as i32,
+                int_arg,
+            ));
+            return;
+        }
+        EVENT_CANVAS_FRAME_REJECTED => {
+            host.shared
+                .push_event(NativeEvent::CanvasFrameRejected(handle, int_arg != 0));
+            return;
+        }
+        EVENT_EDITOR_ACTION => {
+            host.shared
+                .push_event(NativeEvent::EditorAction(handle, int_arg));
+            return;
+        }
+        EVENT_COMBO_SELECTED => {
+            host.shared
+                .push_event(NativeEvent::ComboSelected(handle, int_arg.max(0) as usize));
+            return;
+        }
+        EVENT_GRID_SCROLL => {
+            let h = text
+                .as_deref()
+                .and_then(|v| v.parse::<f32>().ok())
+                .unwrap_or(0.0);
+            host.shared.push_event(NativeEvent::GridScroll(
+                handle,
+                int_arg,
+                long_arg as i32,
+                h,
+                double_arg as f32,
+            ));
+            return;
+        }
+        _ => {}
+    }
+    if code == EVENT_TEXT_CHANGED
+        && host
+            .ui_state
+            .suppressed_text
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&handle)
+    {
+        return;
+    }
+    if code == EVENT_TEXT_CHANGED {
+        if let Some(rich) = host
+            .ui_state
+            .rich_edits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&handle)
+        {
+            rich.user_edited = true;
+            rich.initial_reset_pending = false;
+            rich.generation = rich.generation.wrapping_add(1);
+        }
+    }
     let event = match code {
-        1 => NativeEvent::Click(handle),
-        2 => NativeEvent::TextChanged(handle, text.unwrap_or_default()),
-        3 => NativeEvent::SelectionChanged(handle, parse_selection_text(text.as_deref())),
-        4 => NativeEvent::CheckToggled(handle, int_arg != 0),
-        5 => NativeEvent::ValueChanged(handle, long_arg),
-        6 => NativeEvent::ValueChangedFloat(handle, double_arg),
-        7 => NativeEvent::TabChanged(handle, int_arg.max(0) as usize),
-        8 => NativeEvent::RowClicked(handle, int_arg.max(0) as usize),
-        9 => NativeEvent::RowDoubleClicked(handle, int_arg.max(0) as usize),
-        10 => NativeEvent::RowRightClicked(handle, int_arg.max(0) as usize),
-        11 => NativeEvent::HeaderClicked(handle, int_arg.max(0) as usize),
-        12 => NativeEvent::Input(
+        EVENT_CLICKED => NativeEvent::Click(handle),
+        EVENT_TEXT_CHANGED => NativeEvent::TextChanged(handle, text.unwrap_or_default()),
+        EVENT_SELECTION_CHANGED => {
+            NativeEvent::SelectionChanged(handle, parse_selection_text(text.as_deref()))
+        }
+        EVENT_CHECK_TOGGLED => NativeEvent::CheckToggled(handle, int_arg != 0),
+        EVENT_VALUE_CHANGED => NativeEvent::ValueChanged(handle, long_arg),
+        EVENT_VALUE_CHANGED_FLOAT => NativeEvent::ValueChangedFloat(handle, double_arg),
+        EVENT_TAB_CHANGED => NativeEvent::TabChanged(handle, int_arg.max(0) as usize),
+        EVENT_ROW_CLICKED => NativeEvent::RowClicked(handle, int_arg.max(0) as usize),
+        EVENT_ROW_DOUBLE_CLICKED => {
+            NativeEvent::RowDoubleClicked(handle, int_arg.max(0) as usize)
+        }
+        EVENT_ROW_RIGHT_CLICKED => {
+            NativeEvent::RowRightClicked(handle, int_arg.max(0) as usize)
+        }
+        EVENT_HEADER_CLICKED => NativeEvent::HeaderClicked(handle, int_arg.max(0) as usize),
+        EVENT_INPUT_MOUSE_DOWN => NativeEvent::Input(
             handle,
             crate::input::InputEvent::MouseDown {
                 x: int_arg,
@@ -2199,7 +1654,7 @@ pub(super) fn handle_event(
                 button: mouse_button(double_arg.round() as i32),
             },
         ),
-        13 => NativeEvent::Input(
+        EVENT_INPUT_MOUSE_UP => NativeEvent::Input(
             handle,
             crate::input::InputEvent::MouseUp {
                 x: int_arg,
@@ -2207,20 +1662,24 @@ pub(super) fn handle_event(
                 button: mouse_button(double_arg.round() as i32),
             },
         ),
-        14 => NativeEvent::Input(
+        EVENT_INPUT_MOUSE_MOVE => NativeEvent::Input(
             handle,
             crate::input::InputEvent::MouseMove {
                 x: int_arg,
                 y: long_arg as i32,
             },
         ),
-        15 => NativeEvent::Input(handle, crate::input::InputEvent::MouseEnter),
-        16 => NativeEvent::Input(handle, crate::input::InputEvent::MouseLeave),
-        17 => NativeEvent::Input(
+        EVENT_INPUT_MOUSE_ENTER => {
+            NativeEvent::Input(handle, crate::input::InputEvent::MouseEnter)
+        }
+        EVENT_INPUT_MOUSE_LEAVE => {
+            NativeEvent::Input(handle, crate::input::InputEvent::MouseLeave)
+        }
+        EVENT_INPUT_WHEEL => NativeEvent::Input(
             handle,
             parse_wheel(text.as_deref(), int_arg, long_arg as i32),
         ),
-        18 => {
+        EVENT_INPUT_KEY => {
             let Some(key) = decode_key_id(int_arg) else {
                 support::log_warn(&format!("unknown Android input key id {int_arg}"));
                 return;
@@ -2237,23 +1696,22 @@ pub(super) fn handle_event(
                 }),
             )
         }
-        19 => NativeEvent::Input(
+        EVENT_INPUT_TEXT => NativeEvent::Input(
             handle,
             crate::input::InputEvent::Text(text.unwrap_or_default()),
         ),
-        20 => NativeEvent::Input(
+        EVENT_INPUT_PREEDIT => NativeEvent::Input(
             handle,
             crate::input::InputEvent::Preedit {
                 text: text.unwrap_or_default(),
                 cursor: (int_arg >= 0).then_some(int_arg as usize),
             },
         ),
-        21 => NativeEvent::Input(
-            handle,
-            crate::input::InputEvent::Focus(int_arg != 0),
-        ),
-        22 => NativeEvent::OpenUrl(text.unwrap_or_default()),
-        23 => {
+        EVENT_INPUT_FOCUS => {
+            NativeEvent::Input(handle, crate::input::InputEvent::Focus(int_arg != 0))
+        }
+        EVENT_OPEN_URL => NativeEvent::OpenUrl(text.unwrap_or_default()),
+        EVENT_CONTEXT_MENU_REQUEST => {
             let row = (int_arg >= 0).then_some(int_arg as usize);
             let (x, y) = match text.as_deref().and_then(|t| t.split_once(',')) {
                 Some((x, y)) => (
@@ -2264,13 +1722,11 @@ pub(super) fn handle_event(
             };
             NativeEvent::ContextMenuRequest(handle, row, x, y)
         }
-        24 => NativeEvent::WindowCancelled(handle),
-        25 => NativeEvent::WindowResized(handle, int_arg, long_arg as i32),
-        26 => NativeEvent::ShortcutTriggered(
-            handle,
-            int_arg != 0,
-            text.unwrap_or_default(),
-        ),
+        EVENT_WINDOW_CANCELLED => NativeEvent::WindowCancelled(handle),
+        EVENT_WINDOW_RESIZED => NativeEvent::WindowResized(handle, int_arg, long_arg as i32),
+        EVENT_SHORTCUT_TRIGGERED => {
+            NativeEvent::ShortcutTriggered(handle, int_arg != 0, text.unwrap_or_default())
+        }
         other => {
             support::log_warn(&format!("unknown Android widget event code {other}"));
             return;
@@ -2279,39 +1735,1204 @@ pub(super) fn handle_event(
     host.shared.push_event(event);
 }
 
-pub(super) fn handle_dialog_result(
-    session: u64,
-    request_id: u64,
-    code: i32,
-    int_arg: i32,
-    long_arg: i64,
-    double_arg: f64,
-    text: Option<String>,
-) {
-    let Some(host) = active_runtime_for_callback(session) else {
+// ---- Synchronous UI-side callback handlers ---------------------------------
+
+static NEXT_FOCUS_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+fn focus_identity(host: &HostRuntime, id: u64) -> (u64, u64) {
+    let target = {
+        let targets = host
+            .ui_state
+            .focus_targets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        targets
+            .get(&id)
+            .map(|entry| (entry.owner_handle, entry.window))
+    };
+    if let Some(identity) = target {
+        return identity;
+    }
+    let window = {
+        let views = host.ui_state.views.lock().unwrap_or_else(|e| e.into_inner());
+        views.get(&id).map(|entry| entry.window).unwrap_or(0)
+    };
+    (id, window)
+}
+
+fn handle_focus_changed(env: &mut JNIEnv, host: &HostRuntime, handle: u64, has_focus: bool) {
+    let (_, window) = focus_identity(host, handle);
+    {
+        let mut focus = host.ui_state.focus.lock().unwrap_or_else(|e| e.into_inner());
+        if has_focus {
+            focus.focused_handle = Some(handle);
+            if window != 0 {
+                focus.last_focused_by_window.insert(window, handle);
+            }
+        } else if focus.focused_handle == Some(handle) {
+            // Keep last_focused_by_window so a closing dialog can restore focus.
+            focus.focused_handle = None;
+        }
+    }
+    if has_focus {
+        if let Some(rich) = host
+            .ui_state
+            .rich_edits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&handle)
+        {
+            rich.initial_reset_pending = false;
+            rich.generation = rich.generation.wrapping_add(1);
+        }
+    }
+    host.request_focus_check(env);
+}
+
+pub(super) fn register_focus_target(host: &HostRuntime, handle: u64, target: GlobalRef) {
+    let window = {
+        let views = host.ui_state.views.lock().unwrap_or_else(|e| e.into_inner());
+        views.get(&handle).map(|entry| entry.window).unwrap_or(0)
+    };
+    host.ui_state
+        .focus_targets
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(
+            handle,
+            FocusTarget {
+                view: target,
+                owner_handle: handle,
+                window,
+            },
+        );
+}
+
+static NEXT_SYNTHETIC_FOCUS_ID: AtomicU64 = AtomicU64::new(1u64 << 61);
+
+pub(super) fn register_focus_view(
+    host: &HostRuntime,
+    owner_handle: u64,
+    view: GlobalRef,
+) -> u64 {
+    let window = {
+        let views = host.ui_state.views.lock().unwrap_or_else(|e| e.into_inner());
+        views
+            .get(&owner_handle)
+            .map(|entry| entry.window)
+            .unwrap_or(0)
+    };
+    let id = NEXT_SYNTHETIC_FOCUS_ID.fetch_add(1, Ordering::SeqCst);
+    host.ui_state
+        .focus_targets
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(
+            id,
+            FocusTarget {
+                view,
+                owner_handle,
+                window,
+            },
+        );
+    id
+}
+
+pub(super) fn unregister_focus_target(host: &HostRuntime, id: u64) {
+    if id == 0 {
         return;
+    }
+    host.ui_state
+        .focus_targets
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&id);
+    let mut focus = host.ui_state.focus.lock().unwrap_or_else(|e| e.into_inner());
+    if focus.focused_handle == Some(id) {
+        focus.focused_handle = None;
+    }
+    focus
+        .last_focused_by_window
+        .retain(|_, target| *target != id);
+}
+
+pub(super) fn remove_focus_target(host: &HostRuntime, handle: u64) {
+    host.ui_state
+        .focus_targets
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&handle);
+}
+
+fn focus_target_ref(host: &HostRuntime, handle: u64) -> Option<GlobalRef> {
+    if let Some(target) = host
+        .ui_state
+        .focus_targets
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&handle)
+        .map(|entry| entry.view.clone())
+    {
+        return Some(target);
+    }
+    host.view_ref(handle)
+}
+
+pub(super) fn has_pending_focus(host: &HostRuntime, handle: u64) -> bool {
+    let focus = host.ui_state.focus.lock().unwrap_or_else(|e| e.into_inner());
+    focus.pending_focus.contains_key(&handle)
+}
+
+fn walk_views_contains(views: &HashMap<u64, super::runtime::ViewEntry>, start: u64, ancestor: u64) -> bool {
+    let mut current = start;
+    for _ in 0..512 {
+        if current == ancestor {
+            return true;
+        }
+        let Some(entry) = views.get(&current) else {
+            break;
+        };
+        match entry.parent {
+            Some(parent) if parent != 0 => current = parent,
+            _ => break,
+        }
+    }
+    false
+}
+
+pub(super) fn pending_focus_within(host: &HostRuntime, ancestor: u64) -> bool {
+    if ancestor == 0 {
+        return false;
+    }
+    let pending: Vec<u64> = {
+        let focus = host.ui_state.focus.lock().unwrap_or_else(|e| e.into_inner());
+        focus.pending_focus.keys().copied().collect()
     };
-    let response = DialogResponse {
-        code,
-        int_arg,
-        long_arg,
-        double_arg,
-        text,
-    };
-    if !host.shared.complete_dialog_request(request_id, response) {
-        support::log_warn(&format!(
-            "ignored stale Android dialog response request={request_id}"
-        ));
+    if pending.is_empty() {
+        return false;
+    }
+    let owners: Vec<u64> = pending
+        .into_iter()
+        .map(|handle| focus_identity(host, handle).0)
+        .collect();
+    let views = host.ui_state.views.lock().unwrap_or_else(|e| e.into_inner());
+    owners
+        .into_iter()
+        .any(|owner| walk_views_contains(&views, owner, ancestor))
+}
+
+pub(super) fn focused_owner_within(host: &HostRuntime, ancestor: u64) -> Option<u64> {
+    if ancestor == 0 {
+        return None;
+    }
+    let focused = {
+        let focus = host.ui_state.focus.lock().unwrap_or_else(|e| e.into_inner());
+        focus.focused_handle
+    }?;
+    let owner = focus_identity(host, focused).0;
+    if owner == ancestor {
+        return Some(owner);
+    }
+    let views = host.ui_state.views.lock().unwrap_or_else(|e| e.into_inner());
+    walk_views_contains(&views, owner, ancestor).then_some(owner)
+}
+
+pub(super) fn focus_within(host: &HostRuntime, ancestor: u64) -> bool {
+    focused_owner_within(host, ancestor).is_some()
+}
+
+fn set_target_focusable(env: &mut JNIEnv, target: &JObject<'_>) {
+    let _ = api::call_void(
+        env,
+        target,
+        "android/view/View",
+        "setFocusable",
+        "(Z)V",
+        &[JValue::Bool(1)],
+    );
+    let _ = api::call_void(
+        env,
+        target,
+        "android/view/View",
+        "setFocusableInTouchMode",
+        "(Z)V",
+        &[JValue::Bool(1)],
+    );
+}
+
+fn show_keyboard_for_target(env: &mut JNIEnv, host: &HostRuntime, target: &GlobalRef) {
+    if class_is(env, target.as_obj(), "android/widget/EditText") {
+        let post_target = target.clone();
+        let _ = host.post_ui_delayed(0, move |env, host| {
+            let attached = api::call_bool(
+                env,
+                post_target.as_obj(),
+                "android/view/View",
+                "isAttachedToWindow",
+                "()Z",
+                &[],
+            )
+            .unwrap_or(false);
+            let focused = api::call_bool(
+                env,
+                post_target.as_obj(),
+                "android/view/View",
+                "hasFocus",
+                "()Z",
+                &[],
+            )
+            .unwrap_or(false);
+            if attached && focused {
+                api::show_soft_keyboard(env, host, post_target.as_obj());
+            }
+            Ok(())
+        });
+    } else if class_is(env, target.as_obj(), "dev/rsfusion/android/host/NativeCanvasView") {
+        let _ = call_method(
+            env,
+            target.as_obj(),
+            "dev/rsfusion/android/host/NativeCanvasView",
+            "showSoftKeyboard",
+            "()V",
+            &[],
+        );
     }
 }
 
-pub(super) fn handle_progress_cancelled(session: u64, progress_id: u64) {
-    let Some(host) = active_runtime_for_callback(session) else {
+fn hide_keyboard_for_target(env: &mut JNIEnv, host: &HostRuntime, target: &JObject<'_>) {
+    if class_is(env, target, "android/widget/EditText") {
+        api::hide_soft_keyboard(env, host, target);
+    } else if class_is(env, target, "dev/rsfusion/android/host/NativeCanvasView") {
+        let _ = call_method(
+            env,
+            target,
+            "dev/rsfusion/android/host/NativeCanvasView",
+            "hideSoftKeyboard",
+            "()V",
+            &[],
+        );
+    }
+}
+
+fn attempt_pending_focus(
+    env: &mut JNIEnv,
+    host: &HostRuntime,
+    handle: u64,
+    token: u64,
+    attempt: u32,
+) {
+    let still_pending = {
+        let focus = host.ui_state.focus.lock().unwrap_or_else(|e| e.into_inner());
+        focus.pending_focus.get(&handle).copied() == Some(token)
+    };
+    if !still_pending {
+        return;
+    }
+    let Some(target) = focus_target_ref(host, handle) else {
+        let mut focus = host.ui_state.focus.lock().unwrap_or_else(|e| e.into_inner());
+        if focus.pending_focus.get(&handle).copied() == Some(token) {
+            focus.pending_focus.remove(&handle);
+        }
         return;
     };
-    if !host.shared.mark_progress_cancelled(progress_id) {
-        support::log_warn(&format!(
-            "ignored stale Android progress cancellation id={progress_id}"
-        ));
+    let attached = api::call_bool(env, &target, "android/view/View", "isAttachedToWindow", "()Z", &[])
+        .unwrap_or(false);
+    if !attached {
+        // Attachment/layout/dialog-show paths call apply_pending_focus again.
+        return;
+    }
+    set_target_focusable(env, &target);
+    let focused = api::call_bool(env, &target, "android/view/View", "requestFocus", "()Z", &[])
+        .unwrap_or(false);
+    if focused {
+        let width = api::call_i32(env, &target, "android/view/View", "getWidth", "()I", &[])
+            .unwrap_or(0);
+        let height = api::call_i32(env, &target, "android/view/View", "getHeight", "()I", &[])
+            .unwrap_or(0);
+        let sized = width > 0 && height > 0;
+        if sized {
+            let mut focus = host.ui_state.focus.lock().unwrap_or_else(|e| e.into_inner());
+            if focus.pending_focus.get(&handle).copied() == Some(token) {
+                focus.pending_focus.remove(&handle);
+            }
+            drop(focus);
+        }
+        show_keyboard_for_target(env, host, &target);
+        host.request_focus_check(env);
+        if !sized && attempt < 5 {
+            let _ = host.post_ui_delayed(16, move |env, host| {
+                attempt_pending_focus(env, host, handle, token, attempt + 1);
+                Ok(())
+            });
+        }
+        return;
+    }
+    if attempt < 5 {
+        let _ = host.post_ui_delayed(16, move |env, host| {
+            attempt_pending_focus(env, host, handle, token, attempt + 1);
+            Ok(())
+        });
+    }
+}
+
+pub(super) fn request_widget_focus(host: &Arc<HostRuntime>, handle: u64) {
+    let token = NEXT_FOCUS_TOKEN.fetch_add(1, Ordering::SeqCst).max(1);
+    {
+        let mut focus = host.ui_state.focus.lock().unwrap_or_else(|e| e.into_inner());
+        focus.pending_focus.insert(handle, token);
+    }
+    let _ = host.post_ui(move |env, host| {
+        attempt_pending_focus(env, host, handle, token, 0);
+        Ok(())
+    });
+}
+
+pub(super) fn clear_widget_focus(host: &Arc<HostRuntime>, handle: u64) {
+    {
+        let mut focus = host.ui_state.focus.lock().unwrap_or_else(|e| e.into_inner());
+        focus.pending_focus.remove(&handle);
+    }
+    let _ = host.post_ui(move |env, host| {
+        clear_focus_handle_ui(env, host, handle, true);
+        Ok(())
+    });
+}
+
+fn clear_focus_handle_ui(
+    env: &mut JNIEnv,
+    host: &HostRuntime,
+    handle: u64,
+    clear_saved: bool,
+) {
+    {
+        let mut focus = host.ui_state.focus.lock().unwrap_or_else(|e| e.into_inner());
+        focus.pending_focus.remove(&handle);
+        if focus.focused_handle == Some(handle) {
+            focus.focused_handle = None;
+        }
+    }
+    if let Some(target) = focus_target_ref(host, handle) {
+        if api::call_bool(env, &target, "android/view/View", "hasFocus", "()Z", &[])
+            .unwrap_or(false)
+        {
+            hide_keyboard_for_target(env, host, &target);
+            let _ = api::call_void(env, &target, "android/view/View", "clearFocus", "()V", &[]);
+        }
+        if clear_saved {
+            let mut focus = host.ui_state.focus.lock().unwrap_or_else(|e| e.into_inner());
+            let mut remove_windows = Vec::new();
+            for (&window, &saved) in focus.last_focused_by_window.iter() {
+                if saved == handle {
+                    remove_windows.push(window);
+                    continue;
+                }
+                if let Some(saved_view) = focus_target_ref(host, saved) {
+                    if env.is_same_object(saved_view.as_obj(), target.as_obj()).unwrap_or(false) {
+                        remove_windows.push(window);
+                    }
+                }
+            }
+            for window in remove_windows {
+                focus.last_focused_by_window.remove(&window);
+            }
+        }
+    }
+    host.request_focus_check(env);
+}
+
+pub(super) fn clear_focus_now(env: &mut JNIEnv, host: &HostRuntime, handle: u64) {
+    clear_focus_handle_ui(env, host, handle, true);
+}
+
+pub(super) fn apply_pending_focus_for_window(
+    env: &mut JNIEnv,
+    host: &HostRuntime,
+    window: Option<u64>,
+) {
+    let pending: Vec<(u64, u64)> = {
+        let focus = host.ui_state.focus.lock().unwrap_or_else(|e| e.into_inner());
+        focus.pending_focus.iter().map(|(&h, &t)| (h, t)).collect()
+    };
+    if pending.is_empty() {
+        return;
+    }
+    let window_of: HashMap<u64, u64> = {
+        let views = host.ui_state.views.lock().unwrap_or_else(|e| e.into_inner());
+        views.iter().map(|(&h, e)| (h, e.window)).collect()
+    };
+    for (handle, token) in pending {
+        if let Some(wanted) = window {
+            if window_of.get(&handle).copied() != Some(wanted) {
+                continue;
+            }
+        } else if !window_of.contains_key(&handle) {
+            continue;
+        }
+        attempt_pending_focus(env, host, handle, token, 0);
+    }
+}
+
+pub(super) fn clear_pending_focus_for_window(host: &HostRuntime, window: u64) {
+    if window == 0 {
+        return;
+    }
+    let handles: Vec<u64> = {
+        let views = host.ui_state.views.lock().unwrap_or_else(|e| e.into_inner());
+        views
+            .iter()
+            .filter(|(_, entry)| entry.window == window)
+            .map(|(&handle, _)| handle)
+            .collect()
+    };
+    let mut focus = host.ui_state.focus.lock().unwrap_or_else(|e| e.into_inner());
+    for handle in handles {
+        focus.pending_focus.remove(&handle);
+    }
+    focus.last_focused_by_window.remove(&window);
+}
+
+fn find_focus_handle_for_view(
+    host: &HostRuntime,
+    env: &mut JNIEnv,
+    view: &JObject,
+) -> Option<u64> {
+    let targets: Vec<(u64, GlobalRef)> = {
+        let map = host
+            .ui_state
+            .focus_targets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.iter()
+            .map(|(&id, entry)| (id, entry.view.clone()))
+            .collect()
+    };
+    for (id, candidate) in targets {
+        if env
+            .is_same_object(candidate.as_obj(), view)
+            .unwrap_or(false)
+        {
+            return Some(id);
+        }
+    }
+    let views: Vec<(u64, GlobalRef)> = {
+        let map = host.ui_state.views.lock().unwrap_or_else(|e| e.into_inner());
+        map.iter()
+            .map(|(&id, entry)| (id, entry.view.clone()))
+            .collect()
+    };
+    for (id, candidate) in views {
+        if env
+            .is_same_object(candidate.as_obj(), view)
+            .unwrap_or(false)
+        {
+            return Some(id);
+        }
+    }
+    None
+}
+
+fn view_belongs_to_root(env: &mut JNIEnv, view: &JObject, root: &JObject) -> bool {
+    let Ok(mut current) = env.new_local_ref(view) else {
+        return false;
+    };
+    for _ in 0..512 {
+        if env
+            .is_same_object(&current, root)
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        let Ok(parent) = call_method(
+            env,
+            &current,
+            "android/view/View",
+            "getParent",
+            "()Landroid/view/ViewParent;",
+            &[],
+        )
+        .and_then(ret_object)
+        else {
+            return false;
+        };
+        if parent.is_null() || !class_is(env, &parent, "android/view/View") {
+            return false;
+        }
+        let _ = env.delete_local_ref(current);
+        current = parent;
+    }
+    false
+}
+
+fn restore_window_focus(env: &mut JNIEnv, host: &HostRuntime, window: u64) -> bool {
+    let Some(handle) = ({
+        let focus = host.ui_state.focus.lock().unwrap_or_else(|e| e.into_inner());
+        focus.last_focused_by_window.get(&window).copied()
+    }) else {
+        return false;
+    };
+    let (owner, target_window) = focus_identity(host, handle);
+    let _ = owner;
+    if target_window != 0 && target_window != window {
+        host.ui_state
+            .focus
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .last_focused_by_window
+            .remove(&window);
+        return false;
+    }
+    let Some(target) = focus_target_ref(host, handle) else {
+        host.ui_state
+            .focus
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .last_focused_by_window
+            .remove(&window);
+        return false;
+    };
+    let usable = api::call_bool(env, &target, "android/view/View", "isAttachedToWindow", "()Z", &[])
+        .unwrap_or(false)
+        && api::call_bool(env, &target, "android/view/View", "isShown", "()Z", &[]).unwrap_or(false)
+        && api::call_bool(env, &target, "android/view/View", "isEnabled", "()Z", &[]).unwrap_or(false);
+    if !usable {
+        host.ui_state
+            .focus
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .last_focused_by_window
+            .remove(&window);
+        return false;
+    }
+    // If a newer real focus already owns the target window (for example a
+    // toolbar control or an untracked native edit), keep it and update the
+    // saved focus target instead of clobbering it.
+    let main = host.main_window_handle.load(Ordering::SeqCst);
+    let window_root = if window == main {
+        Some(host.root.clone())
+    } else {
+        let view = {
+            let views = host.ui_state.views.lock().unwrap_or_else(|e| e.into_inner());
+            views.get(&window).map(|entry| entry.view.clone())
+        };
+        view
+    };
+    if let Some(window_root) = window_root {
+        let current = api::call_obj(
+            env,
+            window_root.as_obj(),
+            "android/view/View",
+            "getRootView",
+            "()Landroid/view/View;",
+            &[],
+        )
+        .ok()
+        .filter(|root_view| !root_view.is_null())
+        .and_then(|root_view| {
+            api::call_obj(
+                env,
+                &root_view,
+                "android/view/View",
+                "findFocus",
+                "()Landroid/view/View;",
+                &[],
+            )
+            .ok()
+        })
+        .filter(|current| !current.is_null());
+        if let Some(current) = current {
+            let is_target = env
+                .is_same_object(&current, target.as_obj())
+                .unwrap_or(false);
+            let is_root = env
+                .is_same_object(&current, host.root.as_obj())
+                .unwrap_or(false);
+            let focused_now = api::call_bool(env, &current, "android/view/View", "isFocused", "()Z", &[])
+                .unwrap_or(false);
+            if !is_target
+                && !is_root
+                && focused_now
+                && view_belongs_to_root(env, &current, window_root.as_obj())
+            {
+                let new_handle = if let Some(existing) =
+                    find_focus_handle_for_view(host, env, &current)
+                {
+                    Some(existing)
+                } else {
+                    env.new_global_ref(&current)
+                        .ok()
+                        .map(|view| register_focus_view(host, window, view))
+                };
+                if let Some(new_handle) = new_handle {
+                    let mut focus =
+                        host.ui_state.focus.lock().unwrap_or_else(|e| e.into_inner());
+                    focus.focused_handle = Some(new_handle);
+                    focus.last_focused_by_window.insert(window, new_handle);
+                    drop(focus);
+                    host.request_focus_check(env);
+                    return true;
+                }
+            }
+        }
+    }
+    set_target_focusable(env, &target);
+    let focused = api::call_bool(env, &target, "android/view/View", "requestFocus", "()Z", &[])
+        .unwrap_or(false);
+    if focused {
+        {
+            let mut focus = host.ui_state.focus.lock().unwrap_or_else(|e| e.into_inner());
+            focus.focused_handle = Some(handle);
+            focus.pending_focus.remove(&handle);
+            focus.last_focused_by_window.insert(window, handle);
+        }
+        host.request_focus_check(env);
+        return true;
+    }
+    false
+}
+
+fn clear_focus_to_root(env: &mut JNIEnv, host: &HostRuntime) {
+    {
+        let mut focus = host.ui_state.focus.lock().unwrap_or_else(|e| e.into_inner());
+        focus.focused_handle = None;
+        let main = host.main_window_handle.load(Ordering::SeqCst);
+        if main != 0 {
+            focus.last_focused_by_window.remove(&main);
+        }
+    }
+    let root = host.root.clone();
+    let _ = api::call_void(env, root.as_obj(), "android/view/View", "setFocusable", "(Z)V", &[JValue::Bool(1)]);
+    let _ = api::call_void(
+        env,
+        root.as_obj(),
+        "android/view/View",
+        "setFocusableInTouchMode",
+        "(Z)V",
+        &[JValue::Bool(1)],
+    );
+    let _ = api::call_bool(env, root.as_obj(), "android/view/View", "requestFocus", "()Z", &[]);
+    host.request_focus_check(env);
+}
+
+pub(super) fn focus_after_window_destroyed(
+    host: &Arc<HostRuntime>,
+    window_handle: u64,
+    previous_handle: u64,
+    was_main: bool,
+) {
+    clear_pending_focus_for_window(host, window_handle);
+    let _ = host.post_ui(move |env, host| {
+        if was_main {
+            let mut focus = host.ui_state.focus.lock().unwrap_or_else(|e| e.into_inner());
+            focus.focused_handle = None;
+            focus.pending_focus.clear();
+            host.request_focus_check(env);
+            return Ok(());
+        }
+        if previous_handle != 0 && restore_window_focus(env, host, previous_handle) {
+            return Ok(());
+        }
+        {
+            let mut focus = host.ui_state.focus.lock().unwrap_or_else(|e| e.into_inner());
+            focus.focused_handle = None;
+        }
+        let main = host.main_window_handle.load(Ordering::SeqCst);
+        if previous_handle == 0 || previous_handle == main {
+            clear_focus_to_root(env, host);
+        } else {
+            host.request_focus_check(env);
+        }
+        Ok(())
+    });
+}
+
+pub(super) fn sync_shortcuts_active(host: &HostRuntime) {
+    let active = {
+        let mut shortcuts = host.ui_state.shortcuts.lock().unwrap_or_else(|e| e.into_inner());
+        let active = !shortcuts.window.is_empty()
+            || !shortcuts.toolbar.is_empty()
+            || !shortcuts.widget.is_empty();
+        if !active {
+            shortcuts.consumed.clear();
+        }
+        active
+    };
+    let result = host.java_call_core(|env, ui| {
+        let value = call_method(
+            env,
+            ui,
+            "dev/rsfusion/android/host/AndroidHost",
+            "setShortcutsActive",
+            "(Z)V",
+            &[JValue::Bool(bool_arg(active))],
+        )?;
+        ret_void(value)
+    });
+    if let Err(err) = result {
+        support::log_warn(&format!("setShortcutsActive failed: {err}"));
+    }
+}
+
+pub(super) fn ensure_focused_visible(env: &mut JNIEnv, host: &HostRuntime) {
+    let focused = {
+        let focus = host.ui_state.focus.lock().unwrap_or_else(|e| e.into_inner());
+        focus.focused_handle
+    };
+    let content = &host.content;
+    let Some(handle) = focused else {
+        let _ = call_method(
+            env,
+            content,
+            "android/view/View",
+            "setTranslationY",
+            "(F)V",
+            &[JValue::Float(0.0)],
+        );
+        return;
+    };
+    let Some(view) = focus_target_ref(host, handle) else {
+        return;
+    };
+    if env.is_same_object(&view, content).unwrap_or(false) {
+        return;
+    }
+    let mut left = match call_method(env, &view, "android/view/View", "getLeft", "()I", &[]) {
+        Ok(v) => ret_int(v).unwrap_or(0) as f32,
+        Err(_) => return,
+    };
+    let mut top = match call_method(env, &view, "android/view/View", "getTop", "()I", &[]) {
+        Ok(v) => ret_int(v).unwrap_or(0) as f32,
+        Err(_) => return,
+    };
+    let translation_x = ret_float(
+        call_method(
+            env,
+            &view,
+            "android/view/View",
+            "getTranslationX",
+            "()F",
+            &[],
+        )
+        .unwrap_or(JValueOwned::Float(0.0)),
+    )
+    .unwrap_or(0.0);
+    let translation_y = ret_float(
+        call_method(
+            env,
+            &view,
+            "android/view/View",
+            "getTranslationY",
+            "()F",
+            &[],
+        )
+        .unwrap_or(JValueOwned::Float(0.0)),
+    )
+    .unwrap_or(0.0);
+    let width = ret_int(
+        call_method(env, &view, "android/view/View", "getWidth", "()I", &[])
+            .unwrap_or(JValueOwned::Int(0)),
+    )
+    .unwrap_or(0) as f32;
+    let height = ret_int(
+        call_method(env, &view, "android/view/View", "getHeight", "()I", &[])
+            .unwrap_or(JValueOwned::Int(0)),
+    )
+    .unwrap_or(0) as f32;
+    left += translation_x;
+    top += translation_y;
+    let right = left + width;
+    let mut bottom = top + height;
+    let mut parent = match call_method(env, &view, "android/view/View", "getParent", "()Landroid/view/ViewParent;", &[]) {
+        Ok(v) => ret_object(v).ok(),
+        Err(_) => None,
+    };
+    let mut depth = 0;
+    while let Some(parent_obj) = parent {
+        if parent_obj.is_null() {
+            return;
+        }
+        if env.is_same_object(&parent_obj, content).unwrap_or(false) {
+            break;
+        }
+        if !class_is(env, &parent_obj, "android/view/View") {
+            return;
+        }
+        let p_top = ret_int(
+            call_method(env, &parent_obj, "android/view/View", "getTop", "()I", &[])
+                .unwrap_or(JValueOwned::Int(0)),
+        )
+        .unwrap_or(0) as f32;
+        let p_ty = ret_float(
+            call_method(
+                env,
+                &parent_obj,
+                "android/view/View",
+                "getTranslationY",
+                "()F",
+                &[],
+            )
+            .unwrap_or(JValueOwned::Float(0.0)),
+        )
+        .unwrap_or(0.0);
+        let p_sy = ret_int(
+            call_method(env, &parent_obj, "android/view/View", "getScrollY", "()I", &[])
+                .unwrap_or(JValueOwned::Int(0)),
+        )
+        .unwrap_or(0) as f32;
+        let dy = p_top + p_ty - p_sy;
+        top += dy;
+        bottom += dy;
+        parent = match call_method(
+            env,
+            &parent_obj,
+            "android/view/View",
+            "getParent",
+            "()Landroid/view/ViewParent;",
+            &[],
+        ) {
+            Ok(v) => ret_object(v).ok(),
+            Err(_) => None,
+        };
+        depth += 1;
+        if depth > 512 {
+            return;
+        }
+    }
+    let _ = (left, right);
+    let content_height = ret_int(
+        call_method(env, content, "android/view/View", "getHeight", "()I", &[])
+            .unwrap_or(JValueOwned::Int(0)),
+    )
+    .unwrap_or(0) as f32;
+    let content_top = ret_int(
+        call_method(env, content, "android/view/View", "getTop", "()I", &[])
+            .unwrap_or(JValueOwned::Int(0)),
+    )
+    .unwrap_or(0) as f32;
+    let overflow = bottom - content_height;
+    let mut shift = 0.0f32;
+    if overflow > 0.0 {
+        let max_shift = (content_top + top).max(0.0);
+        shift = overflow.min(max_shift);
+    }
+    let _ = call_method(
+        env,
+        content,
+        "android/view/View",
+        "setTranslationY",
+        "(F)V",
+        &[JValue::Float(-shift)],
+    );
+}
+
+// ---- Key shortcuts matching on the Java UI thread ---------------------------
+
+fn handle_activity_result(
+    host: &Arc<HostRuntime>,
+    _request_code: i32,
+    _result_code: i32,
+    _uri: Option<String>,
+) {
+    super::dialogs::handle_activity_result(host, _request_code, _result_code, _uri);
+}
+
+fn key_event_meta_masks(env: &mut JNIEnv) -> (i32, i32, i32, i32) {
+    static MASKS: OnceLock<(i32, i32, i32, i32)> = OnceLock::new();
+    *MASKS.get_or_init(|| {
+        let get = |env: &mut JNIEnv, name: &'static str| -> i32 {
+            get_static_field(env, "android/view/KeyEvent", name, "I")
+                .and_then(ret_int)
+                .unwrap_or(0)
+        };
+        (
+            get(env, "META_CTRL_MASK"),
+            get(env, "META_SHIFT_MASK"),
+            get(env, "META_ALT_MASK"),
+            get(env, "META_META_MASK"),
+        )
+    })
+}
+
+pub(super) fn key_token_for_test(key_code: i32, unicode: i32) -> Option<String> {
+    crate::ports::android_keys::key_token(key_code, unicode)
+}
+
+fn keys_equal(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let ach = a.chars().collect::<Vec<_>>();
+    let bch = b.chars().collect::<Vec<_>>();
+    if ach.len() == 1 && bch.len() == 1 {
+        let x = ach[0] as u32;
+        let y = bch[0] as u32;
+        if x < 128 && y < 128 {
+            return (x as u8).to_ascii_lowercase() == (y as u8).to_ascii_lowercase();
+        }
+    }
+    false
+}
+
+fn find_binding(
+    bindings: Option<&Vec<ShortcutBinding>>,
+    key: &str,
+    mods: i32,
+) -> Option<ShortcutBinding> {
+    let list = bindings?;
+    for binding in list {
+        if binding.mods == mods && keys_equal(&binding.key, key) {
+            return Some(binding.clone());
+        }
+    }
+    None
+}
+
+fn is_composing_in_hierarchy(env: &mut JNIEnv, view: &JObject) -> bool {
+    let Ok(mut current) = env.new_local_ref(view) else {
+        return false;
+    };
+    for _ in 0..64 {
+        if class_is(env, &current, "dev/rsfusion/android/host/NativeCanvasView") {
+            if let Ok(value) = call_method(
+                env,
+                &current,
+                "dev/rsfusion/android/host/NativeCanvasView",
+                "isComposing",
+                "()Z",
+                &[],
+            ) {
+                if ret_bool(value).unwrap_or(false) {
+                    return true;
+                }
+            }
+        }
+        if class_is(env, &current, "android/widget/TextView") {
+            if let Ok(editable) = call_method(
+                env,
+                &current,
+                "android/widget/TextView",
+                "getEditableText",
+                "()Landroid/text/Editable;",
+                &[],
+            ) {
+                if let Ok(editable) = ret_object(editable) {
+                    if !editable.is_null() {
+                        let start = call_static_method(
+                            env,
+                            "android/view/inputmethod/BaseInputConnection",
+                            "getComposingSpanStart",
+                            "(Landroid/text/Spannable;)I",
+                            &[JValue::Object(&editable)],
+                        )
+                        .and_then(ret_int)
+                        .unwrap_or(-1);
+                        let end = call_static_method(
+                            env,
+                            "android/view/inputmethod/BaseInputConnection",
+                            "getComposingSpanEnd",
+                            "(Landroid/text/Spannable;)I",
+                            &[JValue::Object(&editable)],
+                        )
+                        .and_then(ret_int)
+                        .unwrap_or(-1);
+                        if start >= 0 && end >= 0 {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        if class_is(env, &current, "android/view/ViewGroup") {
+            match call_method(
+                env,
+                &current,
+                "android/view/ViewGroup",
+                "findFocus",
+                "()Landroid/view/View;",
+                &[],
+            ) {
+                Ok(value) => match ret_object(value) {
+                    Ok(child)
+                        if !child.is_null()
+                            && !env
+                                .is_same_object(&child, &current)
+                                .unwrap_or(false) =>
+                    {
+                        let _ = env.delete_local_ref(current);
+                        current = child;
+                        continue;
+                    }
+                    _ => return false,
+                },
+                Err(_) => return false,
+            }
+        }
+        return false;
+    }
+    false
+}
+
+fn with_jni_env<R>(
+    host: &HostRuntime,
+    env: Option<&mut JNIEnv>,
+    f: impl FnOnce(&mut JNIEnv) -> R,
+) -> Option<R> {
+    if let Some(env) = env {
+        return Some(f(env));
+    }
+    host.vm.get_env().ok().map(|mut env| f(&mut env))
+}
+
+fn find_shortcut_candidate(
+    host: &HostRuntime,
+    window_handle: u64,
+    key: &str,
+    mods: i32,
+) -> Option<ShortcutBinding> {
+    let shortcuts = host
+        .ui_state
+        .shortcuts
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if shortcuts.window.is_empty() && shortcuts.toolbar.is_empty() && shortcuts.widget.is_empty() {
+        return None;
+    }
+    let focused_handle = {
+        let focus = host.ui_state.focus.lock().unwrap_or_else(|e| e.into_inner());
+        focus.focused_handle
+    };
+    if let Some(focused) = focused_handle {
+        let (owner_handle, focused_window) = focus_identity(host, focused);
+        if focused_window == window_handle {
+            let mut target = owner_handle;
+            for _ in 0..512 {
+                if let Some(binding) = find_binding(shortcuts.widget.get(&target), key, mods) {
+                    return Some(binding);
+                }
+                let parent = {
+                    let views = host.ui_state.views.lock().unwrap_or_else(|e| e.into_inner());
+                    views.get(&target).and_then(|entry| entry.parent)
+                };
+                match parent {
+                    Some(parent) if parent != 0 => target = parent,
+                    _ => break,
+                }
+            }
+        }
+    }
+    if let Some(binding) = find_binding(shortcuts.toolbar.get(&window_handle), key, mods) {
+        return Some(binding);
+    }
+    find_binding(shortcuts.window.get(&window_handle), key, mods)
+}
+
+fn handle_key_event(
+    host: &HostRuntime,
+    window_handle: u64,
+    key_code: i32,
+    packed: i64,
+    unicode: i32,
+    mut env_opt: Option<&mut JNIEnv>,
+) {
+    let window_handle = if window_handle == 0 {
+        host.main_window_handle.load(Ordering::SeqCst)
+    } else {
+        window_handle
+    };
+    if window_handle == 0 {
+        return;
+    }
+    let action = (packed & 0xff) as i32;
+    let repeat = ((packed >> 8) & 0xff) as i32;
+    let meta = (packed >> 16) as i32;
+    let mut handled = false;
+    let mut set_key_handled = false;
+    if action == 1 {
+        let mut shortcuts = host
+            .ui_state
+            .shortcuts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        handled = shortcuts.consumed.remove(&key_code);
+        set_key_handled = handled;
+    } else if action == 0 {
+        if repeat > 0 {
+            let shortcuts = host
+                .ui_state
+                .shortcuts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            handled = shortcuts.consumed.contains(&key_code);
+            set_key_handled = handled;
+        } else {
+            {
+                let mut shortcuts = host
+                    .ui_state
+                    .shortcuts
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                shortcuts.consumed.remove(&key_code);
+                if shortcuts.window.is_empty()
+                    && shortcuts.toolbar.is_empty()
+                    && shortcuts.widget.is_empty()
+                {
+                    return;
+                }
+            }
+            let Some(key) = key_token_for_test(key_code, unicode) else {
+                return;
+            };
+            let result = with_jni_env(host, env_opt.as_deref_mut(), |env| -> bool {
+                let masks = key_event_meta_masks(env);
+                let (ctrl_mask, shift_mask, alt_mask, meta_mask) = masks;
+                if (meta & meta_mask) != 0 {
+                    return false;
+                }
+                let mods = (if (meta & ctrl_mask) != 0 { 1 } else { 0 })
+                    | (if (meta & shift_mask) != 0 { 2 } else { 0 })
+                    | (if (meta & alt_mask) != 0 { 4 } else { 0 });
+                let Some(binding) = find_shortcut_candidate(host, window_handle, &key, mods) else {
+                    return false;
+                };
+                let focused_handle = {
+                    let focus = host.ui_state.focus.lock().unwrap_or_else(|e| e.into_inner());
+                    focus.focused_handle
+                };
+                if let Some(focused) = focused_handle {
+                    if let Some(target) = focus_target_ref(host, focused) {
+                        if is_composing_in_hierarchy(env, target.as_obj()) {
+                            return false;
+                        }
+                    }
+                }
+                {
+                    let mut shortcuts = host
+                        .ui_state
+                        .shortcuts
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    shortcuts.consumed.insert(key_code);
+                }
+                host.shared.push_event(NativeEvent::ShortcutTriggered(
+                    binding.target,
+                    binding.menu_action,
+                    binding.action,
+                ));
+                true
+            });
+            handled = result.unwrap_or(false);
+            set_key_handled = handled;
+        }
+    }
+    if set_key_handled && handled {
+        let _ = with_jni_env(host, env_opt.as_deref_mut(), |env| {
+            let _ = call_method(
+                env,
+                host.ui.as_obj(),
+                "dev/rsfusion/android/host/AndroidHost",
+                "setKeyHandled",
+                "(Z)V",
+                &[JValue::Bool(1)],
+            );
+        });
     }
 }

@@ -1,10 +1,7 @@
 //! Small conversions and diagnostics shared by the Android backend.
 
-use crate::canvas::FontSpec;
-use crate::theme::{Palette, Theme};
 use crate::tree::WidgetKind;
 use crate::types::{Color, PropValue, QueryKind, Rect};
-use std::collections::HashMap;
 use std::ffi::CString;
 
 const ANDROID_LOG_INFO: i32 = 4;
@@ -72,7 +69,7 @@ pub(super) fn rect_to_px(rect: Rect, density: f32) -> (i32, i32, i32, i32) {
     )
 }
 
-/// Stable widget-kind ABI shared with `NativeWidgets.java`.
+/// Stable widget-kind ABI shared with `AndroidHost.java` and `bridge.rs`.
 pub(super) fn kind_code(kind: WidgetKind) -> i32 {
     match kind {
         WidgetKind::Window => 1,
@@ -122,13 +119,6 @@ pub(super) fn prop_number(value: &PropValue) -> Option<f64> {
     }
 }
 
-/// Shared grid property codes for `NativeUi.setGridProp`.
-pub(super) const GRID_PROP_HEADER: i32 = 0;
-pub(super) const GRID_PROP_SHOW_GRID: i32 = 1;
-pub(super) const GRID_PROP_WORD_WRAP: i32 = 2;
-pub(super) const GRID_PROP_ROW_HEIGHT: i32 = 3;
-pub(super) const GRID_PROP_NO_SELECTION: i32 = 4;
-pub(super) const GRID_PROP_SCROLL_BAR: i32 = 5;
 
 /// Resolve the cell-decoration `icon=` names used by table/tree markup into
 /// embedded icon bytes forwarded to the Java grid views. Unknown icons are
@@ -162,105 +152,6 @@ pub(super) fn collect_markup_icons(rows: &[Vec<String>]) -> Vec<(String, &'stati
         .collect()
 }
 
-/// Parse the Java `NativeTheme.snapshot()` wire string into a portable Theme
-/// and scaled density. Returns `None` if required fields are malformed.
-pub(super) fn parse_theme_snapshot(snapshot: &str) -> Option<(Theme, f32)> {
-    let mut map: HashMap<&str, &str> = HashMap::new();
-    for part in snapshot.split(';') {
-        if let Some((key, value)) = part.split_once('=') {
-            map.insert(key, value);
-        }
-    }
-    if snapshot.trim().is_empty()
-        || !map.contains_key("bg")
-        || !map.contains_key("fg")
-        || !map.contains_key("dark")
-    {
-        return None;
-    }
-    let color = |key: &str, fallback: Color| -> Color {
-        map.get(key)
-            .and_then(|v| v.parse::<i64>().ok())
-            .map(|v| {
-                let bits = v as u64 as u32;
-                Color::Custom(
-                    ((bits >> 16) & 0xff) as u8,
-                    ((bits >> 8) & 0xff) as u8,
-                    (bits & 0xff) as u8,
-                )
-            })
-            .unwrap_or(fallback)
-    };
-    let dark = map
-        .get("dark")
-        .and_then(|v| v.parse::<i64>().ok())
-        .unwrap_or(0)
-        != 0;
-    let fallback = if dark { Theme::dark() } else { Theme::light() };
-    let palette = Palette {
-        foreground: color("fg", fallback.palette.foreground),
-        background: color("bg", fallback.palette.background),
-        surface: color("surface", fallback.palette.surface),
-        border: color("border", fallback.palette.border),
-        muted_foreground: color("muted", fallback.palette.muted_foreground),
-        accent: color("accent", fallback.palette.accent),
-        selection: color("selection", fallback.palette.selection),
-        link: color("link", fallback.palette.link),
-        error: color("error", fallback.palette.error),
-        success: color("success", fallback.palette.success),
-    };
-    let font_size = map
-        .get("fontSize")
-        .and_then(|v| v.parse::<f32>().ok())
-        .unwrap_or(14.0)
-        .round()
-        .clamp(1.0, 128.0) as i32;
-    let mono_size = map
-        .get("monoSize")
-        .and_then(|v| v.parse::<f32>().ok())
-        .unwrap_or(font_size as f32)
-        .round()
-        .clamp(1.0, 128.0) as i32;
-    let family = map
-        .get("fontFamily")
-        .filter(|v| !v.is_empty())
-        .copied()
-        .unwrap_or("sans-serif")
-        .to_string();
-    let mono_family = map
-        .get("monoFamily")
-        .filter(|v| !v.is_empty())
-        .copied()
-        .unwrap_or("monospace")
-        .to_string();
-    let scaled_density = map
-        .get("scaledDensity")
-        .and_then(|v| v.parse::<f32>().ok())
-        .filter(|v| *v > 0.0)
-        .unwrap_or(1.0);
-    let mut theme = Theme {
-        palette,
-        ui_font: FontSpec {
-            family,
-            size: font_size,
-            bold: false,
-            italic: false,
-            underline: false,
-        },
-        monospace_font: FontSpec {
-            family: mono_family,
-            size: mono_size,
-            bold: false,
-            italic: false,
-            underline: false,
-        },
-        dark,
-    };
-    if dark != theme.dark {
-        theme.dark = dark;
-    }
-    Some((theme, scaled_density))
-}
 
 /// Pixel dimensions from a PNG's IHDR chunk (used for icon size hints).
 pub(super) fn png_pixels(bytes: &[u8]) -> Option<(u32, u32)> {

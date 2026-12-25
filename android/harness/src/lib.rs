@@ -39,6 +39,8 @@ pub extern "system" fn Java_dev_rsfusion_android_host_HostActivity_nativeStart(
             Ok(session) => session,
             Err(err) => {
                 report_error("nativeStart init failed", err);
+                let _ = env.call_method(&ui, "finishHost", "()V", &[]);
+                let _ = env.exception_clear();
                 return;
             }
         };
@@ -68,18 +70,6 @@ pub extern "system" fn Java_dev_rsfusion_android_host_HostActivity_nativeStart(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_rsfusion_android_host_HostActivity_nativeOnClick(
-    _env: JNIEnv<'_>,
-    _class: JClass<'_>,
-    session: jlong,
-    id: jlong,
-) {
-    let _ = rsfusion::panic_guard::catch_handler(|| {
-        rsfusion::ports::android::handle_click(session as u64, id as u64);
-    });
-}
-
-#[no_mangle]
 pub extern "system" fn Java_dev_rsfusion_android_host_HostActivity_nativeOnEvent(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
@@ -103,7 +93,8 @@ pub extern "system" fn Java_dev_rsfusion_android_host_HostActivity_nativeOnEvent
                 }
             }
         };
-        rsfusion::ports::android::handle_event(
+        rsfusion::ports::android::handle_event_with_env(
+            &mut env,
             session as u64,
             id as u64,
             kind,
@@ -116,60 +107,6 @@ pub extern "system" fn Java_dev_rsfusion_android_host_HostActivity_nativeOnEvent
     if let Err(err) = result {
         report_error("nativeOnEvent panic", err);
     }
-}
-
-#[no_mangle]
-pub extern "system" fn Java_dev_rsfusion_android_host_HostActivity_nativeOnDialogResult(
-    mut env: JNIEnv<'_>,
-    _class: JClass<'_>,
-    session: jlong,
-    request_id: jlong,
-    code: jint,
-    int_arg: jint,
-    long_arg: jlong,
-    double_arg: jdouble,
-    text: JString<'_>,
-) {
-    let result = rsfusion::panic_guard::catch_handler(|| {
-        let payload = if text.is_null() {
-            None
-        } else {
-            match env.get_string(&text) {
-                Ok(value) => Some(String::from(value)),
-                Err(_) => {
-                    let _ = env.exception_clear();
-                    return;
-                }
-            }
-        };
-        rsfusion::ports::android::handle_dialog_result(
-            session as u64,
-            request_id as u64,
-            code,
-            int_arg,
-            long_arg,
-            double_arg,
-            payload,
-        );
-    });
-    if let Err(err) = result {
-        report_error("nativeOnDialogResult panic", err);
-    }
-}
-
-#[no_mangle]
-pub extern "system" fn Java_dev_rsfusion_android_host_HostActivity_nativeOnProgressCancelled(
-    _env: JNIEnv<'_>,
-    _class: JClass<'_>,
-    session: jlong,
-    progress_id: jlong,
-) {
-    let _ = rsfusion::panic_guard::catch_handler(|| {
-        rsfusion::ports::android::handle_progress_cancelled(
-            session as u64,
-            progress_id as u64,
-        );
-    });
 }
 
 #[no_mangle]

@@ -43,7 +43,7 @@ pub(super) fn key_wire(key: Key) -> String {
     }
 }
 
-/// Portable modifier bits shared with `NativeShortcuts.java`.
+/// Portable modifier bits shared with `AndroidHost.java` and `bridge.rs`.
 pub(super) fn mods_bits(mods: Modifiers) -> i32 {
     (if mods.ctrl { 1 } else { 0 })
         | (if mods.shift { 2 } else { 0 })

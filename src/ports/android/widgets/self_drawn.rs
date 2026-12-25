@@ -1,4 +1,4 @@
-//! Native `<SelfDrawn>` backed by `SelfDrawnView.java`.
+//! Native `<SelfDrawn>` backed by `NativeCanvasView.java`.
 //!
 //! Canvas commands are encoded as a compact big-endian byte stream and handed
 //! to Java, which decodes them once per update and paints with Android Canvas.
@@ -7,11 +7,10 @@
 //! decoded bitmap can be reused by multiple draw commands and cached across
 //! frames by the native view.
 //!
-//! Stream limits are mirrored in `SelfDrawnView.java`; both sides reject an
+//! Stream limits are mirrored in `NativeCanvasView.java`; both sides reject an
 //! oversized or malformed frame as a whole instead of partially dropping
 //! legitimate draw operations.
 
-use super::super::bridge::HostRuntime;
 use super::super::support;
 use crate::canvas::{DrawCommand, RgbaImage};
 use crate::types::{Color, PropKind, PropValue, QueryKind};
@@ -31,7 +30,7 @@ const OP_IMAGE: i32 = 10;
 const OP_SET_FONT: i32 = 11;
 const OP_TEXT: i32 = 12;
 
-// Keep in sync with SelfDrawnView.java.
+// Keep in sync with NativeCanvasView.java.
 const MAX_COMMANDS: usize = 1_000_000;
 const MAX_IMAGES: usize = 256;
 const MAX_IMAGE_DIMENSION: u32 = 4096;
@@ -311,8 +310,51 @@ fn encode(commands: &[DrawCommand]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+pub(super) fn encode_commands(commands: &[DrawCommand]) -> Result<Vec<u8>, String> {
+    encode(commands)
+}
+
+pub(super) fn create(
+    backend: &mut super::super::AndroidBackend,
+    _id: crate::tree::EltId,
+    handle: u64,
+    parent_handle: Option<u64>,
+) -> bool {
+    let window_handle = backend
+        .host
+        .as_ref()
+        .and_then(|_| {
+            backend
+                .window_stack
+                .last()
+                .and_then(|window| backend.id_to_handle.get(window).copied())
+        })
+        .unwrap_or(0);
+    super::create_canvas_view(
+        backend,
+        handle,
+        parent_handle,
+        window_handle,
+        "Self-drawn canvas",
+        true,
+        true,
+        false,
+    )
+}
+
+pub(super) fn destroy(
+    backend: &mut super::super::AndroidBackend,
+    _id: crate::tree::EltId,
+) {
+    let handle = backend.id_to_handle.get(&_id).copied().unwrap_or(0);
+    if handle != 0 {
+        super::destroy_canvas_view(backend, handle);
+    }
+}
+
 pub(super) fn apply(
-    host: &HostRuntime,
+    backend: &mut super::super::AndroidBackend,
+    _id: crate::tree::EltId,
     handle: u64,
     prop: PropKind,
     value: &PropValue,
@@ -321,8 +363,10 @@ pub(super) fn apply(
         (PropKind::Canvas, PropValue::Canvas(width, height, commands)) => {
             match encode(commands) {
                 Ok(data) => {
-                    if let Err(err) = host.set_canvas(handle, *width, *height, &data) {
-                        support::log_error(&format!("self drawn setCanvas failed: {err}"));
+                    if let Some(host) = backend.host() {
+                        if let Err(err) = host.set_canvas(handle, *width, *height, data) {
+                            support::log_error(&format!("self drawn setCanvas failed: {err}"));
+                        }
                     }
                 }
                 Err(err) => {

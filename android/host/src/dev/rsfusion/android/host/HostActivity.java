@@ -15,14 +15,12 @@ import android.view.WindowManager;
 import android.widget.FrameLayout;
 
 /**
- * Minimal Android host for an rsfusion example.
+ * Minimal Android host Activity for an rsfusion example.
  *
- * <p>Selects the platform Material light/dark theme from the current uiMode
- * before building views, owns the root/content FrameLayout and inset/IME
- * content area, invokes the fixed native entry point once the content area has
- * a real size, and forwards input/layout callbacks to the bound Rust session.
- * Dark-mode changes are not in configChanges: the Activity recreates and the
- * session isolation in the port hands off cleanly to the new Activity.
+ * <p>Selects the platform Material light/dark theme before building views,
+ * owns the root/content FrameLayout and inset/IME content area, invokes the
+ * fixed native entry point once the content area has a real size, and forwards
+ * lifecycle/input callbacks to the minimal {@link AndroidHost} runtime shell.
  */
 public class HostActivity extends Activity {
     private static final String TAG = "rsfusion";
@@ -30,28 +28,22 @@ public class HostActivity extends Activity {
 
     private FrameLayout root;
     private FrameLayout content;
-    private NativeUi ui;
+    private AndroidHost host;
     private String snapshotName;
     private boolean nativeLaunchAttempted;
     private boolean nativeStartScheduled;
 
-    static native void nativeStart(NativeUi ui);
-    static native void nativeOnClick(long session, long id);
+    static native void nativeStart(AndroidHost host);
     static native void nativeOnEvent(long session, long id, int type, int intArg,
                                      long longArg, double doubleArg, String text);
     static native void nativeOnContentResized(long session, int width, int height);
-    static native void nativeOnDialogResult(long session, long requestId, int code,
-                                            int intArg, long longArg, double doubleArg,
-                                            String text);
-    static native void nativeOnProgressCancelled(long session, long progressId);
     static native void nativeRequestStop(long session);
 
     @Override
     @SuppressWarnings("deprecation")
     protected void onCreate(Bundle savedInstanceState) {
-        int nightMode = getResources().getConfiguration().uiMode
-                & Configuration.UI_MODE_NIGHT_MASK;
-        boolean dark = nightMode == Configuration.UI_MODE_NIGHT_YES;
+        boolean dark = (getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         setTheme(dark ? android.R.style.Theme_Material_NoActionBar
                 : android.R.style.Theme_Material_Light_NoActionBar);
         super.onCreate(savedInstanceState);
@@ -65,7 +57,6 @@ public class HostActivity extends Activity {
             snapshotName = getIntent().getStringExtra(EXTRA_SNAPSHOT);
         }
 
-        NativeTheme theme = new NativeTheme(this);
         Window window = getWindow();
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
                 | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
@@ -74,7 +65,7 @@ public class HostActivity extends Activity {
             window.setStatusBarColor(Color.TRANSPARENT);
             window.setNavigationBarColor(Color.TRANSPARENT);
             int flags = 0;
-            if (!theme.dark) {
+            if (!dark) {
                 flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
@@ -84,9 +75,10 @@ public class HostActivity extends Activity {
         }
 
         root = new FrameLayout(this);
-        root.setBackgroundColor(theme.background);
+        int initialBackground = dark ? 0xFF121212 : 0xFFFFFFFF;
+        root.setBackgroundColor(initialBackground);
         content = new FrameLayout(this);
-        content.setBackgroundColor(theme.background);
+        content.setBackgroundColor(initialBackground);
         content.setClipChildren(false);
         content.setClipToPadding(false);
         root.addView(content, new FrameLayout.LayoutParams(
@@ -106,8 +98,8 @@ public class HostActivity extends Activity {
                             || v.getPaddingRight() != bars.right
                             || v.getPaddingBottom() != bottom) {
                         v.setPadding(bars.left, bars.top, bars.right, bottom);
-                        if (ui != null) {
-                            ui.requestEnsureFocusedVisible();
+                        if (host != null) {
+                            host.requestEnsureFocusedVisible();
                         }
                     }
                     return insets;
@@ -116,14 +108,10 @@ public class HostActivity extends Activity {
         }
 
         setContentView(root);
-        // Capture initial focus on the root so the first EditText/Spinner does
-        // not auto-focus and pop the IME on launch. Focus moves to fields only
-        // when the template asks for it or the user taps.
         root.setFocusable(true);
         root.setFocusableInTouchMode(true);
         root.requestFocus();
-        ui = new NativeUi(this, root, content, theme);
-        ui.setSnapshotName(snapshotName);
+        host = new AndroidHost(this, root, content, snapshotName);
 
         content.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
             @Override
@@ -132,7 +120,7 @@ public class HostActivity extends Activity {
                 int width = right - left;
                 int height = bottom - top;
                 if (width > 0 && height > 0) {
-                    ui.updateContentSize(width, height);
+                    host.updateContentSize(width, height);
                     scheduleStartNative();
                 }
             }
@@ -145,12 +133,6 @@ public class HostActivity extends Activity {
         });
     }
 
-    /**
-     * Defer starting the Rust core until the current layout/message frame has
-     * returned to the Looper. The core immediately queues UI tasks; starting
-     * it from a posted message gives the UI thread a chance to service them
-     * instead of extending the initial layout traversal.
-     */
     private void scheduleStartNative() {
         if (nativeLaunchAttempted || nativeStartScheduled || isFinishing() || isDestroyed()) {
             return;
@@ -181,11 +163,10 @@ public class HostActivity extends Activity {
             root.requestFocus();
         }
         nativeLaunchAttempted = true;
-        Log.i(TAG, "nativeStart content=" + content.getWidth() + "x" + content.getHeight()
-                + " density=" + ui.getDensity());
+        Log.i(TAG, "nativeStart content=" + content.getWidth() + "x" + content.getHeight());
         try {
-            nativeStart(ui);
-            ui.markNativeStarted();
+            nativeStart(host);
+            host.markNativeStarted();
         } catch (Throwable t) {
             Log.e(TAG, "RSFUSION_START_FAILED nativeStart", t);
         }
@@ -193,7 +174,7 @@ public class HostActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (ui != null && ui.dispatchMainKeyEvent(event)) {
+        if (host != null && host.dispatchMainKeyEvent(event)) {
             return true;
         }
         return super.dispatchKeyEvent(event);
@@ -202,16 +183,16 @@ public class HostActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
-        if (ui != null) {
-            ui.onHostPause();
+        if (host != null) {
+            host.onHostPause();
         }
     }
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (!hasFocus && ui != null) {
-            ui.onHostFocusLost();
+        if (!hasFocus && host != null) {
+            host.onHostFocusLost();
         }
     }
 
@@ -220,8 +201,8 @@ public class HostActivity extends Activity {
         super.onConfigurationChanged(newConfig);
         if (root != null) {
             root.requestLayout();
-            if (ui != null) {
-                ui.requestEnsureFocusedVisible();
+            if (host != null) {
+                host.requestEnsureFocusedVisible();
             }
         }
     }
@@ -229,25 +210,15 @@ public class HostActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (ui != null) {
-            ui.onActivityResult(requestCode, resultCode, data);
+        if (host != null) {
+            host.onActivityResult(requestCode, resultCode, data);
         }
     }
 
     @Override
     protected void onDestroy() {
-        if (ui != null) {
-            ui.setConfigurationChangeDestroy(isChangingConfigurations());
-        }
-        if (nativeLaunchAttempted && ui != null) {
-            try {
-                HostActivity.nativeRequestStop(ui.getSessionId());
-            } catch (Throwable t) {
-                Log.w(TAG, "nativeRequestStop during destroy failed", t);
-            }
-        }
-        if (ui != null) {
-            ui.dismissDialogsForTeardown();
+        if (host != null) {
+            host.onDestroy(isChangingConfigurations(), nativeLaunchAttempted);
         }
         super.onDestroy();
     }

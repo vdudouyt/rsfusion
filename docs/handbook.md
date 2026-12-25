@@ -795,9 +795,13 @@ and deliver them as `Event::Input(…)` to the widget's node:
   through `interpretKeyEvents:`, so dead keys, Option-composed characters and
   input methods (marked text plus commit) go through the native text input
   system. Control/Command/function keys map directly to portable key events.
-* **Android** uses `SelfDrawnView` and its custom input connection to deliver
-  key/text/preedit/focus/mouse events, and paints canvas commands with Android
-  `Canvas`.
+* **Android** uses `NativeCanvasView`, a generic display-list Android `View`
+  whose input connection delivers key/text/preedit/focus/mouse events and whose
+  `Canvas` locally decodes the compact display list sent by Rust via a single
+  `byte[]` per repaint. All widget/dialog/toolbar/table/tree/splitter logic is
+  implemented in Rust and marshalled to the Java UI thread through the minimal
+  three-file Java shell (`HostActivity.java`, `AndroidHost.java`,
+  `NativeCanvasView.java`); JNI class/method/field IDs are cached in Rust.
 
 `on_key` returns whether the key was handled; ports treat input delivered to a
 self-drawn surface as consumed by it. `on_preedit` receives in-progress IME

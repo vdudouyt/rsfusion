@@ -6,7 +6,7 @@
 
 use super::super::android_api as api;
 use super::super::bridge::HostRuntime;
-use super::super::support;
+use super::super::support::{self, guard_if, guard_some, if_err, if_some};
 use super::super::AndroidBackend;
 use super::self_drawn::encode_commands;
 use crate::canvas::Canvas;
@@ -24,57 +24,26 @@ pub(in crate::ports::android) struct State {
 }
 
 impl Default for State {
-    fn default() -> Self {
-        Self {
-            title: String::new(),
-            width: 0,
-            height: 0,
-            fill: None,
-            title_color: None,
-        }
-    }
+    fn default() -> Self { Self { title: String::new(), width: 0, height: 0, fill: None, title_color: None, } }
 }
 
 fn apply_geometry(host: &HostRuntime, handle: u64, rect: Rect, density: f32) {
     let (x, y, width, height) = support::rect_to_px(rect, density);
-    if let Err(err) = host.set_geometry_px(handle, x, y, width, height) {
-        support::log_error(&format!("setGeometryPx(handle {handle}) failed: {err}"));
-    }
+    if_err!(err = host.set_geometry_px(handle, x, y, width, height),
+        support::log_error(&format!("setGeometryPx(handle {handle}) failed: {err}")););
 }
 
-pub(super) fn create(
-    backend: &mut AndroidBackend,
-    id: EltId,
-    handle: u64,
-    parent_handle: Option<u64>,
-) -> bool {
-    let window_handle = backend
-        .window_of
-        .get(&id)
-        .and_then(|window| backend.id_to_handle.get(window).copied())
+pub(super) fn create(backend: &mut AndroidBackend, id: EltId, handle: u64, parent_handle: Option<u64>) -> bool {
+    let window_handle = backend.window_of.get(&id).and_then(|window| backend.id_to_handle.get(window).copied())
         .unwrap_or(0);
-    let created = super::create_canvas_view(
-        backend,
-        handle,
-        parent_handle,
-        window_handle,
-        "Group box",
-        false,
-        false,
-        true,
-    );
+    let created = super::create_canvas_view(backend, handle, parent_handle, window_handle, "Group box", false, false,
+        true);
     if created {
         if let Some(host) = backend.host.as_ref() {
             let _ = host.post_ui(move |env, host| {
                 if let Some(view) = host.view_ref(handle) {
-                    let _ = api::call_void(
-                        env,
-                        &view,
-                        "android/view/View",
-                        "setImportantForAccessibility",
-                        "(I)V",
-                        &[JValue::Int(1)],
-                    );
+                    let _ = api::j_void!(env, &view, "android/view/View", "setImportantForAccessibility", "(I)V",
+                        &[JValue::Int(1)]);
                 }
                 Ok(())
             });
@@ -84,30 +53,17 @@ pub(super) fn create(
 }
 
 pub(super) fn destroy(backend: &mut AndroidBackend, id: EltId) {
-    if let Some(handle) = backend.id_to_handle.get(&id).copied() {
-        super::destroy_canvas_view(backend, handle);
-    }
+    if_some!(handle = backend.id_to_handle.get(&id).copied(), super::destroy_canvas_view(backend, handle););
 }
 
-pub(in crate::ports::android) fn apply(
-    backend: &mut AndroidBackend,
-    id: EltId,
-    handle: u64,
-    prop: PropKind,
-    value: &PropValue,
-) -> bool {
+pub(in crate::ports::android) fn apply(backend: &mut AndroidBackend, id: EltId, handle: u64, prop: PropKind,
+    value: &PropValue) -> bool {
     match (prop, value) {
         (PropKind::Geometry, PropValue::Rect(rect)) => {
-            if super::splitter::is_pane_descendant(backend, id) {
-                return super::splitter::apply_child_geometry(backend, id, handle, *rect);
-            }
-            if super::table::is_cell_descendant(backend, id) {
-                return true;
-            }
+            guard_if!(super::splitter::is_pane_descendant(backend, id), super::splitter::apply_child_geometry(backend, id, handle, *rect));
+            guard_if!(super::table::is_cell_descendant(backend, id), true);
             let density = backend.density();
-            if let Some(host) = backend.host() {
-                apply_geometry(host, handle, *rect, density);
-            }
+            if_some!(host = backend.host(), apply_geometry(host, handle, *rect, density););
             {
                 let state = backend.group_box_state(id);
                 state.width = rect.width.max(0);
@@ -137,12 +93,7 @@ pub(in crate::ports::android) fn apply(
     }
 }
 
-pub(super) fn set_logical_size(
-    backend: &mut AndroidBackend,
-    id: EltId,
-    width: i32,
-    height: i32,
-) {
+pub(super) fn set_logical_size(backend: &mut AndroidBackend, id: EltId, width: i32, height: i32) {
     let changed = {
         let state = backend.group_box_state(id);
         let width = width.max(0);
@@ -156,22 +107,16 @@ pub(super) fn set_logical_size(
         }
     };
     if changed {
-        if let Some(handle) = backend.id_to_handle.get(&id).copied() {
-            redraw(backend, id, handle);
-        }
+        if_some!(handle = backend.id_to_handle.get(&id).copied(), redraw(backend, id, handle););
     }
 }
 
 pub(in crate::ports::android) fn redraw(backend: &mut AndroidBackend, id: EltId, handle: u64) {
     let state = backend.group_box_state(id).clone();
     let (w, h) = (state.width, state.height);
-    if w <= 0 || h <= 0 {
-        return;
-    }
+    guard_if!(w <= 0 || h <= 0);
     let theme = backend.theme_snapshot().clone();
-    let Some(host) = backend.host() else {
-        return;
-    };
+    guard_some!(host = backend.host());
     let title_a11y = state.title.trim().to_string();
     let mut canvas = Canvas::with_theme(w, h, theme.clone());
     let fill = state.fill.unwrap_or(theme.palette.surface);
@@ -191,16 +136,13 @@ pub(in crate::ports::android) fn redraw(backend: &mut AndroidBackend, id: EltId,
         canvas.draw_text(8, baseline, &state.title);
     }
     let _ = host.post_ui(move |env, host| {
-        if let Some(view) = host.view_ref(handle) {
-            let _ = api::set_content_description(env, &view, &title_a11y);
-        }
+        if_some!(view = host.view_ref(handle), let _ = api::set_content_description(env, &view, &title_a11y););
         Ok(())
     });
     match encode_commands(&canvas.commands) {
         Ok(data) => {
-            if let Err(err) = host.set_canvas(handle, w, h, data) {
-                support::log_error(&format!("group box setCanvas failed: {err}"));
-            }
+            if_err!(err = host.set_canvas(handle, w, h, data),
+                support::log_error(&format!("group box setCanvas failed: {err}")););
         }
         Err(err) => support::log_error(&format!("group box canvas rejected: {err}")),
     }

@@ -67,6 +67,7 @@ pub(super) struct DialogUiState {
     pub cached_insets: Option<GlobalRef>,
 }
 
+#[derive(Clone)]
 pub(super) struct ToolbarSlot {
     pub view: GlobalRef,
     pub separator: bool,
@@ -134,6 +135,7 @@ pub(super) struct ProgressPending {
     pub cancelled: bool,
 }
 
+#[derive(Default)]
 pub(super) struct UiRuntime {
     pub views: Mutex<HashMap<u64, ViewEntry>>,
     pub focus: Mutex<FocusState>,
@@ -155,25 +157,4 @@ pub(super) struct UiRuntime {
     /// Widget handles whose model-driven text updates must not echo back as
     /// user edits (currently used for RichTextArea HTML round-tripping).
     pub suppressed_text: Mutex<HashSet<u64>>,
-}
-
-impl UiRuntime {
-    pub(super) fn new() -> Self {
-        Self {
-            views: Mutex::new(HashMap::new()),
-            focus: Mutex::new(FocusState::default()),
-            focus_targets: Mutex::new(HashMap::new()),
-            tooltip_callbacks: Mutex::new(HashMap::new()),
-            shortcuts: Mutex::new(ShortcutState::default()),
-            rich_edits: Mutex::new(HashMap::new()),
-            dialog_windows: Mutex::new(HashMap::new()),
-            active_dialogs: Mutex::new(HashMap::new()),
-            toolbar: Mutex::new(None),
-            file_requests: Mutex::new(HashMap::new()),
-            file_copies: Mutex::new(HashMap::new()),
-            progress_dialogs: Mutex::new(HashMap::new()),
-            progress_pending: Mutex::new(HashMap::new()),
-            suppressed_text: Mutex::new(HashSet::new()),
-        }
-    }
 }

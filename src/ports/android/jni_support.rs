@@ -6,8 +6,7 @@
 //! Java host.
 
 use jni::objects::{
-    GlobalRef, JFieldID, JMethodID, JObject, JStaticFieldID, JStaticMethodID, JString, JValue,
-    JValueOwned,
+    GlobalRef, JFieldID, JMethodID, JObject, JStaticFieldID, JStaticMethodID, JString, JValue, JValueOwned,
 };
 use jni::signature::{JavaType, Primitive, ReturnType};
 use jni::sys::{jboolean, jvalue};
@@ -15,9 +14,45 @@ use jni::JNIEnv;
 use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
 
+use super::support::{guard_if, if_ok, when};
+
+// Concise cached-JNI call wrappers used across the Android port. They keep
+// the exact argument order, cached-id lookup and exception clearing of the
+// underlying helpers while keeping call sites compact and readable.
+macro_rules! jcall {
+    ($env:expr, $obj:expr, $class:expr, $name:expr, $sig:expr, $args:expr $(,)?) => {
+        $crate::ports::android::jni_support::call_method($env, $obj, $class, $name, $sig, $args)
+    };
+}
+macro_rules! jcall_static {
+    ($env:expr, $class:expr, $name:expr, $sig:expr, $args:expr $(,)?) => {
+        $crate::ports::android::jni_support::call_static_method($env, $class, $name, $sig, $args)
+    };
+}
+macro_rules! jnew {
+    ($env:expr, $class:expr, $sig:expr, $args:expr $(,)?) => {
+        $crate::ports::android::jni_support::new_object($env, $class, $sig, $args)
+    };
+}
+macro_rules! jget_field {
+    ($env:expr, $obj:expr, $class:expr, $name:expr, $sig:expr $(,)?) => {
+        $crate::ports::android::jni_support::get_field($env, $obj, $class, $name, $sig)
+    };
+}
+macro_rules! jget_static {
+    ($env:expr, $class:expr, $name:expr, $sig:expr $(,)?) => {
+        $crate::ports::android::jni_support::get_static_field($env, $class, $name, $sig)
+    };
+}
+macro_rules! jset_field {
+    ($env:expr, $obj:expr, $class:expr, $name:expr, $sig:expr, $value:expr $(,)?) => {
+        $crate::ports::android::jni_support::set_field($env, $obj, $class, $name, $sig, $value)
+    };
+}
+pub(crate) use {jcall, jcall_static, jget_field, jget_static, jnew, jset_field};
+
 struct JniCache {
-    classes: HashMap<&'static str, GlobalRef>,
-    methods: HashMap<(&'static str, &'static str, &'static str), JMethodID>,
+    classes: HashMap<&'static str, GlobalRef>, methods: HashMap<(&'static str, &'static str, &'static str), JMethodID>,
     static_methods: HashMap<(&'static str, &'static str, &'static str), JStaticMethodID>,
     fields: HashMap<(&'static str, &'static str, &'static str), JFieldID>,
     static_fields: HashMap<(&'static str, &'static str, &'static str), JStaticFieldID>,
@@ -26,10 +61,7 @@ struct JniCache {
 impl JniCache {
     fn new() -> Self {
         Self {
-            classes: HashMap::new(),
-            methods: HashMap::new(),
-            static_methods: HashMap::new(),
-            fields: HashMap::new(),
+            classes: HashMap::new(), methods: HashMap::new(), static_methods: HashMap::new(), fields: HashMap::new(),
             static_fields: HashMap::new(),
         }
     }
@@ -52,11 +84,7 @@ fn describe_exception(env: &mut JNIEnv, context: &str) -> String {
                 if let Ok(name) = env.call_method(&class, "getName", "()Ljava/lang/String;", &[]) {
                     if let Ok(obj) = name.l() {
                         let string = JString::from(obj);
-                        details = env
-                            .get_string(&string)
-                            .ok()
-                            .map(String::from)
-                            .unwrap_or_default();
+                        details = env.get_string(&string).ok().map(String::from).unwrap_or_default();
                     }
                 }
             }
@@ -72,9 +100,7 @@ fn describe_exception(env: &mut JNIEnv, context: &str) -> String {
                     }
                 }
             }
-            if env.exception_check().unwrap_or(false) {
-                let _ = env.exception_clear();
-            }
+            when!(env.exception_check().unwrap_or(false), let _ = env.exception_clear(););
         }
         if !details.is_empty() {
             message.push_str(&format!(" (Java exception {details})"));
@@ -93,159 +119,64 @@ fn jni_failure(env: &mut JNIEnv, context: &str, err: impl std::fmt::Display) -> 
     }
 }
 
-fn class_ref(env: &mut JNIEnv, class: &'static str) -> Result<GlobalRef, String> {
-    if let Ok(cache) = cache().read() {
-        if let Some(reference) = cache.classes.get(class) {
-            return Ok(reference.clone());
-        }
-    }
-    let local = env
-        .find_class(class)
-        .map_err(|err| jni_failure(env, &format!("find_class({class})"), err))?;
-    let global = env
-        .new_global_ref(&local)
-        .map_err(|err| jni_failure(env, &format!("new_global_ref({class})"), err))?;
-    if let Ok(mut cache) = cache().write() {
-        cache.classes.insert(class, global.clone());
-    }
+pub(super) fn class_ref(env: &mut JNIEnv, class: &'static str) -> Result<GlobalRef, String> {
+    if_ok!(cache = cache().read(), guard_if!(let Some(reference) = cache.classes.get(class), Ok(reference.clone())););
+    let local = env.find_class(class).map_err(|err| jni_failure(env, &format!("find_class({class})"), err))?;
+    let global = env.new_global_ref(&local).map_err(|err| jni_failure(env, &format!("new_global_ref({class})"), err))?;
+    if_ok!(mut cache = cache().write(), cache.classes.insert(class, global.clone()););
     Ok(global)
 }
 
-fn method_id(
-    env: &mut JNIEnv,
-    class: &'static str,
-    name: &'static str,
-    sig: &'static str,
-) -> Result<JMethodID, String> {
-    if let Ok(cache) = cache().read() {
-        if let Some(&id) = cache.methods.get(&(class, name, sig)) {
-            return Ok(id);
-        }
-    }
-    // Hold a global class reference for the lifetime of the cached method id.
-    let class_ref = class_ref(env, class)?;
-    let id = env
-        .get_method_id(&class_ref, name, sig)
-        .map_err(|err| jni_failure(env, &format!("get_method_id({class}.{name}{sig})"), err))?;
-    if let Ok(mut cache) = cache().write() {
-        cache.methods.insert((class, name, sig), id);
-    }
-    Ok(id)
-}
-
-fn static_method_id(
-    env: &mut JNIEnv,
-    class: &'static str,
-    name: &'static str,
-    sig: &'static str,
-) -> Result<JStaticMethodID, String> {
-    if let Ok(cache) = cache().read() {
-        if let Some(&id) = cache.static_methods.get(&(class, name, sig)) {
-            return Ok(id);
-        }
-    }
-    let class_ref = class_ref(env, class)?;
-    let id = env
-        .get_static_method_id(&class_ref, name, sig)
-        .map_err(|err| {
-            jni_failure(
-                env,
-                &format!("get_static_method_id({class}.{name}{sig})"),
-                err,
-            )
+macro_rules! cached_lookup {
+    ($env:expr, $slot:ident, $getter:ident, $kind:literal, $sep:literal, $class:expr, $name:expr, $sig:expr) => {{
+        if_ok!(cache = cache().read(), guard_if!(let Some(&id) = cache.$slot.get(&($class, $name, $sig)), Ok(id)););
+        let class_ref = class_ref($env, $class)?;
+        let id = $env.$getter(&class_ref, $name, $sig).map_err(|err| {
+            jni_failure($env, &format!(concat!($kind, "({}.{}{}{})"), $class, $name, $sep, $sig), err)
         })?;
-    if let Ok(mut cache) = cache().write() {
-        cache.static_methods.insert((class, name, sig), id);
-    }
-    Ok(id)
+        if_ok!(mut cache = cache().write(), cache.$slot.insert(($class, $name, $sig), id););
+        Ok(id)
+    }};
 }
 
-fn field_id(
-    env: &mut JNIEnv,
-    class: &'static str,
-    name: &'static str,
-    sig: &'static str,
-) -> Result<JFieldID, String> {
-    if let Ok(cache) = cache().read() {
-        if let Some(&id) = cache.fields.get(&(class, name, sig)) {
-            return Ok(id);
-        }
-    }
-    let class_ref = class_ref(env, class)?;
-    let id = env
-        .get_field_id(&class_ref, name, sig)
-        .map_err(|err| jni_failure(env, &format!("get_field_id({class}.{name}:{sig})"), err))?;
-    if let Ok(mut cache) = cache().write() {
-        cache.fields.insert((class, name, sig), id);
-    }
-    Ok(id)
+fn method_id(env: &mut JNIEnv, class: &'static str, name: &'static str, sig: &'static str) -> Result<JMethodID, String> {
+    cached_lookup!(env, methods, get_method_id, "get_method_id", "", class, name, sig)
 }
 
-fn static_field_id(
-    env: &mut JNIEnv,
-    class: &'static str,
-    name: &'static str,
-    sig: &'static str,
-) -> Result<JStaticFieldID, String> {
-    if let Ok(cache) = cache().read() {
-        if let Some(&id) = cache.static_fields.get(&(class, name, sig)) {
-            return Ok(id);
-        }
-    }
-    let class_ref = class_ref(env, class)?;
-    let id = env
-        .get_static_field_id(&class_ref, name, sig)
-        .map_err(|err| {
-            jni_failure(
-                env,
-                &format!("get_static_field_id({class}.{name}:{sig})"),
-                err,
-            )
-        })?;
-    if let Ok(mut cache) = cache().write() {
-        cache.static_fields.insert((class, name, sig), id);
-    }
-    Ok(id)
+fn static_method_id(env: &mut JNIEnv, class: &'static str, name: &'static str, sig: &'static str) -> Result<JStaticMethodID, String> {
+    cached_lookup!(env, static_methods, get_static_method_id, "get_static_method_id", "", class, name, sig)
+}
+
+fn field_id(env: &mut JNIEnv, class: &'static str, name: &'static str, sig: &'static str) -> Result<JFieldID, String> {
+    cached_lookup!(env, fields, get_field_id, "get_field_id", ":", class, name, sig)
+}
+
+fn static_field_id(env: &mut JNIEnv, class: &'static str, name: &'static str, sig: &'static str) -> Result<JStaticFieldID, String> {
+    cached_lookup!(env, static_fields, get_static_field_id, "get_static_field_id", ":", class, name, sig)
 }
 
 fn return_type(sig: &str) -> Result<ReturnType, String> {
     let bytes = sig.as_bytes();
-    let close = sig
-        .rfind(')')
-        .ok_or_else(|| format!("invalid JNI signature {sig}"))?;
+    let close = sig.rfind(')').ok_or_else(|| format!("invalid JNI signature {sig}"))?;
     let ret = &sig[close + 1..];
     let first = ret.as_bytes().first().copied();
     Ok(match first {
-        Some(b'V') => ReturnType::Primitive(Primitive::Void),
-        Some(b'Z') => ReturnType::Primitive(Primitive::Boolean),
-        Some(b'B') => ReturnType::Primitive(Primitive::Byte),
-        Some(b'C') => ReturnType::Primitive(Primitive::Char),
-        Some(b'S') => ReturnType::Primitive(Primitive::Short),
-        Some(b'I') => ReturnType::Primitive(Primitive::Int),
-        Some(b'J') => ReturnType::Primitive(Primitive::Long),
-        Some(b'F') => ReturnType::Primitive(Primitive::Float),
-        Some(b'D') => ReturnType::Primitive(Primitive::Double),
-        Some(b'L') | Some(b'[') => ReturnType::Object,
-        _ => {
+        Some(b'V') => ReturnType::Primitive(Primitive::Void), Some(b'Z') => ReturnType::Primitive(Primitive::Boolean),
+        Some(b'B') => ReturnType::Primitive(Primitive::Byte), Some(b'C') => ReturnType::Primitive(Primitive::Char),
+        Some(b'S') => ReturnType::Primitive(Primitive::Short), Some(b'I') => ReturnType::Primitive(Primitive::Int),
+        Some(b'J') => ReturnType::Primitive(Primitive::Long), Some(b'F') => ReturnType::Primitive(Primitive::Float),
+        Some(b'D') => ReturnType::Primitive(Primitive::Double), Some(b'L') | Some(b'[') => ReturnType::Object, _ => {
             let _ = bytes;
             return Err(format!("unsupported JNI return type in {sig}"));
         }
     })
 }
 
-fn to_jni_args(args: &[JValue]) -> Vec<jvalue> {
-    args.iter().map(|value| value.as_jni()).collect()
-}
+fn to_jni_args(args: &[JValue]) -> Vec<jvalue> { args.iter().map(|value| value.as_jni()).collect() }
 
 /// Call an instance method using cached ids.
-pub(super) fn call_method<'local>(
-    env: &mut JNIEnv<'local>,
-    obj: &JObject<'_>,
-    class: &'static str,
-    name: &'static str,
-    sig: &'static str,
-    args: &[JValue],
-) -> Result<JValueOwned<'local>, String> {
+pub(super) fn call_method<'local>(env: &mut JNIEnv<'local>, obj: &JObject<'_>, class: &'static str, name: &'static str,
+    sig: &'static str, args: &[JValue]) -> Result<JValueOwned<'local>, String> {
     let id = method_id(env, class, name, sig)?;
     let ret = return_type(sig)?;
     let raw = to_jni_args(args);
@@ -256,13 +187,8 @@ pub(super) fn call_method<'local>(
 }
 
 /// Call a static method using cached ids.
-pub(super) fn call_static_method<'local>(
-    env: &mut JNIEnv<'local>,
-    class: &'static str,
-    name: &'static str,
-    sig: &'static str,
-    args: &[JValue],
-) -> Result<JValueOwned<'local>, String> {
+pub(super) fn call_static_method<'local>(env: &mut JNIEnv<'local>, class: &'static str, name: &'static str,
+    sig: &'static str, args: &[JValue]) -> Result<JValueOwned<'local>, String> {
     let id = static_method_id(env, class, name, sig)?;
     let ret = return_type(sig)?;
     let raw = to_jni_args(args);
@@ -275,11 +201,7 @@ pub(super) fn call_static_method<'local>(
 }
 
 /// Construct a new Java object using a cached `<init>` method id.
-pub(super) fn new_object<'local>(
-    env: &mut JNIEnv<'local>,
-    class: &'static str,
-    sig: &'static str,
-    args: &[JValue],
+pub(super) fn new_object<'local>(env: &mut JNIEnv<'local>, class: &'static str, sig: &'static str, args: &[JValue],
 ) -> Result<JObject<'local>, String> {
     let id = method_id(env, class, "<init>", sig)?;
     let raw = to_jni_args(args);
@@ -289,38 +211,21 @@ pub(super) fn new_object<'local>(
         .map_err(|err| jni_failure(env, &format!("new {class}{sig}"), err))
 }
 
-pub(super) fn get_field<'local>(
-    env: &mut JNIEnv<'local>,
-    obj: &JObject<'_>,
-    class: &'static str,
-    name: &'static str,
-    sig: &'static str,
-) -> Result<JValueOwned<'local>, String> {
+pub(super) fn get_field<'local>(env: &mut JNIEnv<'local>, obj: &JObject<'_>, class: &'static str, name: &'static str,
+    sig: &'static str) -> Result<JValueOwned<'local>, String> {
     let id = field_id(env, class, name, sig)?;
     let ty = return_type(&format!("(){}", sig))?;
-    env.get_field_unchecked(obj, id, ty)
-        .map_err(|err| jni_failure(env, &format!("get_field {class}.{name}"), err))
+    env.get_field_unchecked(obj, id, ty).map_err(|err| jni_failure(env, &format!("get_field {class}.{name}"), err))
 }
 
-pub(super) fn set_field(
-    env: &mut JNIEnv,
-    obj: &JObject<'_>,
-    class: &'static str,
-    name: &'static str,
-    sig: &'static str,
-    value: JValue,
-) -> Result<(), String> {
+pub(super) fn set_field(env: &mut JNIEnv, obj: &JObject<'_>, class: &'static str, name: &'static str, sig: &'static str,
+    value: JValue) -> Result<(), String> {
     let id = field_id(env, class, name, sig)?;
-    env.set_field_unchecked(obj, id, value)
-        .map_err(|err| jni_failure(env, &format!("set_field {class}.{name}"), err))
+    env.set_field_unchecked(obj, id, value).map_err(|err| jni_failure(env, &format!("set_field {class}.{name}"), err))
 }
 
-pub(super) fn get_static_field<'local>(
-    env: &mut JNIEnv<'local>,
-    class: &'static str,
-    name: &'static str,
-    sig: &'static str,
-) -> Result<JValueOwned<'local>, String> {
+pub(super) fn get_static_field<'local>(env: &mut JNIEnv<'local>, class: &'static str, name: &'static str,
+    sig: &'static str) -> Result<JValueOwned<'local>, String> {
     let id = static_field_id(env, class, name, sig)?;
     let ty = java_type(sig)?;
     let class_ref = class_ref(env, class)?;
@@ -331,46 +236,30 @@ pub(super) fn get_static_field<'local>(
 fn java_type(sig: &str) -> Result<JavaType, String> {
     let first = sig.as_bytes().first().copied();
     Ok(match first {
-        Some(b'Z') => JavaType::Primitive(Primitive::Boolean),
-        Some(b'B') => JavaType::Primitive(Primitive::Byte),
-        Some(b'C') => JavaType::Primitive(Primitive::Char),
-        Some(b'S') => JavaType::Primitive(Primitive::Short),
-        Some(b'I') => JavaType::Primitive(Primitive::Int),
-        Some(b'J') => JavaType::Primitive(Primitive::Long),
-        Some(b'F') => JavaType::Primitive(Primitive::Float),
-        Some(b'D') => JavaType::Primitive(Primitive::Double),
+        Some(b'Z') => JavaType::Primitive(Primitive::Boolean), Some(b'B') => JavaType::Primitive(Primitive::Byte),
+        Some(b'C') => JavaType::Primitive(Primitive::Char), Some(b'S') => JavaType::Primitive(Primitive::Short),
+        Some(b'I') => JavaType::Primitive(Primitive::Int), Some(b'J') => JavaType::Primitive(Primitive::Long),
+        Some(b'F') => JavaType::Primitive(Primitive::Float), Some(b'D') => JavaType::Primitive(Primitive::Double),
         Some(b'L') => JavaType::Object(sig.to_string()),
         Some(b'[') => JavaType::Array(Box::new(JavaType::Object("java/lang/Object".to_string()))),
         _ => return Err(format!("unsupported JNI field type {sig}")),
     })
 }
 
-pub(super) fn class_object<'local>(
-    env: &mut JNIEnv<'local>,
-    class: &'static str,
-) -> Result<GlobalRef, String> {
-    class_ref(env, class)
+pub(super) fn jstring<'local>(env: &mut JNIEnv<'local>, text: &str) -> Result<JString<'local>, String> {
+    env.new_string(text).map_err(|err| jni_failure(env, "new_string", err))
 }
 
-pub(super) fn jstring<'local>(
-    env: &mut JNIEnv<'local>,
-    text: &str,
-) -> Result<JString<'local>, String> {
-    env.new_string(text)
-        .map_err(|err| jni_failure(env, "new_string", err))
+pub(super) fn jobj_string<'local>(env: &mut JNIEnv<'local>, text: &str) -> Result<JObject<'local>, String> {
+    Ok(jstring(env, text)?.into())
 }
 
-pub(super) fn jobject_array<'local>(
-    env: &mut JNIEnv<'local>,
-    class: &'static str,
-    values: &[String],
+pub(super) fn jobject_array<'local>(env: &mut JNIEnv<'local>, class: &'static str, values: &[String],
 ) -> Result<JObject<'local>, String> {
-    let array = env
-        .new_object_array(values.len() as i32, class, JObject::null())
+    let array = env.new_object_array(values.len() as i32, class, JObject::null())
         .map_err(|err| jni_failure(env, "new_object_array", err))?;
     for (index, value) in values.iter().enumerate() {
-        let string = jstring(env, value)?;
-        let string_obj: JObject = string.into();
+                let string_obj: JObject = jobj_string(env, value)?;
         env.set_object_array_element(&array, index as i32, &string_obj)
             .map_err(|err| jni_failure(env, "set_object_array_element", err))?;
         let _ = env.delete_local_ref(string_obj);
@@ -378,47 +267,28 @@ pub(super) fn jobject_array<'local>(
     Ok(array.into())
 }
 
-pub(super) fn string_array<'local>(
-    env: &mut JNIEnv<'local>,
-    values: &[String],
-) -> Result<JObject<'local>, String> {
+pub(super) fn string_array<'local>(env: &mut JNIEnv<'local>, values: &[String]) -> Result<JObject<'local>, String> {
     jobject_array(env, "java/lang/String", values)
 }
 
-pub(super) fn byte_array<'local>(
-    env: &mut JNIEnv<'local>,
-    bytes: &[u8],
-) -> Result<JObject<'local>, String> {
-    let array = env
-        .byte_array_from_slice(bytes)
-        .map_err(|err| jni_failure(env, "byte_array_from_slice", err))?;
+pub(super) fn byte_array<'local>(env: &mut JNIEnv<'local>, bytes: &[u8]) -> Result<JObject<'local>, String> {
+    let array = env.byte_array_from_slice(bytes).map_err(|err| jni_failure(env, "byte_array_from_slice", err))?;
     Ok(array.into())
 }
 
-pub(super) fn int_array<'local>(
-    env: &mut JNIEnv<'local>,
-    values: &[i32],
-) -> Result<JObject<'local>, String> {
-    let array = env
-        .new_int_array(values.len() as i32)
-        .map_err(|err| jni_failure(env, "new_int_array", err))?;
-    if !values.is_empty() {
-        env.set_int_array_region(&array, 0, values)
-            .map_err(|err| jni_failure(env, "set_int_array_region", err))?;
-    }
+pub(super) fn int_array<'local>(env: &mut JNIEnv<'local>, values: &[i32]) -> Result<JObject<'local>, String> {
+    let array = env.new_int_array(values.len() as i32).map_err(|err| jni_failure(env, "new_int_array", err))?;
+    when!(!values.is_empty(),
+        env.set_int_array_region(&array, 0, values).map_err(|err| jni_failure(env, "set_int_array_region", err))?;);
     Ok(array.into())
 }
 
 
 
 
-pub(super) fn object_array<'local>(
-    env: &mut JNIEnv<'local>,
-    class: &'static str,
-    values: &[JObject<'local>],
+pub(super) fn object_array<'local>(env: &mut JNIEnv<'local>, class: &'static str, values: &[JObject<'local>],
 ) -> Result<JObject<'local>, String> {
-    let array = env
-        .new_object_array(values.len() as i32, class, JObject::null())
+    let array = env.new_object_array(values.len() as i32, class, JObject::null())
         .map_err(|err| jni_failure(env, "new_object_array", err))?;
     for (index, value) in values.iter().enumerate() {
         env.set_object_array_element(&array, index as i32, value)
@@ -428,48 +298,33 @@ pub(super) fn object_array<'local>(
 }
 
 pub(super) fn to_string(env: &mut JNIEnv, obj: &JObject<'_>) -> Option<String> {
-    if obj.is_null() {
-        return None;
-    }
-    let value = env
-        .call_method(obj, "toString", "()Ljava/lang/String;", &[])
-        .ok()?;
+    guard_if!(obj.is_null(), None);
+    let value = env.call_method(obj, "toString", "()Ljava/lang/String;", &[]).ok()?;
     let str_obj = value.l().ok()?;
-    if str_obj.is_null() {
-        return None;
-    }
+    guard_if!(str_obj.is_null(), None);
     let string = JString::from(str_obj);
     env.get_string(&string).ok().map(|s| String::from(s))
 }
 
-pub(super) fn ret_void(value: JValueOwned) -> Result<(), String> {
-    value.v().map_err(|err| format!("JNI return type mismatch: {err}"))
+macro_rules! ret_convert {
+    ($(fn $name:ident($result:ty) => $conv:ident;)*) => {
+        $(pub(super) fn $name(value: JValueOwned) -> Result<$result, String> {
+            value.$conv().map_err(|err| format!("JNI return type mismatch: {err}"))
+        })*
+    };
 }
-
-pub(super) fn ret_int(value: JValueOwned) -> Result<i32, String> {
-    value.i().map_err(|err| format!("JNI return type mismatch: {err}"))
+ret_convert! {
+    fn ret_void(()) => v;
+    fn ret_int(i32) => i;
+    fn ret_long(i64) => j;
+    fn ret_float(f32) => f;
+    fn ret_bool(bool) => z;
 }
-
-pub(super) fn ret_long(value: JValueOwned) -> Result<i64, String> {
-    value.j().map_err(|err| format!("JNI return type mismatch: {err}"))
-}
-
-pub(super) fn ret_float(value: JValueOwned) -> Result<f32, String> {
-    value.f().map_err(|err| format!("JNI return type mismatch: {err}"))
-}
-
-
-pub(super) fn ret_bool(value: JValueOwned) -> Result<bool, String> {
-    value.z().map_err(|err| format!("JNI return type mismatch: {err}"))
-}
-
 pub(super) fn ret_object<'local>(value: JValueOwned<'local>) -> Result<JObject<'local>, String> {
     value.l().map_err(|err| format!("JNI return type mismatch: {err}"))
 }
 
-pub(super) fn bool_arg(flag: bool) -> jboolean {
-    if flag { 1 } else { 0 }
-}
+pub(super) fn bool_arg(flag: bool) -> jboolean { if flag { 1 } else { 0 } }
 
 
 
@@ -482,8 +337,7 @@ pub(super) fn bool_arg(flag: bool) -> jboolean {
 
 /// Wrap an object returned by a local JNI call into a `GlobalRef`.
 pub(super) fn global_ref(env: &mut JNIEnv, obj: &JObject<'_>) -> Result<GlobalRef, String> {
-    env.new_global_ref(obj)
-        .map_err(|err| jni_failure(env, "new_global_ref", err))
+    env.new_global_ref(obj).map_err(|err| jni_failure(env, "new_global_ref", err))
 }
 
 /// Run `f` inside a fresh JNI local reference frame.
@@ -501,7 +355,6 @@ pub(super) fn local_frame<R>(env: &mut JNIEnv, f: impl FnOnce(&mut JNIEnv) -> R)
 
 pub(super) fn class_is(env: &mut JNIEnv, obj: &JObject<'_>, class: &'static str) -> bool {
     match class_ref(env, class) {
-        Ok(class_ref) => env.is_instance_of(obj, &class_ref).unwrap_or(false),
-        Err(_) => false,
+        Ok(class_ref) => env.is_instance_of(obj, &class_ref).unwrap_or(false), Err(_) => false,
     }
 }

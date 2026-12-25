@@ -26,7 +26,7 @@ const MAX_STRING_BYTES: usize = 4 * 1024 * 1024;
 const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TOTAL_IMAGE_BYTES: usize = 48 * 1024 * 1024;
 
-enum GridOp {
+enum GridOp<'a> {
     SetColor(i32),
     SetFill(i32),
     Rect(i32, i32, i32, i32),
@@ -43,7 +43,7 @@ enum GridOp {
         h: f32,
         align: i32,
         wrap: bool,
-        text: String,
+        text: &'a str,
     },
     Triangle(f32, f32, f32, f32, f32, f32),
 }
@@ -53,8 +53,8 @@ struct GridImage {
     image: RgbaImage,
 }
 
-pub(in crate::ports::android) struct GridCanvas {
-    ops: Vec<GridOp>,
+pub(in crate::ports::android) struct GridCanvas<'a> {
+    ops: Vec<GridOp<'a>>,
     images: Vec<GridImage>,
     image_indexes: HashMap<u64, usize>,
     image_ptr_indexes: HashMap<usize, usize>,
@@ -81,7 +81,7 @@ pub(in crate::ports::android) fn image_key(image: &RgbaImage) -> u64 {
     hash
 }
 
-impl GridCanvas {
+impl<'a> GridCanvas<'a> {
     pub(in crate::ports::android) fn new(_width: i32, _height: i32) -> Self {
         Self {
             ops: Vec::new(),
@@ -203,7 +203,7 @@ impl GridCanvas {
         y: f32,
         w: f32,
         h: f32,
-        text: &str,
+        text: &'a str,
         align: i32,
         wrap: bool,
         color: i32,
@@ -222,7 +222,7 @@ impl GridCanvas {
             h,
             align,
             wrap,
-            text: text.to_string(),
+            text,
         });
     }
 
@@ -407,7 +407,7 @@ impl GridCanvas {
                     put_f32(&mut out, *h);
                     put_i32(&mut out, *align);
                     out.push(if *wrap { 1 } else { 0 });
-                    put_string(&mut out, text);
+                    put_string(&mut out, *text);
                 }
                 GridOp::Triangle(x1, y1, x2, y2, x3, y3) => {
                     put_i32(&mut out, OP_TRIANGLE);

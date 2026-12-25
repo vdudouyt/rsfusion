@@ -10,6 +10,7 @@ use super::grid_canvas::GridCanvas;
 use crate::tree::{EltId, Event};
 use crate::types::{PropKind, PropValue, QueryKind};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 const INDENT_DP: f32 = 16.0;
@@ -36,7 +37,7 @@ impl Default for ColumnSpec {
 
 #[derive(Clone, Debug)]
 struct Node {
-    cells: Vec<String>,
+    parsed_cells: Vec<CellMarkup>,
     depth: i32,
     top: i32,
     path_key: String,
@@ -71,7 +72,7 @@ struct TouchState {
     fling_vx: f32,
     fling_vy: f32,
     fling_last: Option<Instant>,
-    samples: VecDeque<(Instant, f32, f32)>,
+    samples: VecDeque<(i64, f32, f32)>,
 }
 
 pub(in crate::ports::android) struct State {
@@ -93,6 +94,10 @@ pub(in crate::ports::android) struct State {
     show_grid: bool,
     header_visible: bool,
     no_selection: bool,
+    frame_in_flight: bool,
+    frame_dirty: bool,
+    frame_reject_streak: u32,
+    frame_retry_scheduled: bool,
     touch: TouchState,
 }
 
@@ -117,6 +122,10 @@ impl State {
             show_grid: false,
             header_visible: true,
             no_selection: false,
+            frame_in_flight: false,
+            frame_dirty: false,
+            frame_reject_streak: 0,
+            frame_retry_scheduled: false,
             touch: TouchState::default(),
         }
     }
@@ -290,10 +299,12 @@ pub(in crate::ports::android) fn apply(
                     .unwrap_or(0)
                     .max(0);
                 let depth = requested.min(stack.len() as i32);
-                let cells: Vec<String> = raw.iter().skip(1).cloned().collect();
-                if cells.len() > next_widest {
-                    next_widest = cells.len().min(MAX_GRID_COLUMNS);
+                let raw_cells = raw.get(1..).unwrap_or(&[]);
+                if raw_cells.len() > next_widest {
+                    next_widest = raw_cells.len().min(MAX_GRID_COLUMNS);
                 }
+                let parsed_cells: Vec<CellMarkup> =
+                    raw_cells.iter().map(|raw| CellMarkup::parse(raw)).collect();
                 let parent = if depth > 0 {
                     stack[(depth - 1) as usize] as i32
                 } else {
@@ -304,9 +315,10 @@ pub(in crate::ports::android) fn apply(
                 } else {
                     tops[(depth - 1) as usize]
                 };
-                let first = cells.first().map(String::as_str).unwrap_or("");
-                let first_markup = CellMarkup::parse(first);
-                let normalized = first_markup.text.trim();
+                let normalized = parsed_cells
+                    .first()
+                    .map(|markup| markup.text.trim())
+                    .unwrap_or("");
                 let parent_key = if parent >= 0 {
                     next_nodes[parent as usize].path_key.clone()
                 } else {
@@ -318,7 +330,7 @@ pub(in crate::ports::android) fn apply(
                 let path_key = format!("{base_key}\u{1e}{occurrence}");
                 let index = next_nodes.len();
                 next_nodes.push(Node {
-                    cells,
+                    parsed_cells,
                     depth,
                     top,
                     path_key: path_key.clone(),
@@ -676,8 +688,9 @@ fn tree_accessibility_nodes(
         for (column, spec) in state.display_columns.iter().enumerate() {
             let width = state.widths.get(column).copied().unwrap_or(0).max(0);
             if width > 0 {
+                let doc_right = sat_add(x, width);
                 let left = sat_add(x, -base.scroll_x);
-                let right = sat_add(left, width);
+                let right = sat_add(doc_right, -base.scroll_x);
                 let vis_left = left.max(0);
                 let vis_right = right.min(view_w);
                 if vis_right > vis_left {
@@ -697,7 +710,7 @@ fn tree_accessibility_nodes(
                         base_flags | grid::A11Y_FLAG_CLICKABLE,
                     ));
                 }
-                x = right;
+                x = doc_right;
             }
         }
     }
@@ -725,8 +738,7 @@ fn tree_accessibility_nodes(
         }
         let mut description = format!("Row {}", visible_index + 1);
         let mut content = String::new();
-        for raw in &node.cells {
-            let markup = CellMarkup::parse(raw);
+        for markup in &node.parsed_cells {
             let text = if let Some(progress) = markup.progress {
                 format!("{}%", (progress as f32 / 10.0).round() as i32)
             } else {
@@ -772,6 +784,14 @@ fn tree_accessibility_nodes(
 }
 
 fn redraw(backend: &mut AndroidBackend, id: EltId) {
+    if let Some(state) = backend.trees.get_mut(&id) {
+        if state.frame_in_flight {
+            state.frame_dirty = true;
+            return;
+        }
+    } else {
+        return;
+    }
     let Some(host) = backend.host.clone() else {
         return;
     };
@@ -789,6 +809,7 @@ fn redraw(backend: &mut AndroidBackend, id: EltId) {
         canvas.fill_rect(0, 0, width, height, bg);
         canvas.push_clip(0, 0, width, height);
 
+        let empty_markup = CellMarkup::default();
         let row_h = row_height_px(state, density);
         if row_h > 0 {
             let view_top = base.scroll_y;
@@ -842,8 +863,10 @@ fn redraw(backend: &mut AndroidBackend, id: EltId) {
                     if column_width <= 0 {
                         continue;
                     }
-                    let raw = node.cells.get(column).map(String::as_str).unwrap_or("");
-                    let markup = CellMarkup::parse(raw);
+                    let markup = node
+                        .parsed_cells
+                        .get(column)
+                        .unwrap_or(&empty_markup);
                     let indent = if column == 0 { first_column_indent } else { 0 };
                     let align = state
                         .display_columns
@@ -858,7 +881,7 @@ fn redraw(backend: &mut AndroidBackend, id: EltId) {
                         (y - base.scroll_y) as f32,
                         column_width as f32,
                         row_h as f32,
-                        &markup,
+                        markup,
                         align,
                         false,
                         indent as f32,
@@ -977,8 +1000,10 @@ fn redraw(backend: &mut AndroidBackend, id: EltId) {
             canvas.pop_clip();
         }
         base.draw_scrollbars(&mut canvas, &theme, density);
-        let nodes = tree_accessibility_nodes(state, density);
-        grid::update_accessibility(&host, base.handle, base, &nodes);
+        if host.accessibility_active.load(Ordering::Relaxed) {
+            let nodes = tree_accessibility_nodes(state, density);
+            grid::update_accessibility(&host, base.handle, base, &nodes);
+        }
         let canvas_handle = base.canvas_handle;
         let encoded = canvas.encode(&base.sent_images);
         (canvas_handle, width, height, encoded)
@@ -988,6 +1013,8 @@ fn redraw(backend: &mut AndroidBackend, id: EltId) {
         Ok((data, newly_sent)) => match host.set_canvas_px(canvas_handle, width, height, data) {
             Ok(()) => {
                 if let Some(state) = backend.trees.get_mut(&id) {
+                    state.frame_in_flight = true;
+                    state.frame_dirty = false;
                     for (key, w, h) in newly_sent {
                         state.base.sent_images.insert(key, (w, h));
                     }
@@ -999,15 +1026,113 @@ fn redraw(backend: &mut AndroidBackend, id: EltId) {
     }
 }
 
-pub(in crate::ports::android) fn clear_sent_images(backend: &mut AndroidBackend, id: EltId) {
-    if let Some(state) = backend.trees.get_mut(&id) {
+pub(in crate::ports::android) fn on_frame_rejected(
+    backend: &mut AndroidBackend,
+    id: EltId,
+    cache_miss: bool,
+) {
+    const MAX_RETRIES: u32 = 3;
+    let Some(host) = backend.host.clone() else {
+        return;
+    };
+    let (retry_now, retry_delay, handle) = {
+        let Some(state) = backend.trees.get_mut(&id) else {
+            return;
+        };
+        state.frame_in_flight = false;
+        state.frame_dirty = true;
         state.base.sent_images.clear();
+        let handle = state.base.handle;
+        if cache_miss {
+            state.frame_reject_streak = 0;
+            (true, 0i64, handle)
+        } else if state.frame_retry_scheduled {
+            (false, 0i64, handle)
+        } else {
+            state.frame_reject_streak = state.frame_reject_streak.saturating_add(1);
+            if state.frame_reject_streak <= MAX_RETRIES {
+                let delay = match state.frame_reject_streak {
+                    1 => 100,
+                    2 => 500,
+                    _ => 2000,
+                };
+                state.frame_retry_scheduled = true;
+                (false, delay, handle)
+            } else {
+                (false, 0i64, handle)
+            }
+        }
+    };
+    if retry_now {
+        redraw(backend, id);
+    } else if retry_delay > 0 {
+        let scheduled = host
+            .post_ui_delayed(retry_delay, move |_env, host| {
+                host.shared
+                    .push_event(super::super::bridge::NativeEvent::GridRetry(handle));
+                Ok(())
+            })
+            .is_ok();
+        if !scheduled {
+            if let Some(state) = backend.trees.get_mut(&id) {
+                state.frame_retry_scheduled = false;
+            }
+        }
     }
 }
 
-pub(in crate::ports::android) fn resend_images(backend: &mut AndroidBackend, id: EltId) {
-    clear_sent_images(backend, id);
-    redraw(backend, id);
+pub(in crate::ports::android) fn retry_redraw(backend: &mut AndroidBackend, id: EltId) {
+    let should_redraw = {
+        let Some(state) = backend.trees.get_mut(&id) else {
+            return;
+        };
+        state.frame_retry_scheduled = false;
+        state.frame_dirty && !state.frame_in_flight
+    };
+    if should_redraw {
+        redraw(backend, id);
+    }
+}
+
+pub(in crate::ports::android) fn on_frame_drawn(backend: &mut AndroidBackend, id: EltId) {
+    let dirty = {
+        let Some(state) = backend.trees.get_mut(&id) else {
+            return;
+        };
+        if !state.frame_in_flight {
+            return;
+        }
+        state.frame_in_flight = false;
+        state.frame_reject_streak = 0;
+        let dirty = state.frame_dirty;
+        state.frame_dirty = false;
+        dirty
+    };
+    if dirty {
+        redraw(backend, id);
+    }
+}
+
+pub(in crate::ports::android) fn refresh_accessibility(backend: &mut AndroidBackend, id: EltId) {
+    let Some(host) = backend.host.clone() else {
+        return;
+    };
+    let density = backend.density;
+    let Some(state) = backend.trees.get(&id) else {
+        return;
+    };
+    let nodes = tree_accessibility_nodes(state, density);
+    grid::update_accessibility(&host, state.base.handle, &state.base, &nodes);
+}
+
+pub(in crate::ports::android) fn clear_accessibility(backend: &mut AndroidBackend, id: EltId) {
+    let Some(host) = backend.host.clone() else {
+        return;
+    };
+    let Some(handle) = backend.trees.get(&id).map(|state| state.base.handle) else {
+        return;
+    };
+    grid::clear_accessibility(&host, handle);
 }
 
 fn header_column_at(state: &State, doc_x: i32) -> i32 {
@@ -1271,17 +1396,22 @@ fn handle_tree_row_tap(
                 98,
                 generation as f64,
                 0.0,
+                0,
             ));
             Ok(())
         });
     }
 }
 
-fn record_touch_sample(touch: &mut TouchState, x: f32, y: f32) {
-    let now = Instant::now();
-    touch.samples.push_back((now, x, y));
+fn record_touch_sample(touch: &mut TouchState, x: f32, y: f32, time_ms: i64) {
+    if let Some((prev_t, _, _)) = touch.samples.back().copied() {
+        if time_ms.saturating_sub(prev_t) > 40 {
+            touch.samples.clear();
+        }
+    }
+    touch.samples.push_back((time_ms, x, y));
     while let Some((when, _, _)) = touch.samples.front().copied() {
-        if now.duration_since(when) > Duration::from_millis(160) {
+        if time_ms.saturating_sub(when) > 100 {
             touch.samples.pop_front();
         } else {
             break;
@@ -1293,13 +1423,21 @@ fn record_touch_sample(touch: &mut TouchState, x: f32, y: f32) {
 }
 
 fn touch_velocity(touch: &TouchState) -> (f32, f32) {
-    let Some((first_t, first_x, first_y)) = touch.samples.front().copied() else {
-        return (0.0, 0.0);
-    };
     let Some((last_t, last_x, last_y)) = touch.samples.back().copied() else {
         return (0.0, 0.0);
     };
-    let dt = last_t.duration_since(first_t).as_secs_f32();
+    let Some((prev_t, _, _)) = touch.samples.iter().rev().nth(1).copied() else {
+        return (0.0, 0.0);
+    };
+    // Match Android VelocityTracker's stopped-pointer guard: sparse input
+    // batches on a slow frame interval should not turn into a fling.
+    if last_t.saturating_sub(prev_t) > 40 {
+        return (0.0, 0.0);
+    }
+    let Some((first_t, first_x, first_y)) = touch.samples.front().copied() else {
+        return (0.0, 0.0);
+    };
+    let dt = (last_t - first_t) as f32 / 1000.0;
     if dt <= 0.0001 {
         return (0.0, 0.0);
     }
@@ -1320,6 +1458,7 @@ fn schedule_fling_tick(host: &HostRuntime, handle: u64, generation: u64) {
                 97,
                 generation as f64,
                 0.0,
+                0,
             ));
         Ok(())
     });
@@ -1374,7 +1513,7 @@ fn handle_fling_tick(backend: &mut AndroidBackend, id: EltId, generation: u64) {
             .fling_last
             .map(|last| now.duration_since(last).as_secs_f32())
             .unwrap_or(0.016)
-            .clamp(0.0, 0.05);
+            .clamp(0.0, 0.5);
         state.touch.fling_last = Some(now);
         let dx = state.touch.fling_vx * dt;
         let dy = state.touch.fling_vy * dt;
@@ -1571,6 +1710,7 @@ pub(in crate::ports::android) fn handle_touch(
     action: i32,
     x: f64,
     y: f64,
+    time_ms: i64,
 ) {
     let density = backend.density;
     let x_raw = x;
@@ -1661,7 +1801,7 @@ pub(in crate::ports::android) fn handle_touch(
                 state.touch.long_press_fired = false;
                 state.touch.header_touch = header_height > 0 && y < header_height as f32;
                 state.touch.samples.clear();
-                record_touch_sample(&mut state.touch, x, y);
+                record_touch_sample(&mut state.touch, x, y, time_ms);
                 (state.base.handle, generation)
             };
             if handle != 0 {
@@ -1672,6 +1812,7 @@ pub(in crate::ports::android) fn handle_touch(
                         99,
                         generation as f64,
                         0.0,
+                        0,
                     ));
                     Ok(())
                 });
@@ -1686,7 +1827,7 @@ pub(in crate::ports::android) fn handle_touch(
                 if !state.touch.active {
                     return;
                 }
-                record_touch_sample(&mut state.touch, x, y);
+                record_touch_sample(&mut state.touch, x, y, time_ms);
                 let dx_abs = (x - state.touch.down_x).abs();
                 let dy_abs = (y - state.touch.down_y).abs();
                 let slop = host.touch_slop_px.max(1.0);
@@ -1734,7 +1875,7 @@ pub(in crate::ports::android) fn handle_touch(
                 state.touch.last_x = x;
                 state.touch.last_y = y;
                 state.touch.samples.clear();
-                record_touch_sample(&mut state.touch, x, y);
+                record_touch_sample(&mut state.touch, x, y, time_ms);
             }
         }
         99 => {
@@ -1809,7 +1950,7 @@ pub(in crate::ports::android) fn handle_touch(
                     return;
                 }
                 if action == 1 {
-                    record_touch_sample(&mut state.touch, x, y);
+                    record_touch_sample(&mut state.touch, x, y, time_ms);
                 }
                 let velocity = touch_velocity(&state.touch);
                 let values = (

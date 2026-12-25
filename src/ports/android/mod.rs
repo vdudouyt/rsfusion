@@ -1192,17 +1192,17 @@ impl AndroidBackend {
                         }
                     }
                 }
-                NativeEvent::Touch(handle, action, x, y) => {
+                NativeEvent::Touch(handle, action, x, y, time_ms) => {
                     if let Some(id) = self.active_event_target(handle) {
                         match self.kinds.get(&id).copied() {
                             Some(WidgetKind::Splitter) => {
                                 widgets::splitter::handle_touch(self, id, action, x, y);
                             }
                             Some(WidgetKind::Table) => {
-                                widgets::table::handle_touch(self, id, action, x, y);
+                                widgets::table::handle_touch(self, id, action, x, y, time_ms);
                             }
                             Some(WidgetKind::Tree) => {
-                                widgets::tree::handle_touch(self, id, action, x, y);
+                                widgets::tree::handle_touch(self, id, action, x, y, time_ms);
                             }
                             _ => {}
                         }
@@ -1265,18 +1265,36 @@ impl AndroidBackend {
                     if let Some(id) = self.handle_to_id.get(&handle).copied() {
                         match self.kinds.get(&id).copied() {
                             Some(WidgetKind::Table) => {
-                                if cache_miss {
-                                    widgets::table::resend_images(self, id);
-                                } else {
-                                    widgets::table::clear_sent_images(self, id);
-                                }
+                                widgets::table::on_frame_rejected(self, id, cache_miss);
                             }
                             Some(WidgetKind::Tree) => {
-                                if cache_miss {
-                                    widgets::tree::resend_images(self, id);
-                                } else {
-                                    widgets::tree::clear_sent_images(self, id);
-                                }
+                                widgets::tree::on_frame_rejected(self, id, cache_miss);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                NativeEvent::CanvasFrameDrawn(handle) => {
+                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                        match self.kinds.get(&id).copied() {
+                            Some(WidgetKind::Table) => {
+                                widgets::table::on_frame_drawn(self, id);
+                            }
+                            Some(WidgetKind::Tree) => {
+                                widgets::tree::on_frame_drawn(self, id);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                NativeEvent::GridRetry(handle) => {
+                    if let Some(id) = self.handle_to_id.get(&handle).copied() {
+                        match self.kinds.get(&id).copied() {
+                            Some(WidgetKind::Table) => {
+                                widgets::table::retry_redraw(self, id);
+                            }
+                            Some(WidgetKind::Tree) => {
+                                widgets::tree::retry_redraw(self, id);
                             }
                             _ => {}
                         }
@@ -1312,6 +1330,25 @@ impl AndroidBackend {
                     if let Some(main) = self.main_window {
                         if self.window_stack.last() == Some(&main) {
                             self.fire_event(main, Event::Resized);
+                        }
+                    }
+                }
+                NativeEvent::AccessibilityStateChanged(enabled) => {
+                    let tables: Vec<EltId> = self.tables.keys().copied().collect();
+                    let trees: Vec<EltId> = self.trees.keys().copied().collect();
+                    if enabled {
+                        for id in tables {
+                            widgets::table::refresh_accessibility(self, id);
+                        }
+                        for id in trees {
+                            widgets::tree::refresh_accessibility(self, id);
+                        }
+                    } else {
+                        for id in tables {
+                            widgets::table::clear_accessibility(self, id);
+                        }
+                        for id in trees {
+                            widgets::tree::clear_accessibility(self, id);
                         }
                     }
                 }

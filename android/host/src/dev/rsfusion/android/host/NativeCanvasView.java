@@ -23,11 +23,11 @@ import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 
-import java.io.ByteArrayInputStream;
-import java.io.DataInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -107,6 +107,200 @@ final class NativeCanvasView extends View {
         Bitmap bitmap;
     }
 
+    private static final class FrameReader {
+        private final byte[] data;
+        private final int end;
+        private int pos;
+
+        FrameReader(byte[] data) {
+            this.data = data;
+            this.end = data == null ? 0 : data.length;
+        }
+
+        int remaining() {
+            return end - pos;
+        }
+
+        private void need(int count) throws IOException {
+            if (count < 0 || pos > end - count) {
+                throw new IOException("truncated canvas frame");
+            }
+        }
+
+        int readUnsignedByte() throws IOException {
+            need(1);
+            return data[pos++] & 0xff;
+        }
+
+        int readInt() throws IOException {
+            need(4);
+            int p = pos;
+            pos += 4;
+            return ((data[p] & 0xff) << 24)
+                    | ((data[p + 1] & 0xff) << 16)
+                    | ((data[p + 2] & 0xff) << 8)
+                    | (data[p + 3] & 0xff);
+        }
+
+        long readLong() throws IOException {
+            need(8);
+            int p = pos;
+            pos += 8;
+            return ((long) (data[p] & 0xff) << 56)
+                    | ((long) (data[p + 1] & 0xff) << 48)
+                    | ((long) (data[p + 2] & 0xff) << 40)
+                    | ((long) (data[p + 3] & 0xff) << 32)
+                    | ((long) (data[p + 4] & 0xff) << 24)
+                    | ((long) (data[p + 5] & 0xff) << 16)
+                    | ((long) (data[p + 6] & 0xff) << 8)
+                    | (long) (data[p + 7] & 0xff);
+        }
+
+        float readFloat() throws IOException {
+            return Float.intBitsToFloat(readInt());
+        }
+
+        String readString() throws IOException {
+            int length = readInt();
+            if (length < 0 || length > MAX_STRING_BYTES) {
+                throw new IOException("invalid string length " + length);
+            }
+            need(length);
+            String value = new String(data, pos, length, StandardCharsets.UTF_8);
+            pos += length;
+            return value;
+        }
+
+        void skip(int count) throws IOException {
+            need(count);
+            pos += count;
+        }
+
+        void readFully(byte[] dst, int off, int len) throws IOException {
+            need(len);
+            System.arraycopy(data, pos, dst, off, len);
+            pos += len;
+        }
+    }
+
+    static final class TextLayoutKey {
+        final String text;
+        final int width;
+        final int align;
+        final boolean wrap;
+        final int textSizeBits;
+        final Typeface typeface;
+        final int color;
+
+        TextLayoutKey(String text, int width, int align, boolean wrap,
+                      int textSizeBits, Typeface typeface, int color) {
+            this.text = text;
+            this.width = width;
+            this.align = align;
+            this.wrap = wrap;
+            this.textSizeBits = textSizeBits;
+            this.typeface = typeface;
+            this.color = color;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) {
+                return true;
+            }
+            if (!(other instanceof TextLayoutKey)) {
+                return false;
+            }
+            TextLayoutKey key = (TextLayoutKey) other;
+            return width == key.width
+                    && align == key.align
+                    && wrap == key.wrap
+                    && textSizeBits == key.textSizeBits
+                    && color == key.color
+                    && text.equals(key.text)
+                    && (typeface == key.typeface
+                        || (typeface != null && typeface.equals(key.typeface)));
+        }
+
+        @Override
+        public int hashCode() {
+            int result = text.hashCode();
+            result = 31 * result + width;
+            result = 31 * result + align;
+            result = 31 * result + (wrap ? 1 : 0);
+            result = 31 * result + textSizeBits;
+            result = 31 * result + color;
+            result = 31 * result + (typeface == null ? 0 : typeface.hashCode());
+            return result;
+        }
+    }
+
+    static final class TextLayoutCache {
+        static final int MAX_ENTRIES = 1024;
+        static final long MAX_WEIGHT_BYTES = 4L * 1024L * 1024L;
+        static final int MAX_TEXT_LENGTH = 4096;
+        private static final long BASE_WEIGHT_BYTES = 512L;
+
+        private final LinkedHashMap<TextLayoutKey, StaticLayout> entries =
+                new LinkedHashMap<>(64, 0.75f, true);
+        private long totalWeight;
+
+        static long weightOf(TextLayoutKey key) {
+            return BASE_WEIGHT_BYTES
+                    + (long) key.text.length() * 4L
+                    + (long) Math.max(1, key.width) * 4L;
+        }
+
+        static boolean canCache(TextLayoutKey key) {
+            if (key == null || key.text == null || key.text.length() > MAX_TEXT_LENGTH) {
+                return false;
+            }
+            return weightOf(key) <= MAX_WEIGHT_BYTES;
+        }
+
+        StaticLayout get(TextLayoutKey key) {
+            return entries.get(key);
+        }
+
+        void put(TextLayoutKey key, StaticLayout layout) {
+            if (!canCache(key)) {
+                return;
+            }
+            long weight = weightOf(key);
+            boolean existed = entries.containsKey(key);
+            entries.remove(key);
+            if (existed) {
+                totalWeight -= weight;
+            }
+            entries.put(key, layout);
+            totalWeight += weight;
+            Iterator<Map.Entry<TextLayoutKey, StaticLayout>> iterator =
+                    entries.entrySet().iterator();
+            while (iterator.hasNext()
+                    && (entries.size() > MAX_ENTRIES || totalWeight > MAX_WEIGHT_BYTES)) {
+                Map.Entry<TextLayoutKey, StaticLayout> eldest = iterator.next();
+                totalWeight -= weightOf(eldest.getKey());
+                iterator.remove();
+            }
+            if (totalWeight < 0L) {
+                totalWeight = 0L;
+            }
+        }
+
+        void clear() {
+            entries.clear();
+            totalWeight = 0L;
+        }
+
+        int sizeForTest() {
+            return entries.size();
+        }
+
+        long weightForTest() {
+            return totalWeight;
+        }
+    }
+
     private final AndroidHost host;
     private final long id;
     private float density = 1f;
@@ -115,6 +309,23 @@ final class NativeCanvasView extends View {
     private int backgroundColor = 0xFFFFFFFF;
     private int foregroundColor = 0xFF000000;
     private final List<Op> ops = new ArrayList<>();
+    private final ArrayList<Op> opPool = new ArrayList<>();
+    private boolean frameAckPending;
+    private final Runnable frameAckRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!destroyed && host != null && id < 0L) {
+                try {
+                    host.dispatchWidgetEvent(id & Long.MAX_VALUE,
+                            AndroidHost.EVENT_CANVAS_FRAME_DRAWN, 0, 0L, 0.0, null);
+                } catch (Throwable t) {
+                    Log.w(TAG, "canvas frame acknowledgement failed", t);
+                }
+            }
+        }
+    };
+    private float[] clipStack = new float[64];
+    private final RectF rectScratch = new RectF();
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -125,8 +336,10 @@ final class NativeCanvasView extends View {
     private final LinkedHashMap<Long, Bitmap> imageCache =
             new LinkedHashMap<>(16, 0.75f, true);
     private long imageCacheBytes = 0L;
+    /** Bounded LRU cache of single/multi-line layouts keyed by text, style and box width. */
+    private final TextLayoutCache textLayoutCache = new TextLayoutCache();
 
-    private boolean destroyed = false;
+    private volatile boolean destroyed = false;
     private boolean composing = false;
     private int composingStart = -1;
     private int composingEnd = -1;
@@ -147,6 +360,9 @@ final class NativeCanvasView extends View {
         this.host = host;
         this.id = id;
         setupView(description, selfDrawnInput, focusable);
+        if (host == null || !host.registerCanvasView(this)) {
+            destroyed = true;
+        }
     }
 
     void setTouchable(boolean touchable) {
@@ -169,6 +385,7 @@ final class NativeCanvasView extends View {
         this.fontSizeSp = fontSizeSp > 0f ? fontSizeSp : 14f;
         this.backgroundColor = background;
         this.foregroundColor = foreground;
+        textLayoutCache.clear();
         resetTextPaint();
         invalidate();
     }
@@ -233,30 +450,6 @@ final class NativeCanvasView extends View {
         textPaint.setUnderlineText(false);
     }
 
-    private static String readString(DataInputStream in) throws IOException {
-        int length = in.readInt();
-        if (length < 0 || length > MAX_STRING_BYTES) {
-            throw new IOException("invalid string length " + length);
-        }
-        byte[] bytes = new byte[length];
-        in.readFully(bytes);
-        return new String(bytes, StandardCharsets.UTF_8);
-    }
-
-    private static void skipFully(DataInputStream in, long byteCount) throws IOException {
-        long remaining = byteCount;
-        while (remaining > 0L) {
-            int skipped = in.skipBytes((int) Math.min(remaining, Integer.MAX_VALUE));
-            if (skipped <= 0) {
-                if (in.read() < 0) {
-                    throw new IOException("unexpected end of image data");
-                }
-                skipped = 1;
-            }
-            remaining -= skipped;
-        }
-    }
-
     private static long bitmapBytes(Bitmap bitmap) {
         if (bitmap == null) {
             return 0L;
@@ -282,10 +475,10 @@ final class NativeCanvasView extends View {
      * Bitmap allocation. Peak temporary memory is bounded by the pixel array
      * plus the resulting Bitmap (plus a small streaming chunk buffer).
      */
-    private static Bitmap readRgbaBitmap(DataInputStream in, int width, int height,
+    private static Bitmap readRgbaBitmap(FrameReader in, int width, int height,
                                          long byteCount) throws IOException {
         if (width == 0 || height == 0) {
-            skipFully(in, byteCount);
+            in.skip((int) byteCount);
             return null;
         }
         int totalPixels = width * height;
@@ -341,9 +534,30 @@ final class NativeCanvasView extends View {
         if (destroyed || host == null) {
             return;
         }
-        long target = id & Long.MAX_VALUE;
-        host.dispatchWidgetEvent(target, AndroidHost.EVENT_CANVAS_FRAME_REJECTED,
-                cacheMiss ? 1 : 0, 0L, 0.0, null);
+        try {
+            long target = id & Long.MAX_VALUE;
+            host.dispatchWidgetEvent(target, AndroidHost.EVENT_CANVAS_FRAME_REJECTED,
+                    cacheMiss ? 1 : 0, 0L, 0.0, null);
+        } catch (Throwable t) {
+            Log.w(TAG, "canvas frame rejection callback failed", t);
+        }
+    }
+
+    void notifyFrameRejectedForSession(long session, boolean cacheMiss) {
+        if (session == 0L || id >= 0L) {
+            return;
+        }
+        try {
+            HostActivity.nativeOnEvent(session, id & Long.MAX_VALUE,
+                    AndroidHost.EVENT_CANVAS_FRAME_REJECTED,
+                    cacheMiss ? 1 : 0, 0L, 0.0, null);
+        } catch (Throwable t) {
+            Log.w(TAG, "canvas frame rejection callback failed", t);
+        }
+    }
+
+    boolean isDestroyed() {
+        return destroyed;
     }
 
     void setCanvas(int width, int height, byte[] data) {
@@ -355,6 +569,16 @@ final class NativeCanvasView extends View {
     }
 
     private void setCanvas(int width, int height, byte[] data, float scale) {
+        try {
+            applyCanvasFrame(width, height, data, scale);
+        } catch (Throwable t) {
+            frameAckPending = false;
+            Log.e(TAG, "Canvas frame execution failed", t);
+            notifyFrameRejected(false);
+        }
+    }
+
+    private void applyCanvasFrame(int width, int height, byte[] data, float scale) {
         if (destroyed) {
             return;
         }
@@ -366,11 +590,11 @@ final class NativeCanvasView extends View {
             return;
         }
         List<Op> parsed = new ArrayList<>();
-        Map<Long, Bitmap> newlyDecoded = new LinkedHashMap<>();
-        List<Long> frameImageIds = new ArrayList<>();
+        Map<Long, Bitmap> newlyDecoded = Collections.emptyMap();
+        List<Long> frameImageIds = Collections.emptyList();
         boolean cacheMiss = false;
         if (data != null && data.length > 0) {
-            DataInputStream in = new DataInputStream(new ByteArrayInputStream(data));
+            FrameReader in = new FrameReader(data);
             try {
                 int opCount = in.readInt();
                 if (opCount < 0 || opCount > MAX_COMMANDS) {
@@ -380,7 +604,14 @@ final class NativeCanvasView extends View {
                 if (imageCount < 0 || imageCount > MAX_IMAGES) {
                     throw new IOException("invalid image count " + imageCount);
                 }
-                List<Bitmap> frameImages = new ArrayList<>(imageCount);
+                List<Bitmap> frameImages;
+                if (imageCount == 0) {
+                    frameImages = Collections.emptyList();
+                } else {
+                    frameImages = new ArrayList<>(imageCount);
+                    newlyDecoded = new LinkedHashMap<>();
+                    frameImageIds = new ArrayList<>(imageCount);
+                }
                 long totalImageBytes = 0L;
                 for (int imageIndex = 0; imageIndex < imageCount; imageIndex++) {
                     long imageId = in.readLong();
@@ -404,7 +635,7 @@ final class NativeCanvasView extends View {
                                     + MAX_TOTAL_IMAGE_BYTES);
                         }
                         totalImageBytes += byteCount;
-                        if (byteCount > in.available()) {
+                        if (byteCount > in.remaining()) {
                             throw new IOException("truncated image data");
                         }
                     }
@@ -429,13 +660,13 @@ final class NativeCanvasView extends View {
                             throw new IOException("missing cached image " + imageId);
                         }
                     } else if (bitmap != null) {
-                        skipFully(in, byteCount);
+                        in.skip((int) byteCount);
                     } else {
                         Bitmap frameExisting = newlyDecoded.get(imageId);
                         if (frameExisting != null
                                 && frameExisting.getWidth() == imageWidth
                                 && frameExisting.getHeight() == imageHeight) {
-                            skipFully(in, byteCount);
+                            in.skip((int) byteCount);
                             bitmap = frameExisting;
                         } else {
                             bitmap = readRgbaBitmap(in, imageWidth, imageHeight, byteCount);
@@ -449,7 +680,7 @@ final class NativeCanvasView extends View {
                 }
 
                 for (int index = 0; index < opCount; index++) {
-                    Op op = new Op();
+                    Op op = opPool.isEmpty() ? new Op() : opPool.remove(opPool.size() - 1);
                     op.code = in.readInt();
                     switch (op.code) {
                         case OP_CLEAR:
@@ -503,7 +734,7 @@ final class NativeCanvasView extends View {
                             break;
                         }
                         case OP_SET_FONT:
-                            op.text = readString(in);
+                            op.text = in.readString();
                             op.i1 = in.readInt();
                             op.b1 = in.readUnsignedByte() != 0;
                             op.b2 = in.readUnsignedByte() != 0;
@@ -512,7 +743,7 @@ final class NativeCanvasView extends View {
                         case OP_TEXT:
                             op.i1 = in.readInt();
                             op.i2 = in.readInt();
-                            op.text = readString(in);
+                            op.text = in.readString();
                             break;
                         case OP_TEXT_BOX:
                             op.f1 = in.readFloat();
@@ -521,7 +752,7 @@ final class NativeCanvasView extends View {
                             op.f4 = in.readFloat();
                             op.i5 = in.readInt();
                             op.b1 = in.readUnsignedByte() != 0;
-                            op.text = readString(in);
+                            op.text = in.readString();
                             break;
                         case OP_TRIANGLE:
                             op.f1 = in.readFloat();
@@ -545,7 +776,10 @@ final class NativeCanvasView extends View {
                 }
             } catch (IOException | RuntimeException | OutOfMemoryError ex) {
                 Log.w(TAG, "Canvas frame rejected; keeping previous frame", ex);
-                recycleFrameFailure(newlyDecoded);
+                recycleOps(parsed);
+                if (!newlyDecoded.isEmpty()) {
+                    recycleFrameFailure(newlyDecoded);
+                }
                 notifyFrameRejected(cacheMiss);
                 return;
             }
@@ -553,14 +787,17 @@ final class NativeCanvasView extends View {
 
         // Commit image cache additions. Keep the old ops alive until the new
         // list is installed so no Bitmap visible to a draw is recycled early.
-        List<Bitmap> recycleLater = new ArrayList<>();
-        for (Map.Entry<Long, Bitmap> entry : newlyDecoded.entrySet()) {
-            Bitmap old = imageCache.put(entry.getKey(), entry.getValue());
-            if (old != null && old != entry.getValue()) {
-                imageCacheBytes -= bitmapBytes(old);
-                recycleLater.add(old);
+        List<Bitmap> recycleLater = Collections.emptyList();
+        if (!newlyDecoded.isEmpty()) {
+            recycleLater = new ArrayList<>();
+            for (Map.Entry<Long, Bitmap> entry : newlyDecoded.entrySet()) {
+                Bitmap old = imageCache.put(entry.getKey(), entry.getValue());
+                if (old != null && old != entry.getValue()) {
+                    imageCacheBytes -= bitmapBytes(old);
+                    recycleLater.add(old);
+                }
+                imageCacheBytes += bitmapBytes(entry.getValue());
             }
-            imageCacheBytes += bitmapBytes(entry.getValue());
         }
         if (imageCacheBytes > MAX_IMAGE_CACHE_BYTES) {
             Set<Long> currentIds = new HashSet<>(frameImageIds);
@@ -572,6 +809,9 @@ final class NativeCanvasView extends View {
                 }
                 iterator.remove();
                 imageCacheBytes -= bitmapBytes(entry.getValue());
+                if (recycleLater.isEmpty()) {
+                    recycleLater = new ArrayList<>();
+                }
                 recycleLater.add(entry.getValue());
             }
             if (imageCacheBytes > MAX_IMAGE_CACHE_BYTES) {
@@ -579,12 +819,25 @@ final class NativeCanvasView extends View {
                         + imageCacheBytes + " > " + MAX_IMAGE_CACHE_BYTES);
             }
         }
+        recycleOps(ops);
         ops.clear();
         ops.addAll(parsed);
         for (Bitmap bitmap : recycleLater) {
             recycleBitmap(bitmap);
         }
+        frameAckPending = true;
         invalidate();
+    }
+
+    private void recycleOps(List<Op> list) {
+        for (Op op : list) {
+            op.text = null;
+            op.bitmap = null;
+            if (opPool.size() < 4096) {
+                opPool.add(op);
+            }
+        }
+        list.clear();
     }
 
     void showSoftKeyboard() {
@@ -614,12 +867,23 @@ final class NativeCanvasView extends View {
     }
 
     void destroy() {
+        if (destroyed) {
+            return;
+        }
         destroyed = true;
+        frameAckPending = false;
+        removeCallbacks(frameAckRunnable);
+        if (host != null) {
+            host.cancelPendingCanvasFrame(this);
+            host.unregisterCanvasView(this);
+        }
         activePointerId = -1;
         composing = false;
         composingStart = -1;
         composingEnd = -1;
         ops.clear();
+        opPool.clear();
+        textLayoutCache.clear();
         recycleCache();
         shadowText.setLength(0);
         shadowSelStart = 0;
@@ -1625,10 +1889,11 @@ final class NativeCanvasView extends View {
 
     // ---- Painting -------------------------------------------------------------
 
-    private RectF scaledRect(int x, int y, int w, int h) {
-        float left = dp(x);
-        float top = dp(y);
-        return new RectF(left, top, left + dp(Math.max(0, w)), top + dp(Math.max(0, h)));
+    private void setScaledRect(RectF out, int x, int y, int w, int h) {
+        float left = x * coordScale;
+        float top = y * coordScale;
+        out.set(left, top, left + Math.max(0, w) * coordScale,
+                top + Math.max(0, h) * coordScale);
     }
 
     @Override
@@ -1647,7 +1912,9 @@ final class NativeCanvasView extends View {
         int currentStroke = foregroundColor;
         int currentFill = drawBackground ? backgroundColor : 0;
         float strokeWidth = Math.max(1f, density);
-        List<RectF> clips = new ArrayList<>();
+        float[] clips = clipStack;
+        int clipCount = 0;
+        RectF rect = rectScratch;
 
         for (Op op : ops) {
             switch (op.code) {
@@ -1656,9 +1923,11 @@ final class NativeCanvasView extends View {
                     fillPaint.setColor(op.color);
                     fillPaint.setStyle(Paint.Style.FILL);
                     canvas.drawRect(0f, 0f, width, height, fillPaint);
-                    for (RectF clip : clips) {
+                    for (int i = 0; i < clipCount; i++) {
+                        int base = i * 4;
                         canvas.save();
-                        canvas.clipRect(clip);
+                        canvas.clipRect(clips[base], clips[base + 1],
+                                clips[base + 2], clips[base + 3]);
                     }
                     break;
                 }
@@ -1679,7 +1948,7 @@ final class NativeCanvasView extends View {
                     break;
                 }
                 case OP_RECT: {
-                    RectF rect = scaledRect(op.i1, op.i2, op.i3, op.i4);
+                    setScaledRect(rect, op.i1, op.i2, op.i3, op.i4);
                     if (op.b1) {
                         fillPaint.setColor(currentFill);
                         fillPaint.setStyle(Paint.Style.FILL);
@@ -1693,7 +1962,7 @@ final class NativeCanvasView extends View {
                     break;
                 }
                 case OP_ELLIPSE: {
-                    RectF rect = scaledRect(op.i1, op.i2, op.i3, op.i4);
+                    setScaledRect(rect, op.i1, op.i2, op.i3, op.i4);
                     if (op.b1) {
                         fillPaint.setColor(currentFill);
                         fillPaint.setStyle(Paint.Style.FILL);
@@ -1707,7 +1976,7 @@ final class NativeCanvasView extends View {
                     break;
                 }
                 case OP_ROUND_RECT: {
-                    RectF rect = scaledRect(op.i1, op.i2, op.i3, op.i4);
+                    setScaledRect(rect, op.i1, op.i2, op.i3, op.i4);
                     float radius = dp(Math.max(0, op.i5));
                     if (op.b1) {
                         fillPaint.setColor(currentFill);
@@ -1722,26 +1991,41 @@ final class NativeCanvasView extends View {
                     break;
                 }
                 case OP_PUSH_CLIP: {
-                    RectF clip = scaledRect(op.i1, op.i2, op.i3, op.i4);
-                    if (op.i3 <= 0 || op.i4 <= 0) {
-                        clip.set(0f, 0f, 0f, 0f);
+                    if (clipCount * 4 + 4 > clips.length) {
+                        clips = Arrays.copyOf(clips, Math.max(16, clips.length * 2));
+                        clipStack = clips;
                     }
-                    clips.add(clip);
+                    int base = clipCount * 4;
+                    if (op.i3 <= 0 || op.i4 <= 0) {
+                        clips[base] = 0f;
+                        clips[base + 1] = 0f;
+                        clips[base + 2] = 0f;
+                        clips[base + 3] = 0f;
+                    } else {
+                        float left = op.i1 * coordScale;
+                        float top = op.i2 * coordScale;
+                        clips[base] = left;
+                        clips[base + 1] = top;
+                        clips[base + 2] = left + op.i3 * coordScale;
+                        clips[base + 3] = top + op.i4 * coordScale;
+                    }
+                    clipCount++;
                     canvas.save();
-                    canvas.clipRect(clip);
+                    canvas.clipRect(clips[base], clips[base + 1],
+                            clips[base + 2], clips[base + 3]);
                     break;
                 }
                 case OP_POP_CLIP: {
-                    if (!clips.isEmpty()) {
-                        clips.remove(clips.size() - 1);
+                    if (clipCount > 0) {
+                        clipCount--;
                         canvas.restore();
                     }
                     break;
                 }
                 case OP_IMAGE: {
                     if (op.bitmap != null) {
-                        RectF dest = scaledRect(op.i1, op.i2, op.i3, op.i4);
-                        canvas.drawBitmap(op.bitmap, null, dest, imagePaint);
+                        setScaledRect(rect, op.i1, op.i2, op.i3, op.i4);
+                        canvas.drawBitmap(op.bitmap, null, rect, imagePaint);
                     }
                     break;
                 }
@@ -1778,16 +2062,25 @@ final class NativeCanvasView extends View {
                     } else {
                         alignment = Layout.Alignment.ALIGN_NORMAL;
                     }
-                    StaticLayout.Builder builder = StaticLayout.Builder.obtain(
-                            value, 0, value.length(), layoutPaint,
-                            Math.max(1, (int) Math.ceil(boxWidth)))
-                            .setAlignment(alignment)
-                            .setIncludePad(false)
-                            .setLineSpacing(0f, 1f);
-                    if (!wrap) {
-                        builder.setMaxLines(1).setEllipsize(TextUtils.TruncateAt.END);
+                    int layoutWidth = Math.max(1, (int) Math.ceil(boxWidth));
+                    TextLayoutKey layoutKey = new TextLayoutKey(
+                            value, layoutWidth, op.i5, wrap,
+                            Float.floatToIntBits(layoutPaint.getTextSize()),
+                            layoutPaint.getTypeface(), currentStroke);
+                    StaticLayout layout = textLayoutCache.get(layoutKey);
+                    if (layout == null) {
+                        TextPaint cachedPaint = new TextPaint(layoutPaint);
+                        StaticLayout.Builder builder = StaticLayout.Builder.obtain(
+                                value, 0, value.length(), cachedPaint, layoutWidth)
+                                .setAlignment(alignment)
+                                .setIncludePad(false)
+                                .setLineSpacing(0f, 1f);
+                        if (!wrap) {
+                            builder.setMaxLines(1).setEllipsize(TextUtils.TruncateAt.END);
+                        }
+                        layout = builder.build();
+                        textLayoutCache.put(layoutKey, layout);
                     }
-                    StaticLayout layout = builder.build();
                     Paint.FontMetrics metrics = layoutPaint.getFontMetrics();
                     float naturalHeight = Math.max(1f, metrics.descent - metrics.ascent);
                     int layoutHeight = layout.getHeight();
@@ -1823,7 +2116,8 @@ final class NativeCanvasView extends View {
                     float radius = Math.max(0f, op.f5 * coordScale);
                     fillPaint.setColor(currentFill);
                     fillPaint.setStyle(Paint.Style.FILL);
-                    canvas.drawRoundRect(new RectF(l, t, r, b), radius, radius, fillPaint);
+                    rect.set(l, t, r, b);
+                    canvas.drawRoundRect(rect, radius, radius, fillPaint);
                     break;
                 }
                 default:
@@ -1831,5 +2125,20 @@ final class NativeCanvasView extends View {
             }
         }
         canvas.restoreToCount(baseSave);
+        if (frameAckPending && id < 0L && host != null && !destroyed) {
+            frameAckPending = false;
+            try {
+                if (!post(frameAckRunnable)) {
+                    frameAckRunnable.run();
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "scheduling canvas frame acknowledgement failed", t);
+                try {
+                    frameAckRunnable.run();
+                } catch (Throwable ignored) {
+                    // Acknowledgement callback already logs failures.
+                }
+            }
+        }
     }
 }

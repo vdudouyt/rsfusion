@@ -28,6 +28,7 @@ import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.view.WindowInsets;
 import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeProvider;
 import android.widget.AbsSeekBar;
@@ -49,6 +50,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -79,6 +81,7 @@ public final class AndroidHost {
     public static final int EVENT_DESTROY = 104;
     public static final int EVENT_CLEAR_KEYS = 105;
     public static final int EVENT_FOCUS_CHECK = 106;
+    public static final int EVENT_ACCESSIBILITY_STATE = 107;
 
     // Widget event codes shared with src/ports/android/bridge.rs.
     public static final int EVENT_CLICKED = 1;
@@ -115,6 +118,7 @@ public final class AndroidHost {
     public static final int EVENT_GRID_SCROLL = 32;
     public static final int EVENT_A11Y_ACTION = 33;
     public static final int EVENT_CANVAS_FRAME_REJECTED = 34;
+    public static final int EVENT_CANVAS_FRAME_DRAWN = 35;
 
     private static final class MainHolder {
         static final Handler INSTANCE = new Handler(Looper.getMainLooper());
@@ -123,12 +127,57 @@ public final class AndroidHost {
     private static Handler mainHandler() {
         return MainHolder.INSTANCE;
     }
+
+    /** Thread-safe identity registry of live canvas views owned by this host. */
+    static final class CanvasRegistry<T> {
+        private final IdentityHashMap<T, Boolean> entries = new IdentityHashMap<>();
+        private boolean closed;
+
+        synchronized boolean register(T item) {
+            if (closed || item == null) {
+                return false;
+            }
+            entries.put(item, Boolean.TRUE);
+            return true;
+        }
+
+        synchronized void unregister(T item) {
+            if (item != null) {
+                entries.remove(item);
+            }
+        }
+
+        synchronized List<T> closeAndDrain() {
+            closed = true;
+            List<T> drained = new ArrayList<>(entries.keySet());
+            entries.clear();
+            return drained;
+        }
+
+        synchronized int sizeForTest() {
+            return entries.size();
+        }
+
+        synchronized boolean isClosedForTest() {
+            return closed;
+        }
+    }
     private static final long DEFAULT_TIMEOUT_MS = 120_000L;
 
     private final Activity activity;
     private final FrameLayout root;
     private final FrameLayout content;
     private final String snapshotName;
+    private final AccessibilityManager accessibilityManager;
+    private final AccessibilityManager.AccessibilityStateChangeListener accessibilityStateListener;
+    private final AccessibilityManager.TouchExplorationStateChangeListener touchExplorationListener;
+    private boolean accessibilityListenersRegistered;
+    private volatile boolean accessibilityActive;
+    private final Object pendingCanvasFramesLock = new Object();
+    private final IdentityHashMap<NativeCanvasView, PendingCanvasFrame> pendingCanvasFrames =
+            new IdentityHashMap<>();
+    private final CanvasRegistry<NativeCanvasView> activeCanvasViews = new CanvasRegistry<>();
+    private volatile boolean activityDestroyed;
 
     private volatile int contentWidthPx;
     private volatile int contentHeightPx;
@@ -142,11 +191,73 @@ public final class AndroidHost {
     private boolean lastKeyHandled;
     private volatile boolean shortcutsActive;
 
+    private boolean hostInactive() {
+        return hostFinished || activityDestroyed;
+    }
+
     public AndroidHost(Activity activity, FrameLayout root, FrameLayout content, String snapshotName) {
         this.activity = activity;
         this.root = root;
         this.content = content;
         this.snapshotName = (snapshotName == null || snapshotName.isEmpty()) ? null : snapshotName;
+        this.accessibilityManager = (AccessibilityManager) activity.getSystemService(
+                Context.ACCESSIBILITY_SERVICE);
+        this.accessibilityActive = isAccessibilityActive();
+        this.accessibilityStateListener = new AccessibilityManager.AccessibilityStateChangeListener() {
+            @Override
+            public void onAccessibilityStateChanged(boolean enabled) {
+                notifyAccessibilityState();
+            }
+        };
+        this.touchExplorationListener = new AccessibilityManager.TouchExplorationStateChangeListener() {
+            @Override
+            public void onTouchExplorationStateChanged(boolean enabled) {
+                notifyAccessibilityState();
+            }
+        };
+        if (accessibilityManager != null) {
+            accessibilityManager.addAccessibilityStateChangeListener(accessibilityStateListener);
+            accessibilityManager.addTouchExplorationStateChangeListener(touchExplorationListener);
+            accessibilityListenersRegistered = true;
+        }
+    }
+
+    private void removeAccessibilityListeners() {
+        if (!accessibilityListenersRegistered) {
+            return;
+        }
+        accessibilityListenersRegistered = false;
+        if (accessibilityManager == null) {
+            return;
+        }
+        try {
+            accessibilityManager.removeAccessibilityStateChangeListener(accessibilityStateListener);
+            accessibilityManager.removeTouchExplorationStateChangeListener(touchExplorationListener);
+        } catch (Throwable t) {
+            Log.w(TAG, "removing accessibility listeners failed", t);
+        }
+    }
+
+    public boolean isAccessibilityActive() {
+        return accessibilityManager != null
+                && (accessibilityManager.isEnabled()
+                    || accessibilityManager.isTouchExplorationEnabled());
+    }
+
+    private void notifyAccessibilityState() {
+        boolean active = isAccessibilityActive();
+        if (active == accessibilityActive) {
+            return;
+        }
+        accessibilityActive = active;
+        if (!hostInactive() && sessionId != 0L) {
+            try {
+                HostActivity.nativeOnEvent(sessionId, 0L, EVENT_ACCESSIBILITY_STATE,
+                        active ? 1 : 0, 0L, 0.0, null);
+            } catch (Throwable t) {
+                Log.w(TAG, "accessibility state callback failed", t);
+            }
+        }
     }
 
     // ---- Basic accessors used by the Rust bridge -----------------------------
@@ -198,7 +309,7 @@ public final class AndroidHost {
     // ---- UI-thread task trampoline -------------------------------------------
 
     private void dispatchTask(long taskId) {
-        if (hostFinished || sessionId == 0L) {
+        if (hostInactive() || sessionId == 0L) {
             return;
         }
         HostActivity.nativeOnEvent(sessionId, 0L, EVENT_UI_TASK, 0, taskId, 0.0, null);
@@ -209,7 +320,7 @@ public final class AndroidHost {
         runSync(new Runnable() {
             @Override
             public void run() {
-                if (!hostFinished && sessionId != 0L) {
+                if (!hostInactive() && sessionId != 0L) {
                     dispatchTask(taskId);
                 }
             }
@@ -221,7 +332,7 @@ public final class AndroidHost {
         post(new Runnable() {
             @Override
             public void run() {
-                if (!hostFinished && sessionId != 0L) {
+                if (!hostInactive() && sessionId != 0L) {
                     dispatchTask(taskId);
                 }
             }
@@ -230,11 +341,14 @@ public final class AndroidHost {
 
     /** Queue a delayed Rust UI task on the main Looper. Returns false if the Looper rejected it. */
     public boolean postDelayedTask(final long taskId, long delayMs) {
+        if (hostInactive()) {
+            return false;
+        }
         try {
             return mainHandler().postDelayed(new Runnable() {
                 @Override
                 public void run() {
-                    if (!hostFinished && sessionId != 0L) {
+                    if (!hostInactive() && sessionId != 0L) {
                         dispatchTask(taskId);
                     }
                 }
@@ -242,6 +356,153 @@ public final class AndroidHost {
         } catch (RuntimeException ex) {
             Log.w(TAG, "postDelayedTask failed", ex);
             return false;
+        }
+    }
+
+    /**
+     * Queue a compact grid frame on the main Looper from the Rust core thread.
+     * Guards the session/lifecycle boundary and tracks pending callbacks so
+     * teardown can cancel them and release Rust in-flight frame state.
+     */
+    public boolean postCanvasFrame(final NativeCanvasView view, final int width,
+                                   final int height, final byte[] data) {
+        if (view == null || view.isDestroyed() || hostInactive() || sessionId == 0L) {
+            return false;
+        }
+        final long expectedSession = sessionId;
+        final PendingCanvasFrame frame =
+                new PendingCanvasFrame(view, width, height, data, expectedSession);
+        synchronized (pendingCanvasFramesLock) {
+            if (hostInactive() || sessionId != expectedSession || view.isDestroyed()) {
+                return false;
+            }
+            PendingCanvasFrame previous = pendingCanvasFrames.put(view, frame);
+            if (previous != null) {
+                mainHandler().removeCallbacks(previous);
+            }
+        }
+        boolean posted;
+        try {
+            posted = mainHandler().post(frame);
+        } catch (Throwable t) {
+            Log.w(TAG, "postCanvasFrame failed", t);
+            posted = false;
+        }
+        if (!posted) {
+            synchronized (pendingCanvasFramesLock) {
+                if (pendingCanvasFrames.get(view) == frame) {
+                    pendingCanvasFrames.remove(view);
+                }
+            }
+        }
+        return posted;
+    }
+
+    private final class PendingCanvasFrame implements Runnable {
+        final NativeCanvasView view;
+        final int width;
+        final int height;
+        final byte[] data;
+        final long expectedSession;
+        private boolean notificationSent;
+
+        PendingCanvasFrame(NativeCanvasView view, int width, int height,
+                           byte[] data, long expectedSession) {
+            this.view = view;
+            this.width = width;
+            this.height = height;
+            this.data = data;
+            this.expectedSession = expectedSession;
+        }
+
+        @Override
+        public void run() {
+            executeCanvasFrame(this);
+        }
+
+        synchronized void notifyDropped() {
+            if (notificationSent) {
+                return;
+            }
+            notificationSent = true;
+            if (!hostInactive() && sessionId == expectedSession) {
+                view.notifyFrameRejectedForSession(expectedSession, false);
+            }
+        }
+    }
+
+    private void executeCanvasFrame(PendingCanvasFrame frame) {
+        synchronized (pendingCanvasFramesLock) {
+            if (pendingCanvasFrames.get(frame.view) == frame) {
+                pendingCanvasFrames.remove(frame.view);
+            }
+        }
+        boolean validSession = !hostInactive() && sessionId != 0L
+                && sessionId == frame.expectedSession;
+        if (!validSession || frame.view.isDestroyed()) {
+            frame.notifyDropped();
+            return;
+        }
+        try {
+            frame.view.setCanvasPx(frame.width, frame.height, frame.data);
+        } catch (Throwable t) {
+            Log.e(TAG, "canvas frame execution failed", t);
+            frame.notifyDropped();
+        }
+    }
+
+    void cancelPendingCanvasFrame(NativeCanvasView view) {
+        if (view == null) {
+            return;
+        }
+        PendingCanvasFrame frame;
+        synchronized (pendingCanvasFramesLock) {
+            frame = pendingCanvasFrames.remove(view);
+        }
+        if (frame != null) {
+            mainHandler().removeCallbacks(frame);
+            frame.notifyDropped();
+        }
+    }
+
+    private void cancelAllPendingCanvasFrames() {
+        List<PendingCanvasFrame> frames;
+        synchronized (pendingCanvasFramesLock) {
+            if (pendingCanvasFrames.isEmpty()) {
+                return;
+            }
+            frames = new ArrayList<>(pendingCanvasFrames.values());
+            pendingCanvasFrames.clear();
+            for (PendingCanvasFrame frame : frames) {
+                mainHandler().removeCallbacks(frame);
+            }
+        }
+        for (PendingCanvasFrame frame : frames) {
+            frame.notifyDropped();
+        }
+    }
+
+    boolean registerCanvasView(NativeCanvasView view) {
+        if (hostInactive()) {
+            return false;
+        }
+        return activeCanvasViews.register(view);
+    }
+
+    void unregisterCanvasView(NativeCanvasView view) {
+        activeCanvasViews.unregister(view);
+    }
+
+    private void destroyTrackedCanvasViews() {
+        List<NativeCanvasView> views = activeCanvasViews.closeAndDrain();
+        for (NativeCanvasView view : views) {
+            if (view != null) {
+                try {
+                    view.destroy();
+                } catch (Throwable t) {
+                    Log.e(TAG, "destroy canvas view failed", t);
+                }
+            }
         }
     }
 
@@ -354,7 +615,7 @@ public final class AndroidHost {
 
     boolean dispatchWidgetEvent(long targetId, int code, int intArg, long longArg,
                                 double doubleArg, String text) {
-        if (hostFinished || sessionId == 0) {
+        if (hostInactive() || sessionId == 0) {
             return false;
         }
         try {
@@ -369,7 +630,7 @@ public final class AndroidHost {
 
     boolean dispatchUiCallback(long callbackId, int intArg, long longArg,
                                double doubleArg, String text) {
-        if (hostFinished || sessionId == 0) {
+        if (hostInactive() || sessionId == 0) {
             return false;
         }
         try {
@@ -385,7 +646,7 @@ public final class AndroidHost {
     // ---- Lifecycle callbacks -------------------------------------------------
 
     void updateContentSize(int width, int height) {
-        if (hostFinished || width <= 0 || height <= 0) {
+        if (hostInactive() || width <= 0 || height <= 0) {
             return;
         }
         boolean changed = width != contentWidthPx || height != contentHeightPx;
@@ -402,7 +663,7 @@ public final class AndroidHost {
     }
 
     public void requestEnsureFocusedVisible() {
-        if (hostFinished || focusCheckScheduled || sessionId == 0) {
+        if (hostInactive() || focusCheckScheduled || sessionId == 0) {
             return;
         }
         focusCheckScheduled = true;
@@ -411,7 +672,7 @@ public final class AndroidHost {
                 @Override
                 public void run() {
                     focusCheckScheduled = false;
-                    if (hostFinished || sessionId == 0) {
+                    if (hostInactive() || sessionId == 0) {
                         return;
                     }
                     HostActivity.nativeOnEvent(sessionId, 0L, EVENT_FOCUS_CHECK,
@@ -435,7 +696,7 @@ public final class AndroidHost {
     }
 
     private boolean dispatchKeyEventForWindow(long windowHandle, KeyEvent event) {
-        if (hostFinished || sessionId == 0 || event == null || !shortcutsActive) {
+        if (hostInactive() || sessionId == 0 || event == null || !shortcutsActive) {
             return false;
         }
         int meta = event.getMetaState();
@@ -457,7 +718,7 @@ public final class AndroidHost {
     }
 
     void onHostPause() {
-        if (!hostFinished && sessionId != 0) {
+        if (!hostInactive() && sessionId != 0) {
             try {
                 HostActivity.nativeOnEvent(sessionId, 0L, EVENT_CLEAR_KEYS, 0, 0L, 0.0, null);
             } catch (Throwable t) {
@@ -467,7 +728,7 @@ public final class AndroidHost {
     }
 
     void onHostFocusLost() {
-        if (!hostFinished && sessionId != 0) {
+        if (!hostInactive() && sessionId != 0) {
             try {
                 HostActivity.nativeOnEvent(sessionId, 0L, EVENT_CLEAR_KEYS, 0, 0L, 0.0, null);
             } catch (Throwable t) {
@@ -477,7 +738,7 @@ public final class AndroidHost {
     }
 
     void onActivityResult(int requestCode, int resultCode, Intent data) {
-        if (hostFinished || sessionId == 0) {
+        if (hostInactive() || sessionId == 0) {
             return;
         }
         String uri = null;
@@ -494,6 +755,10 @@ public final class AndroidHost {
 
     void onDestroy(boolean changingConfigurations, boolean nativeLaunchAttempted) {
         configurationChangeDestroy = changingConfigurations;
+        activityDestroyed = true;
+        removeAccessibilityListeners();
+        cancelAllPendingCanvasFrames();
+        destroyTrackedCanvasViews();
         if (hostFinished) {
             return;
         }
@@ -525,7 +790,7 @@ public final class AndroidHost {
     }
 
     private void onReadyOnUi() {
-        if (ready || hostFinished) {
+        if (ready || hostInactive()) {
             return;
         }
         ready = true;
@@ -563,6 +828,9 @@ public final class AndroidHost {
             return;
         }
         hostFinished = true;
+        removeAccessibilityListeners();
+        cancelAllPendingCanvasFrames();
+        destroyTrackedCanvasViews();
         Log.i(TAG, "RSFUSION_FINISH_HOST session=" + sessionId);
         if (content != null) {
             content.setTranslationY(0f);
@@ -577,7 +845,7 @@ public final class AndroidHost {
     private void captureSnapshotOnUi() {
         File written = null;
         try {
-            if (hostFinished) {
+            if (hostInactive()) {
                 Log.e(TAG, "RSFUSION_SNAPSHOT_FAILED host finished before capture");
                 return;
             }
@@ -922,8 +1190,10 @@ public final class AndroidHost {
             private void send(MotionEvent event, int mapped, int pointerIndex) {
                 float x = pointerIndex >= 0 ? event.getX(pointerIndex) : event.getX();
                 float y = pointerIndex >= 0 ? event.getY(pointerIndex) : event.getY();
+                long packedXY = ((long) Float.floatToRawIntBits(x) << 32)
+                        | (Float.floatToRawIntBits(y) & 0xffffffffL);
                 dispatchWidgetEvent(id, EVENT_TOUCH, mapped,
-                        Double.doubleToRawLongBits(x), y, null);
+                        packedXY, (double) event.getEventTime(), null);
             }
 
             @Override
@@ -1151,6 +1421,14 @@ public final class AndroidHost {
             if (focusedVirtualId != Integer.MIN_VALUE && !nodeExists(focusedVirtualId)) {
                 focusedVirtualId = Integer.MIN_VALUE;
             }
+        }
+
+        void clear() {
+            ids = new int[0];
+            labels = new String[0];
+            bounds = new int[0];
+            flags = new int[0];
+            focusedVirtualId = Integer.MIN_VALUE;
         }
 
         private int indexOf(int virtualId) {
@@ -1451,6 +1729,10 @@ public final class AndroidHost {
             provider.update(ids, labels, bounds, flags);
         }
 
+        void clear() {
+            provider.clear();
+        }
+
         @Override
         public AccessibilityNodeProvider getAccessibilityNodeProvider(View host) {
             return provider;
@@ -1477,16 +1759,34 @@ public final class AndroidHost {
     public void setVirtualAccessibilityNodes(View host, long widgetHandle,
                                              int[] ids, String[] labels,
                                              int[] bounds, int[] flags) {
-        if (host == null || hostFinished) {
+        if (host == null || hostInactive()) {
             return;
         }
-        VirtualAccessibilityDelegate delegate = ACCESSIBILITY_DELEGATES.get(host);
-        if (delegate == null) {
-            delegate = new VirtualAccessibilityDelegate(host, this, widgetHandle);
-            ACCESSIBILITY_DELEGATES.put(host, delegate);
-            host.setAccessibilityDelegate(delegate);
+        VirtualAccessibilityDelegate delegate;
+        synchronized (ACCESSIBILITY_DELEGATES) {
+            delegate = ACCESSIBILITY_DELEGATES.get(host);
+            if (delegate == null) {
+                delegate = new VirtualAccessibilityDelegate(host, this, widgetHandle);
+                ACCESSIBILITY_DELEGATES.put(host, delegate);
+                host.setAccessibilityDelegate(delegate);
+            }
         }
         delegate.update(ids, labels, bounds, flags);
+    }
+
+    /** Clear virtual accessibility node state and remove the delegate on service disable. */
+    public void clearVirtualAccessibilityNodes(View host) {
+        if (host == null) {
+            return;
+        }
+        VirtualAccessibilityDelegate delegate;
+        synchronized (ACCESSIBILITY_DELEGATES) {
+            delegate = ACCESSIBILITY_DELEGATES.remove(host);
+        }
+        if (delegate != null) {
+            delegate.clear();
+            host.setAccessibilityDelegate(null);
+        }
     }
 
     /**

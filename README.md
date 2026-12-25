@@ -121,7 +121,12 @@ Architecture:
   display list per repaint as a single `byte[]`; `NativeCanvasView` decodes and
   paints it locally on the Android `Canvas` (no per-primitive JNI calls).
   Geometry updates still touch only changed parts, with measurement and layout
-  caching on the Rust side.
+  caching on the Rust side. Grid frames are posted directly to the canvas view
+  and acknowledge once the frame traversal completes, so redraws coalesce to
+  the latest scroll state; table/tree cell markup parsing and `StaticLayout`s
+  are cached, and virtual accessibility nodes are only built and pushed while
+  an accessibility service is active (enabling one triggers an immediate
+  refresh).
 
 Build requirements:
 

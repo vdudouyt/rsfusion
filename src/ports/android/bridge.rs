@@ -23,7 +23,7 @@ use jni::{JNIEnv, JavaVM};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -41,6 +41,7 @@ pub(super) const EVENT_ACTIVITY_RESULT: i32 = 103;
 pub(super) const EVENT_DESTROY: i32 = 104;
 pub(super) const EVENT_CLEAR_KEYS: i32 = 105;
 pub(super) const EVENT_FOCUS_CHECK: i32 = 106;
+pub(super) const EVENT_ACCESSIBILITY_STATE: i32 = 107;
 
 pub(super) const EVENT_CLICKED: i32 = 1;
 pub(super) const EVENT_TEXT_CHANGED: i32 = 2;
@@ -76,6 +77,7 @@ pub(super) const EVENT_COMBO_SELECTED: i32 = 31;
 pub(super) const EVENT_GRID_SCROLL: i32 = 32;
 pub(super) const EVENT_A11Y_ACTION: i32 = 33;
 pub(super) const EVENT_CANVAS_FRAME_REJECTED: i32 = 34;
+pub(super) const EVENT_CANVAS_FRAME_DRAWN: i32 = 35;
 
 /// Events posted from the Java UI thread into the Rust core thread.
 #[derive(Debug)]
@@ -101,12 +103,15 @@ pub(super) enum NativeEvent {
     WindowResized(u64, i32, i32),
     ShortcutTriggered(u64, bool, String),
     Input(u64, crate::input::InputEvent),
-    Touch(u64, i32, f64, f64),
+    Touch(u64, i32, f64, f64, i64),
     GridAccessibility(u64, i32, i32),
     CanvasFrameRejected(u64, bool),
+    CanvasFrameDrawn(u64),
+    GridRetry(u64),
     EditorAction(u64, i32),
     OpenUrl(String),
     Resize,
+    AccessibilityStateChanged(bool),
 }
 
 pub(super) struct EventBatch {
@@ -353,6 +358,7 @@ pub(super) struct HostRuntime {
     pub(super) touch_slop_px: f32,
     pub(super) min_fling_velocity: f32,
     pub(super) max_fling_velocity: f32,
+    pub(super) accessibility_active: AtomicBool,
     measure_cache: Mutex<HashMap<u64, (i32, i32)>>,
     ui_tasks: Mutex<HashMap<u64, UiTask>>,
     next_task_id: AtomicU64,
@@ -811,7 +817,32 @@ impl HostRuntime {
         height: i32,
         data: Vec<u8>,
     ) -> Result<(), String> {
-        self.set_canvas_method(handle, width, height, data, "setCanvasPx")
+        let Some(view) = self.view_ref(handle) else {
+            return Err(format!("canvas view {handle} missing"));
+        };
+        self.java_call_core(|env, ui| {
+            let posted = local_frame(env, |env| -> Result<bool, String> {
+                let array = byte_array(env, &data)?;
+                ret_bool(call_method(
+                    env,
+                    ui,
+                    "dev/rsfusion/android/host/AndroidHost",
+                    "postCanvasFrame",
+                    "(Ldev/rsfusion/android/host/NativeCanvasView;II[B)Z",
+                    &[
+                        JValue::Object(view.as_obj()),
+                        JValue::Int(width),
+                        JValue::Int(height),
+                        JValue::Object(&array),
+                    ],
+                )?)
+            })?;
+            if posted {
+                Ok(())
+            } else {
+                Err("AndroidHost rejected canvas frame post".to_string())
+            }
+        })
     }
 
     fn set_canvas_method(
@@ -1233,6 +1264,17 @@ pub(super) fn init(env: &mut JNIEnv, activity_ui: &JObject) -> Result<u64, Strin
         "()Z",
         &[],
     )?)?;
+    let accessibility_active = local_frame(env, |env| -> Result<bool, String> {
+        ret_bool(call_method(
+            env,
+            activity_ui,
+            host_class,
+            "isAccessibilityActive",
+            "()Z",
+            &[],
+        )?)
+    })
+    .unwrap_or(false);
 
     let session = NEXT_SESSION.fetch_add(1, Ordering::SeqCst);
     let result = call_method(
@@ -1270,6 +1312,7 @@ pub(super) fn init(env: &mut JNIEnv, activity_ui: &JObject) -> Result<u64, Strin
         touch_slop_px,
         min_fling_velocity,
         max_fling_velocity,
+        accessibility_active: AtomicBool::new(accessibility_active),
         measure_cache: Mutex::new(HashMap::new()),
         ui_tasks: Mutex::new(HashMap::new()),
         next_task_id: AtomicU64::new(1),
@@ -1540,6 +1583,13 @@ fn dispatch_event(
             }
             return;
         }
+        EVENT_ACCESSIBILITY_STATE => {
+            let active = int_arg != 0;
+            host.accessibility_active.store(active, Ordering::Release);
+            host.shared
+                .push_event(NativeEvent::AccessibilityStateChanged(active));
+            return;
+        }
         EVENT_FOCUS_CHANGED => {
             if let Some(env) = env {
                 local_frame(env, |env| {
@@ -1560,10 +1610,12 @@ fn dispatch_event(
             return;
         }
         EVENT_TOUCH => {
-            let x = f64::from_bits(long_arg as u64);
-            let y = double_arg;
+            let packed = long_arg as u64;
+            let x = f32::from_bits((packed >> 32) as u32) as f64;
+            let y = f32::from_bits(packed as u32) as f64;
+            let time_ms = double_arg as i64;
             host.shared
-                .push_event(NativeEvent::Touch(handle, int_arg, x, y));
+                .push_event(NativeEvent::Touch(handle, int_arg, x, y, time_ms));
             return;
         }
         EVENT_A11Y_ACTION => {
@@ -1577,6 +1629,10 @@ fn dispatch_event(
         EVENT_CANVAS_FRAME_REJECTED => {
             host.shared
                 .push_event(NativeEvent::CanvasFrameRejected(handle, int_arg != 0));
+            return;
+        }
+        EVENT_CANVAS_FRAME_DRAWN => {
+            host.shared.push_event(NativeEvent::CanvasFrameDrawn(handle));
             return;
         }
         EVENT_EDITOR_ACTION => {

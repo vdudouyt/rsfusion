@@ -13,6 +13,7 @@ use crate::tree::{EltId, Event, WidgetKind};
 use crate::types::{PropKind, PropValue, QueryKind};
 use jni::objects::{GlobalRef, JValue};
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug)]
@@ -79,14 +80,14 @@ pub(in crate::ports::android) struct TouchState {
     pub fling_vx: f32,
     pub fling_vy: f32,
     pub fling_last: Option<Instant>,
-    pub samples: VecDeque<(Instant, f32, f32)>,
+    pub samples: VecDeque<(i64, f32, f32)>,
 }
 
 pub(in crate::ports::android) struct State {
     pub base: GridBase,
     pub columns: Vec<ColumnSpec>,
     pub display_columns: Vec<ColumnSpec>,
-    pub rows: Vec<Vec<String>>,
+    pub parsed_rows: Vec<Vec<CellMarkup>>,
     pub selection: Vec<usize>,
     pub row_bounds: Vec<RowBounds>,
     pub row_height_overrides: HashMap<usize, i32>,
@@ -101,6 +102,10 @@ pub(in crate::ports::android) struct State {
     pub no_selection: bool,
     pub cell_layer: GlobalRef,
     pub cell_layer_geom: (i32, i32, i32, i32),
+    pub frame_in_flight: bool,
+    pub frame_dirty: bool,
+    pub frame_reject_streak: u32,
+    pub frame_retry_scheduled: bool,
     pub touch: TouchState,
 }
 
@@ -110,7 +115,7 @@ impl State {
             base,
             columns: Vec::new(),
             display_columns: Vec::new(),
-            rows: Vec::new(),
+            parsed_rows: Vec::new(),
             selection: Vec::new(),
             row_bounds: Vec::new(),
             row_height_overrides: HashMap::new(),
@@ -125,6 +130,10 @@ impl State {
             no_selection: false,
             cell_layer,
             cell_layer_geom: (i32::MIN, i32::MIN, 0, 0),
+            frame_in_flight: false,
+            frame_dirty: false,
+            frame_reject_streak: 0,
+            frame_retry_scheduled: false,
             touch: TouchState::default(),
         }
     }
@@ -476,26 +485,26 @@ pub(in crate::ports::android) fn apply(
             }
             state.base.icons = decoded_icons;
             grid::sync_sent_images_with_icons(&mut state.base);
-            state.rows.clear();
-            for row in rows {
-                state.rows.push(row.clone());
-            }
+            state.parsed_rows.clear();
             state.row_height_overrides.clear();
-            for row_index in 0..state.rows.len() {
+            for (row_index, row) in rows.iter().enumerate() {
+                let mut parsed_row = Vec::with_capacity(row.len());
                 let mut height = None;
-                for raw in &state.rows[row_index] {
+                for raw in row {
                     let markup = CellMarkup::parse(raw);
                     if markup.rowheight.is_some() {
                         height = markup.rowheight;
                     }
+                    parsed_row.push(markup);
                 }
                 if let Some(height) = height {
                     state.row_height_overrides.insert(row_index, height);
                 }
+                state.parsed_rows.push(parsed_row);
             }
             state
                 .selection
-                .retain(|row| *row < state.rows.len());
+                .retain(|row| *row < state.parsed_rows.len());
             relayout(backend, id);
             true
         }
@@ -592,7 +601,7 @@ fn effective_columns(state: &State) -> Vec<ColumnSpec> {
         return state.columns.clone();
     }
     let mut count = 0usize;
-    for row in &state.rows {
+    for row in &state.parsed_rows {
         count = count.max(row.len());
     }
     for cell in state.cell_widgets.values() {
@@ -722,9 +731,9 @@ fn relayout(backend: &mut AndroidBackend, id: EltId) {
     } else {
         0
     };
-    let mut row_bounds = Vec::with_capacity(state.rows.len());
+    let mut row_bounds = Vec::with_capacity(state.parsed_rows.len());
     let mut y = header_height as i64;
-    for row in 0..state.rows.len() {
+    for row in 0..state.parsed_rows.len() {
         let bounds = RowBounds {
             top: sat_nonnegative(y),
             height: row_height_px(state, row, density),
@@ -759,6 +768,13 @@ fn column_left(widths: &[i32], column: i32) -> i32 {
 }
 
 fn update_cell_widgets(backend: &mut AndroidBackend, id: EltId, _full_layout: bool) {
+    if backend
+        .tables
+        .get(&id)
+        .map_or(true, |state| state.cell_widgets.is_empty())
+    {
+        return;
+    }
     let Some(host) = backend.host.clone() else {
         return;
     };
@@ -1030,14 +1046,25 @@ fn table_accessibility_nodes(
     };
     let enabled = base.enabled;
     let base_flags = if enabled { grid::A11Y_FLAG_ENABLED } else { 0 };
+    let cell_lookup: HashMap<(i32, i32), EltId> = if state.cell_widgets.is_empty() {
+        HashMap::new()
+    } else {
+        state
+            .cell_widgets
+            .values()
+            .filter(|cell| cell.row >= 0 && cell.column >= 0)
+            .map(|cell| ((cell.row, cell.column), cell.child_id))
+            .collect()
+    };
     let mut nodes = Vec::new();
     if state.header_visible && header_height > 0 {
         let mut x = 0i32;
         for (column, spec) in state.display_columns.iter().enumerate() {
             let width = state.widths.get(column).copied().unwrap_or(0).max(0);
             if width > 0 {
+                let doc_right = sat_add(x, width);
                 let left = sat_add(x, -base.scroll_x);
-                let right = sat_add(left, width);
+                let right = sat_add(doc_right, -base.scroll_x);
                 let vis_left = left.max(0);
                 let vis_right = right.min(view_w);
                 if vis_right > vis_left {
@@ -1057,7 +1084,7 @@ fn table_accessibility_nodes(
                         base_flags | grid::A11Y_FLAG_CLICKABLE,
                     ));
                 }
-                x = right;
+                x = doc_right;
             }
         }
     }
@@ -1078,28 +1105,23 @@ fn table_accessibility_nodes(
         }
         let width = state.doc_width.min(view_w).max(1);
         let mut description = format!("Row {}", row + 1);
-        let cells = state.rows.get(row);
+        let parsed_row = state.parsed_rows.get(row);
         let mut content = String::new();
         for column in 0..state.display_columns.len() {
-            let widget_text = state
-                .cell_widgets
-                .values()
-                .find(|cell| cell.row == row as i32 && cell.column == column as i32)
-                .map(|cell| describe_cell_widget(widget_states, kinds, cell.child_id))
+            let widget_text = cell_lookup
+                .get(&(row as i32, column as i32))
+                .map(|child_id| describe_cell_widget(widget_states, kinds, *child_id))
                 .unwrap_or_default();
             let text = if !widget_text.trim().is_empty() {
                 widget_text.trim().to_string()
-            } else {
-                let raw = cells
-                    .and_then(|c| c.get(column))
-                    .map(String::as_str)
-                    .unwrap_or("");
-                let markup = CellMarkup::parse(raw);
+            } else if let Some(markup) = parsed_row.and_then(|cells| cells.get(column)) {
                 if let Some(progress) = markup.progress {
                     format!("{}%", (progress as f32 / 10.0).round() as i32)
                 } else {
                     markup.text.trim().to_string()
                 }
+            } else {
+                String::new()
             };
             if !text.is_empty() {
                 if !content.is_empty() {
@@ -1122,6 +1144,14 @@ fn table_accessibility_nodes(
 }
 
 fn redraw(backend: &mut AndroidBackend, id: EltId) {
+    if let Some(state) = backend.tables.get_mut(&id) {
+        if state.frame_in_flight {
+            state.frame_dirty = true;
+            return;
+        }
+    } else {
+        return;
+    }
     let Some(host) = backend.host.clone() else {
         return;
     };
@@ -1145,6 +1175,17 @@ fn redraw(backend: &mut AndroidBackend, id: EltId) {
         let line_color = base.grid_line_color(&theme);
         let default_fg = base.grid_text_color(&theme);
 
+        let cell_lookup: HashMap<(i32, i32), EltId> = if state.cell_widgets.is_empty() {
+            HashMap::new()
+        } else {
+            state
+                .cell_widgets
+                .values()
+                .filter(|cell| cell.row >= 0 && cell.column >= 0)
+                .map(|cell| ((cell.row, cell.column), cell.child_id))
+                .collect()
+        };
+        let empty_markup = CellMarkup::default();
         for (row, bounds) in state.row_bounds.iter().enumerate() {
             let row_bottom = sat_add(bounds.top, bounds.height);
             if bounds.height <= 0 || row_bottom < view_top || bounds.top > view_bottom {
@@ -1160,7 +1201,7 @@ fn redraw(backend: &mut AndroidBackend, id: EltId) {
                     base.selection_color(&theme),
                 );
             }
-            let cells = state.rows.get(row);
+            let parsed_cells = state.parsed_rows.get(row);
             let mut x = 0i32;
             for column in 0..state.display_columns.len() {
                 let column_width = state
@@ -1172,18 +1213,10 @@ fn redraw(backend: &mut AndroidBackend, id: EltId) {
                 if column_width <= 0 {
                     continue;
                 }
-                let raw = cells
-                    .and_then(|r| r.get(column))
-                    .map(String::as_str)
-                    .unwrap_or("");
-                let mut markup = CellMarkup::parse(raw);
-                let has_widget = state
-                    .cell_widgets
-                    .values()
-                    .any(|cell| cell.row == row as i32 && cell.column == column as i32);
-                if has_widget {
-                    markup.text.clear();
-                }
+                let markup = parsed_cells
+                    .and_then(|cells| cells.get(column))
+                    .unwrap_or(&empty_markup);
+                let has_widget = cell_lookup.contains_key(&(row as i32, column as i32));
                 let spec = &state.display_columns[column];
                 base.draw_cell_markup(
                     &mut canvas,
@@ -1193,12 +1226,12 @@ fn redraw(backend: &mut AndroidBackend, id: EltId) {
                     (bounds.top - base.scroll_y) as f32,
                     column_width as f32,
                     bounds.height as f32,
-                    &markup,
+                    markup,
                     spec.align,
                     state.word_wrap,
                     0.0,
                     default_fg,
-                    false,
+                    has_widget,
                 );
                 let column_right = sat_add(x, column_width);
                 if state.show_grid
@@ -1295,13 +1328,15 @@ fn redraw(backend: &mut AndroidBackend, id: EltId) {
         }
 
         base.draw_scrollbars(&mut canvas, &theme, density);
-        let nodes = table_accessibility_nodes(
-            &backend.widget_states,
-            &backend.kinds,
-            state,
-            density,
-        );
-        grid::update_accessibility(&host, base.handle, base, &nodes);
+        if host.accessibility_active.load(Ordering::Relaxed) {
+            let nodes = table_accessibility_nodes(
+                &backend.widget_states,
+                &backend.kinds,
+                state,
+                density,
+            );
+            grid::update_accessibility(&host, base.handle, base, &nodes);
+        }
         let canvas_handle = base.canvas_handle;
         let encoded = canvas.encode(&base.sent_images);
         (canvas_handle, width, height, encoded)
@@ -1312,6 +1347,8 @@ fn redraw(backend: &mut AndroidBackend, id: EltId) {
             match host.set_canvas_px(canvas_handle, width, height, data) {
                 Ok(()) => {
                     if let Some(state) = backend.tables.get_mut(&id) {
+                        state.frame_in_flight = true;
+                        state.frame_dirty = false;
                         for (key, w, h) in newly_sent {
                             state.base.sent_images.insert(key, (w, h));
                         }
@@ -1324,15 +1361,113 @@ fn redraw(backend: &mut AndroidBackend, id: EltId) {
     }
 }
 
-pub(in crate::ports::android) fn clear_sent_images(backend: &mut AndroidBackend, id: EltId) {
-    if let Some(state) = backend.tables.get_mut(&id) {
+pub(in crate::ports::android) fn on_frame_rejected(
+    backend: &mut AndroidBackend,
+    id: EltId,
+    cache_miss: bool,
+) {
+    const MAX_RETRIES: u32 = 3;
+    let Some(host) = backend.host.clone() else {
+        return;
+    };
+    let (retry_now, retry_delay, handle) = {
+        let Some(state) = backend.tables.get_mut(&id) else {
+            return;
+        };
+        state.frame_in_flight = false;
+        state.frame_dirty = true;
         state.base.sent_images.clear();
+        let handle = state.base.handle;
+        if cache_miss {
+            state.frame_reject_streak = 0;
+            (true, 0i64, handle)
+        } else if state.frame_retry_scheduled {
+            (false, 0i64, handle)
+        } else {
+            state.frame_reject_streak = state.frame_reject_streak.saturating_add(1);
+            if state.frame_reject_streak <= MAX_RETRIES {
+                let delay = match state.frame_reject_streak {
+                    1 => 100,
+                    2 => 500,
+                    _ => 2000,
+                };
+                state.frame_retry_scheduled = true;
+                (false, delay, handle)
+            } else {
+                (false, 0i64, handle)
+            }
+        }
+    };
+    if retry_now {
+        redraw(backend, id);
+    } else if retry_delay > 0 {
+        let scheduled = host
+            .post_ui_delayed(retry_delay, move |_env, host| {
+                host.shared
+                    .push_event(super::super::bridge::NativeEvent::GridRetry(handle));
+                Ok(())
+            })
+            .is_ok();
+        if !scheduled {
+            if let Some(state) = backend.tables.get_mut(&id) {
+                state.frame_retry_scheduled = false;
+            }
+        }
     }
 }
 
-pub(in crate::ports::android) fn resend_images(backend: &mut AndroidBackend, id: EltId) {
-    clear_sent_images(backend, id);
-    redraw(backend, id);
+pub(in crate::ports::android) fn retry_redraw(backend: &mut AndroidBackend, id: EltId) {
+    let should_redraw = {
+        let Some(state) = backend.tables.get_mut(&id) else {
+            return;
+        };
+        state.frame_retry_scheduled = false;
+        state.frame_dirty && !state.frame_in_flight
+    };
+    if should_redraw {
+        redraw(backend, id);
+    }
+}
+
+pub(in crate::ports::android) fn on_frame_drawn(backend: &mut AndroidBackend, id: EltId) {
+    let dirty = {
+        let Some(state) = backend.tables.get_mut(&id) else {
+            return;
+        };
+        if !state.frame_in_flight {
+            return;
+        }
+        state.frame_in_flight = false;
+        state.frame_reject_streak = 0;
+        let dirty = state.frame_dirty;
+        state.frame_dirty = false;
+        dirty
+    };
+    if dirty {
+        redraw(backend, id);
+    }
+}
+
+pub(in crate::ports::android) fn refresh_accessibility(backend: &mut AndroidBackend, id: EltId) {
+    let Some(host) = backend.host.clone() else {
+        return;
+    };
+    let density = backend.density;
+    let Some(state) = backend.tables.get(&id) else {
+        return;
+    };
+    let nodes = table_accessibility_nodes(&backend.widget_states, &backend.kinds, state, density);
+    grid::update_accessibility(&host, state.base.handle, &state.base, &nodes);
+}
+
+pub(in crate::ports::android) fn clear_accessibility(backend: &mut AndroidBackend, id: EltId) {
+    let Some(host) = backend.host.clone() else {
+        return;
+    };
+    let Some(handle) = backend.tables.get(&id).map(|state| state.base.handle) else {
+        return;
+    };
+    grid::clear_accessibility(&host, handle);
 }
 
 fn header_column_at(state: &State, doc_x: i32) -> i32 {
@@ -1383,7 +1518,7 @@ fn apply_selection_for_tap(backend: &mut AndroidBackend, id: EltId, row: usize) 
     let Some(state) = backend.tables.get_mut(&id) else {
         return;
     };
-    if row >= state.rows.len() || state.no_selection {
+    if row >= state.parsed_rows.len() || state.no_selection {
         return;
     }
     if state.selection.len() == 1 && state.selection[0] == row {
@@ -1399,7 +1534,7 @@ fn emit_table_single_tap(backend: &mut AndroidBackend, id: EltId, row: i32) {
     let valid = backend
         .tables
         .get(&id)
-        .is_some_and(|state| row >= 0 && (row as usize) < state.rows.len());
+        .is_some_and(|state| row >= 0 && (row as usize) < state.parsed_rows.len());
     if !valid {
         return;
     }
@@ -1443,7 +1578,7 @@ fn handle_table_row_tap(
     let valid = backend
         .tables
         .get(&id)
-        .is_some_and(|state| (row as usize) < state.rows.len());
+        .is_some_and(|state| (row as usize) < state.parsed_rows.len());
     if !valid {
         flush_pending_single_tap(backend, id);
         return;
@@ -1485,7 +1620,7 @@ fn handle_table_row_tap(
         let Some(state) = backend.tables.get_mut(&id) else {
             return;
         };
-        if row as usize >= state.rows.len() {
+        if row as usize >= state.parsed_rows.len() {
             return;
         }
         let generation = state.touch.single_generation.wrapping_add(1);
@@ -1512,17 +1647,22 @@ fn handle_table_row_tap(
                 98,
                 generation as f64,
                 0.0,
+                0,
             ));
             Ok(())
         });
     }
 }
 
-fn record_touch_sample(touch: &mut TouchState, x: f32, y: f32) {
-    let now = Instant::now();
-    touch.samples.push_back((now, x, y));
+fn record_touch_sample(touch: &mut TouchState, x: f32, y: f32, time_ms: i64) {
+    if let Some((prev_t, _, _)) = touch.samples.back().copied() {
+        if time_ms.saturating_sub(prev_t) > 40 {
+            touch.samples.clear();
+        }
+    }
+    touch.samples.push_back((time_ms, x, y));
     while let Some((when, _, _)) = touch.samples.front().copied() {
-        if now.duration_since(when) > Duration::from_millis(160) {
+        if time_ms.saturating_sub(when) > 100 {
             touch.samples.pop_front();
         } else {
             break;
@@ -1534,13 +1674,21 @@ fn record_touch_sample(touch: &mut TouchState, x: f32, y: f32) {
 }
 
 fn touch_velocity(touch: &TouchState) -> (f32, f32) {
-    let Some((first_t, first_x, first_y)) = touch.samples.front().copied() else {
-        return (0.0, 0.0);
-    };
     let Some((last_t, last_x, last_y)) = touch.samples.back().copied() else {
         return (0.0, 0.0);
     };
-    let dt = last_t.duration_since(first_t).as_secs_f32();
+    let Some((prev_t, _, _)) = touch.samples.iter().rev().nth(1).copied() else {
+        return (0.0, 0.0);
+    };
+    // Match Android VelocityTracker's stopped-pointer guard: sparse input
+    // batches on a slow frame interval should not turn into a fling.
+    if last_t.saturating_sub(prev_t) > 40 {
+        return (0.0, 0.0);
+    }
+    let Some((first_t, first_x, first_y)) = touch.samples.front().copied() else {
+        return (0.0, 0.0);
+    };
+    let dt = (last_t - first_t) as f32 / 1000.0;
     if dt <= 0.0001 {
         return (0.0, 0.0);
     }
@@ -1561,6 +1709,7 @@ fn schedule_fling_tick(host: &HostRuntime, handle: u64, generation: u64) {
                 97,
                 generation as f64,
                 0.0,
+                0,
             ));
         Ok(())
     });
@@ -1615,7 +1764,7 @@ fn handle_fling_tick(backend: &mut AndroidBackend, id: EltId, generation: u64) {
             .fling_last
             .map(|last| now.duration_since(last).as_secs_f32())
             .unwrap_or(0.016)
-            .clamp(0.0, 0.05);
+            .clamp(0.0, 0.5);
         state.touch.fling_last = Some(now);
         let dx = state.touch.fling_vx * dt;
         let dy = state.touch.fling_vy * dt;
@@ -1763,7 +1912,7 @@ pub(in crate::ports::android) fn handle_accessibility_action(
         let valid = backend
             .tables
             .get(&id)
-            .is_some_and(|state| (virtual_id as usize) < state.rows.len());
+            .is_some_and(|state| (virtual_id as usize) < state.parsed_rows.len());
         if valid {
             let row = virtual_id as usize;
             backend.fire_event(id, Event::RowClicked(row));
@@ -1778,6 +1927,7 @@ pub(in crate::ports::android) fn handle_touch(
     action: i32,
     x: f64,
     y: f64,
+    time_ms: i64,
 ) {
     let density = backend.density;
     let x_raw = x;
@@ -1868,7 +2018,7 @@ pub(in crate::ports::android) fn handle_touch(
                 state.touch.long_press_fired = false;
                 state.touch.header_touch = header_height > 0 && y < header_height as f32;
                 state.touch.samples.clear();
-                record_touch_sample(&mut state.touch, x, y);
+                record_touch_sample(&mut state.touch, x, y, time_ms);
                 (state.base.handle, generation)
             };
             if handle != 0 {
@@ -1879,6 +2029,7 @@ pub(in crate::ports::android) fn handle_touch(
                         99,
                         generation as f64,
                         0.0,
+                        0,
                     ));
                     Ok(())
                 });
@@ -1895,7 +2046,7 @@ pub(in crate::ports::android) fn handle_touch(
                 if !state.touch.active {
                     return;
                 }
-                record_touch_sample(&mut state.touch, x, y);
+                record_touch_sample(&mut state.touch, x, y, time_ms);
                 let dx_abs = (x - state.touch.down_x).abs();
                 let dy_abs = (y - state.touch.down_y).abs();
                 let slop = host.touch_slop_px.max(1.0);
@@ -1943,7 +2094,7 @@ pub(in crate::ports::android) fn handle_touch(
                 state.touch.last_x = x;
                 state.touch.last_y = y;
                 state.touch.samples.clear();
-                record_touch_sample(&mut state.touch, x, y);
+                record_touch_sample(&mut state.touch, x, y, time_ms);
             }
         }
         99 => {
@@ -1969,7 +2120,7 @@ pub(in crate::ports::android) fn handle_touch(
                     (
                         state.base.scroll_x,
                         state.base.scroll_y,
-                        state.rows.len(),
+                        state.parsed_rows.len(),
                         state.touch.down_x,
                         state.touch.down_y,
                     ),
@@ -1992,7 +2143,7 @@ pub(in crate::ports::android) fn handle_touch(
                 let Some(state) = backend.tables.get(&id) else {
                     return;
                 };
-                ((row as usize) < state.rows.len()).then_some(row as usize)
+                ((row as usize) < state.parsed_rows.len()).then_some(row as usize)
             } else {
                 None
             };
@@ -2025,7 +2176,7 @@ pub(in crate::ports::android) fn handle_touch(
                     return;
                 }
                 if action == 1 {
-                    record_touch_sample(&mut state.touch, x, y);
+                    record_touch_sample(&mut state.touch, x, y, time_ms);
                 }
                 let velocity = touch_velocity(&state.touch);
                 let values = (

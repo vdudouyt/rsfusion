@@ -13,6 +13,7 @@ use super::grid_canvas::GridCanvas;
 use crate::canvas::RgbaImage;
 use jni::objects::{JObject, JValue};
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 
 pub(super) const HEADER_HEIGHT_DP: f32 = 34.0;
 pub(super) const CELL_FONT_SP: i32 = 15;
@@ -302,7 +303,7 @@ impl GridBase {
 
     pub(super) fn draw_scrollbars(
         &self,
-        canvas: &mut GridCanvas,
+        canvas: &mut GridCanvas<'_>,
         theme: &AndroidTheme,
         density: f32,
     ) {
@@ -356,16 +357,16 @@ impl GridBase {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn draw_cell_markup(
+    pub(super) fn draw_cell_markup<'a>(
         &self,
-        canvas: &mut GridCanvas,
+        canvas: &mut GridCanvas<'a>,
         theme: &AndroidTheme,
         density: f32,
         left: f32,
         top: f32,
         width: f32,
         height: f32,
-        markup: &CellMarkup,
+        markup: &'a CellMarkup,
         default_align: i32,
         wrap: bool,
         indent_px: f32,
@@ -518,7 +519,7 @@ pub(super) fn update_accessibility(
     base: &GridBase,
     nodes: &[(i32, String, i32, i32, i32, i32, i32)],
 ) {
-    if grid_handle == 0 {
+    if grid_handle == 0 || !host.accessibility_active.load(Ordering::Relaxed) {
         return;
     }
     let host_flags = base.accessibility_host_flags();
@@ -561,6 +562,27 @@ pub(super) fn update_accessibility(
                 JValue::Object(&bounds_arr),
                 JValue::Object(&flags_arr),
             ],
+        )?;
+        ret_void(result)
+    });
+}
+
+/// Remove virtual accessibility metadata from a grid host when accessibility is disabled.
+pub(super) fn clear_accessibility(host: &HostRuntime, grid_handle: u64) {
+    if grid_handle == 0 {
+        return;
+    }
+    let Some(root_view) = host.view_ref(grid_handle) else {
+        return;
+    };
+    let _ = host.post_ui(move |env, host| {
+        let result = call_method(
+            env,
+            host.ui.as_obj(),
+            "dev/rsfusion/android/host/AndroidHost",
+            "clearVirtualAccessibilityNodes",
+            "(Landroid/view/View;)V",
+            &[JValue::Object(root_view.as_obj())],
         )?;
         ret_void(result)
     });

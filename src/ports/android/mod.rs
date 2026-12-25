@@ -20,14 +20,15 @@
 //! Java host reports at startup.
 //!
 //! Panic safety: every event handler invocation is wrapped in
-//! `panic_guard::catch_handler`; exported JNI entry points live in the harness
-//! and have the same guards. No Rust panic may unwind across JNI.
+//! `panic_guard::catch_handler`; exported JNI entry points in `entry` have the
+//! same guards. No Rust panic may unwind across JNI.
 
 mod android_api;
 mod bridge;
 mod chrome;
 mod dialogs;
 mod dialogs_ui;
+mod entry;
 mod jni_support;
 mod runtime;
 mod support;
@@ -89,47 +90,6 @@ fn android_font_metrics(font: &FontSpec) -> FontMetrics {
     }
     FontMetrics::fallback(font)
 }
-
-/// Initialize the JNI bridge from the harness's fixed `nativeStart` export.
-/// Called on the Java UI thread before the Rust core thread is spawned. Returns
-/// the fresh session id that binds this host to one core run.
-pub fn init_bridge(env: &mut jni::JNIEnv<'_>, ui: &jni::objects::JObject<'_>) -> Result<u64, String> {
-    bridge::init(env, ui)
-}
-
-/// Bind the calling Rust core thread to the host session returned by
-/// [`init_bridge`]. Called by the harness before the example's `main()`.
-pub fn enter_core_session(session: u64) { bridge::set_core_session(session); }
-
-/// Java content-area resize callback entry point (non-blocking, session-bound).
-pub fn handle_content_resized(session: u64, width: i32, height: i32) {
-    bridge::handle_content_resized(session, width, height);
-}
-
-/// General Java widget-event callback entry point (non-blocking, session-bound).
-/// `code` is the stable event-kind ABI shared with `AndroidHost.java`.
-#[allow(clippy::too_many_arguments)]
-pub fn handle_event(session: u64, handle: u64, code: i32, int_arg: i32, long_arg: i64, double_arg: f64,
-    text: Option<String>) {
-    bridge::handle_event(session, handle, code, int_arg, long_arg, double_arg, text);
-}
-
-/// Variant used by the bundled harness that reuses the nativeOnEvent JNIEnv
-/// instead of re-attaching/re-fetching it on every UI event.
-#[allow(clippy::too_many_arguments)]
-pub fn handle_event_with_env(env: &mut jni::JNIEnv<'_>, session: u64, handle: u64, code: i32, int_arg: i32,
-    long_arg: i64, double_arg: f64, text: Option<String>) {
-    bridge::handle_event_with_env(env, session, handle, code, int_arg, long_arg, double_arg, text);
-}
-
-/// Ask the matching Android backend session to stop (snapshot completion /
-/// Activity teardown). Safe to call from any thread; stale sessions are ignored.
-pub fn request_quit(session: u64) { bridge::request_quit_from_java(session); }
-
-/// Clean up a host session when its core thread exits (normal return or caught
-/// panic), scheduling idempotent Java host teardown/finish and releasing the
-/// runtime/GlobalRef.
-pub fn session_finished(session: u64) { bridge::finish_session(session); }
 
 /// Log a diagnostic line with the shared `rsfusion` logcat tag.
 pub fn log_info(message: &str) { support::log_info(message); }

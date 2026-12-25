@@ -278,6 +278,16 @@ public final class AndroidHost {
         return snapshotName != null;
     }
 
+    public String getFilesDirPath() {
+        File files = activity.getFilesDir();
+        return files == null ? null : files.getAbsolutePath();
+    }
+
+    public String getCacheDirPath() {
+        File cache = activity.getCacheDir();
+        return cache == null ? null : cache.getAbsolutePath();
+    }
+
     public void setSessionId(long id) {
         this.sessionId = id;
     }

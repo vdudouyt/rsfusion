@@ -909,12 +909,6 @@ fn parse_wheel(text: Option<&str>, x: i32, y: i32) -> crate::input::InputEvent {
     }
 }
 
-pub(super) fn handle_event(session: u64, handle: u64, code: i32, int_arg: i32, long_arg: i64, double_arg: f64,
-    text: Option<String>) {
-    guard_some!(host = active_runtime_for_callback(session));
-    dispatch_event(None, &host, handle, code, int_arg, long_arg, double_arg, text);
-}
-
 pub(super) fn handle_event_with_env(env: &mut JNIEnv, session: u64, handle: u64, code: i32, int_arg: i32, long_arg: i64,
     double_arg: f64, text: Option<String>) {
     guard_some!(host = active_runtime_for_callback(session));

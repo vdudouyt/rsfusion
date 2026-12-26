@@ -17,6 +17,7 @@
 #include <gdk/gdkkeysyms.h>
 #include <pango/pangocairo.h>
 #include <cairo.h>
+#include <math.h>
 #include <string.h>
 #include <stdlib.h>
 
@@ -2246,10 +2247,10 @@ int rsf_gtk_table_viewport_width(GtkWidget *scrolled, GtkWidget *tree) {
     }
     if (need_vbar && vbar != NULL) {
         int vw = gtk_widget_get_allocated_width(vbar);
-        GtkRequisition min, nat;
-        gtk_widget_get_preferred_width(vbar, &min, &nat);
-        if (min.width > vw) vw = min.width;
-        if (nat.width > vw) vw = nat.width;
+        int min_w = 0, nat_w = 0;
+        gtk_widget_get_preferred_width(vbar, &min_w, &nat_w);
+        if (min_w > vw) vw = min_w;
+        if (nat_w > vw) vw = nat_w;
         if (vw > 0) avail -= vw;
     }
     /* GtkTreeView's horizontal adjustment reports one extra pixel over the

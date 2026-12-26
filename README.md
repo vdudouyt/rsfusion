@@ -7,8 +7,20 @@ A XUL-like native look and feel reactive UI framework
 * Uses real native widgets for rendering
 * Compact, declarative XML-like DSL inspired by XUL
 * Angular-like 2-way data binding, following the **MVVC** pattern
-* Supports Windows, Linux (through the minimal subset of Qt5) and macOS
+* Supports Windows, Linux (GTK3, with a minimal subset of Qt5 as fallback) and macOS
 * Small binary footprint
+
+## Linux backend
+
+The Linux port uses native GTK3 by default and falls back to a minimal Qt5
+backend when GTK3 is not available. Force a backend with
+`RSFUSION_LINUX_BACKEND=gtk3` or `RSFUSION_LINUX_BACKEND=qt5`; an explicitly
+requested toolkit that is missing fails the build clearly. See
+[`docs/handbook.md`](docs/handbook.md#linux-backend-notes-gtk3-primary-qt5-fallback)
+for the GTK3 widget mapping, standard dialogs/progress pumping, theme and
+colour resolution, self-drawn input/IME notes, shortcut/menu/toolbar/tray
+behaviour, and known limitations (snapshot capture is X11-only and tray icons
+are limited on Wayland).
 
 ## Getting started
 Add rsfusion into your project:

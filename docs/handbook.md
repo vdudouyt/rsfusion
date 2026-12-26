@@ -3,7 +3,7 @@
 RSFusion is a **native look-and-feel** reactive GUI framework for Rust.
 For defining the views, it puts an emphasis on the compact XUL-inspired XML dialect - so think of it like a statically-typed compiled dialect of XUL with Angular-like data binding capabilities.
 
-When rendering the widgets, it **actually** uses the underlying OS libraries instead of mocking them: [WinAPI](https://crates.io/crates/winapi) on Windows, [AppKit](https://crates.io/crates/objc2-app-kit) on macOS, and a minimal subset of Qt5 on Linux (which we consider a **lingua franca** tookit of the Linux world UIs, among with GTK).
+When rendering the widgets, it **actually** uses the underlying OS libraries instead of mocking them: [WinAPI](https://crates.io/crates/winapi) on Windows, [AppKit](https://crates.io/crates/objc2-app-kit) on macOS, and native GTK3 on Linux (with a minimal subset of Qt5 as a fallback). The GTK3 backend is preferred when both toolkits are available; set `RSFUSION_LINUX_BACKEND=gtk3` or `RSFUSION_LINUX_BACKEND=qt5` at build time to force one.
 
 ## Getting started
 
@@ -150,7 +150,7 @@ fn main() {
     rsfusion::runner::run(app);
 }
 ```
-As soon as the messages arrive, ``onmessage`` will be called and any requested UI propagations will be handled afterwards.
+Messages are delivered on a `Tick` to the tree that owns the receiver once its controller state is not borrowed (and, for the main view, once the event loop has started): a message queued before or during `oninit` is handled after `oninit` completes; a main-view message sent while a custom modal dialog is open is handled after the dialog closes, while the dialog's own messages are delivered live when its state is not borrowed. Any requested UI propagations are handled afterwards.
 
 * Although **RSFusion** is synchronous by design, don't worry about calling tx.send() from asynchronous runtimes like [tokio](https://crates.io/crates/tokio) as it shouldn't be IO-bound in any way
 * For sending messages from UI thread (the opposite operation), use any channel flavor which is convenient for you. It can be std::sync::mpsc, tokio::sync::mpsc, or whatever else.
@@ -232,6 +232,134 @@ all.
 
 ---
 
+## Linux backend notes (GTK3 primary, Qt5 fallback)
+
+On Linux the build script prefers GTK3 (pkg-config `gtk+-3.0`) and falls back
+to the minimal Qt5 backend when GTK3 is not installed, then to the headless
+dummy backend. Set `RSFUSION_LINUX_BACKEND=gtk3` or
+`RSFUSION_LINUX_BACKEND=qt5` to force a backend; an explicitly requested
+missing toolkit is a clear build error rather than a silent fallback. Toolchain
+overrides follow Cargo conventions: target-specific
+`CC_<target>`/`CXX_<target>`/`AR_<target>`/`LD_<target>`/`WINDRES_<target>`
+take precedence over host variables, and multi-word `CC`/`CXX`/`AR`/`LD`/
+`WINDRES`/`PKG_CONFIG` values plus quoted pkg-config flags are split correctly
+(the Win32 manifest tool lookups use the same splitting path).
+
+### GTK3 widget mapping
+
+| RSFusion | GTK3 widget | Qt5 fallback |
+|---|---|---|
+| `Window` / `MainWindow` | `GtkWindow` + `RsfFixed` content container (+ native menu/toolbar/tray chrome) | `QMainWindow` / `QDialog` |
+| `Text` | `GtkLabel` | `QLabel` |
+| `Button` | `GtkButton` | `QPushButton` |
+| `CheckBox` / `RadioButton` | `GtkCheckButton` / `GtkRadioButton` (manual grouping) | `QCheckBox` / `QRadioButton` |
+| `TextField` / `TextArea` / `RichTextArea` | `GtkEntry` / `GtkTextView` / tagged `GtkTextView` in `GtkScrolledWindow` | `QLineEdit` / `QPlainTextEdit` / `QTextEdit` |
+| `ComboBox` / `ListBox` | `GtkComboBoxText` / `GtkTreeView` + `GtkListStore` | `QComboBox` / `QListWidget` |
+| `Slider` / `SpinBox` / `DoubleSpinBox` / `ScrollBar` | `GtkScale` / `GtkSpinButton` / `GtkSpinButton` / `GtkScrollbar` | corresponding Qt widgets |
+| `ProgressBar` / `DatePicker` / `TimePicker` | `GtkProgressBar` / `GtkEntry`+`GtkMenuButton` calendar / `GtkEntry` | `QProgressBar` / `QDateEdit` / `QTimeEdit` |
+| `Table` / `Tree` | `GtkTreeView` in `GtkScrolledWindow` + `RsfClipFixed` overlay for cell widgets | `QTableWidget` / `QTreeWidget` |
+| `Splitter` | custom `RsfSplitter` (arbitrary panes, pane-owned `RsfFixed` hosts) | `QSplitter` |
+| `TabBar` / `TabBox` | `GtkNotebook` | `QTabBar` |
+| `GroupBox` / `HLine` / `VLine` | `GtkFrame` / `GtkSeparator` | `QGroupBox` / `QFrame` |
+| `MenuBar` / `Menu` / `MenuItem` | `GtkMenuBar` / `GtkMenu` / `GtkMenuItem`/`GtkCheckMenuItem` | `QMenuBar` / `QMenu` / `QAction` |
+| `ToolBar` | `GtkToolbar` with `GtkToolButton`/`GtkToggleToolButton` | `QToolBar` |
+| `TrayIcon` | deprecated `GtkStatusIcon` (X11 tray/status area; limited on Wayland) | `QSystemTrayIcon` |
+| `Image` / `Hyperlink` | `GtkEventBox` with `GtkImage`/`GtkLabel` / `GtkLinkButton` | `QLabel` |
+| `SelfDrawn` | `GtkDrawingArea` + Cairo + `GtkIMContextSimple` | custom `QWidget` |
+
+### Standard dialogs on GTK3
+
+Message boxes use `GtkMessageDialog`; file/directory choosers use
+`GtkFileChooserDialog`; colour/font pickers use `GtkColorChooserDialog` /
+`GtkFontChooserDialog` (with Enter accepting the default and Escape/WM close
+cancelling); numeric/text/item inputs and the progress window are custom
+`GtkDialog`/`GtkWindow` instances with transient parent + modal/destroy-with-
+parent wiring. All blocking loops pump `Event::Tick` and check application
+quit; snapshot mode skips dialogs. Custom modal views (`run_dialog`) are exact
+content-sized `GtkWindow`s; an echoed `Resized` geometry never overwrites the
+declared content size, and CSD chrome is compensated so the client allocation
+matches the requested width/height. Rootless main views (a container root
+without `<MainWindow>`) hug their content and size the main window from the
+root geometry; opening a dialog from a rootless main view never hides or exits
+the main window.
+
+### Progress and nested loops
+
+`ProgressDialog::set_value` paints the bar and calls
+`g_main_context_iteration` + Tick delivery. The cross-thread wake idle source
+is held by an `Arc<WakeState>` with a backend hook that is cleared and its
+source removed in `Drop`, so nested GTK loops (dialogs, progress, menus,
+clipboard wait, custom modal loops) cannot use freed backend memory; wakes
+coalesce via a mutex-guarded source id. Controller state is a `RefCell`:
+worker mpsc messages must not re-borrow a controller state that is currently
+borrowed. The GTK3 port tracks pending wakes per tree in the shared
+`WakeState` (the main tree pointer is recorded at `show_window`; a waker
+registered before `set_active` resolves to that main tree once recorded, and
+each custom dialog's waker is bound to its own tree). `pump_tick` consumes only
+the active tree's pending token. Main-tree Ticks are gated until
+`run_event_loop` starts, so messages queued before or during `oninit` — even
+while `oninit` blocks in a progress or native-dialog loop that pumps GLib —
+remain pending and are delivered once `oninit` returns and the event loop
+starts. During normal event dispatch, if a wake arrives while the active tree
+is still on the `fire_event` stack, its token stays pending without firing
+`Event::Tick`; when the dispatch unwinds, the port re-arms its idle wake source
+so the queued messages are delivered promptly after the callback returns.
+Pending token consumption is panic-safe: if a Tick dispatch unwinds, the token
+is restored and the idle source re-armed. A custom modal dialog switches the
+active tree to its own tree, so the dialog's own messages drain live while its
+state is not borrowed by its dispatch; a main-tree message arriving while the
+dialog is open stays pending for the main tree and is delivered when the
+dialog closes and the main tree becomes active again. Context-menu tracking
+loops run after the controller callback has returned and pump the active
+tree's live tick as well. This is a port-only mechanism that avoids the
+previous `RefCell already borrowed` panic while still ticking nested loops,
+without changing core.
+
+### Theme, metrics, and colours
+
+GTK3 queries named theme colours via `GtkStyleContext::lookup_color` (Yaru
+light/dark safe; static probe window, no CSS injection, no per-query widget
+creation). `theme::current()` is safe inside `draw`; the cached snapshot is
+used on repaint. Pango/Cairo provide text measurement and font metrics.
+`Color::Green` is canonical lime `(0, 255, 0)` everywhere in the GTK3 port;
+`Color::Inherit` seeds colour choosers as black and resolves inherited
+foreground/background through the active theme in Canvas/self-drawn widgets.
+When a widget or legacy table cell sets an explicit background without an
+explicit foreground, dark themes pick a contrasting black/white foreground
+against that fill instead of the theme's light text; light themes keep their
+theme foreground.
+
+### Input, IME, shortcuts, chrome, and limitations
+
+Self-drawn input and shortcut matching unify GDK Mod4/Super/Hyper/Meta into
+the portable `meta` modifier. Shortcut capture is a window-level
+`GtkEventControllerKey` in the capture phase: widget-scoped shortcuts on the
+focused ancestor chain win over window-scoped shortcuts, then modal Escape /
+default-Enter handling. Window-scoped and widget-scoped plain printable-
+character shortcuts are suppressed while a native editable control has focus
+as an IME best-effort mitigation. GTK3 has no public API to query native
+`GtkEntry`/`GtkTextView` composition/preedit state, so composition inside those
+widgets is handled by GTK's own IM machinery and the port cannot detect active
+composition there: widget-scoped Enter/Escape shortcuts or modal Escape may
+still fire during native IME composition. Self-drawn preedit is scoped to the
+focused self-drawn widget and routed through `GtkIMContext`, so it is not
+affected by that native-control limitation. Menu bar, toolbar and tray menu
+shortcuts all register on the main window accel group with deduplication so a
+shortcut fires once, and accelerators are displayed in menus/tooltips. Context menu picks use a
+heap-owned state, pump ticks and respect quit; nested submenu actions are not
+dispatched by the top-level index contract (use flat context menu items).
+
+**Limitations:** `rsfusion` snapshots use `gdk_pixbuf_get_from_window`, which
+is X11-only (under Wayland use an external compositor/portal screenshot tool);
+`GtkStatusIcon` tray icons are unreliable/unavailable on Wayland; GTK3
+selection colours are queried from the active theme snapshot and do not
+auto-repaint on live OS theme changes; `GtkScrollbar` trough clicks use GTK's
+native paging behaviour (which can differ from Qt style jump-to-click); the
+custom GTK3 splitter clamps drags to an 8 px pane floor instead of per-pane
+declared minimum widths/heights and does not clip overflowing pane children.
+
+---
+
 ## Standard dialogs
 
 The toolkit ships ready-made dialogs for common tasks: text and number input,
@@ -241,7 +369,7 @@ where one exists.
 
 ### `rsfusion::inputdialog::text`
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom modal prompt (STATIC + EDIT) | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSAlert + NSTextField / NSSecureTextField | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QInputDialog::getText
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom modal prompt (STATIC + EDIT) | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSAlert + NSTextField / NSSecureTextField | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkDialog + GtkEntry (Qt5 fallback: QInputDialog::getText)
 
 `text(title, label, initial, password) -> Option<String>`
 
@@ -250,7 +378,7 @@ cancelled.
 
 ### `rsfusion::inputdialog::int`
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom modal prompt (STATIC + EDIT) | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSAlert + NSTextField + NSStepper | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QInputDialog::getInt
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom modal prompt (STATIC + EDIT) | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSAlert + NSTextField + NSStepper | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkDialog + GtkSpinButton (Qt5 fallback: QInputDialog::getInt)
 
 `int(title, label, initial, min, max, step) -> Option<i64>`
 
@@ -259,7 +387,7 @@ increment where the platform supports it. Returns `None` when cancelled.
 
 ### `rsfusion::inputdialog::double`
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom modal prompt (STATIC + EDIT) | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSAlert + NSTextField + NSStepper | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QInputDialog::getDouble
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom modal prompt (STATIC + EDIT) | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSAlert + NSTextField + NSStepper | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkDialog + GtkSpinButton (Qt5 fallback: QInputDialog::getDouble)
 
 `double(title, label, initial, min, max, decimals) -> Option<f64>`
 
@@ -268,7 +396,7 @@ precision. Returns `None` when cancelled.
 
 ### `rsfusion::inputdialog::item`
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom modal prompt (STATIC + COMBOBOX) | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSAlert + NSPopUpButton / NSComboBox | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QInputDialog (combo-box mode)
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom modal prompt (STATIC + COMBOBOX) | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSAlert + NSPopUpButton / NSComboBox | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkDialog + GtkComboBoxText (Qt5 fallback: QInputDialog combo)
 
 `item(title, label, items, current, editable) -> Option<usize>`
 
@@ -277,17 +405,18 @@ typing a new value. Returns the chosen index, or `None` when cancelled.
 
 ### `rsfusion::colordialog::pick`
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> ChooseColorW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSAlert + NSColorWell | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QColorDialog::getColor
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> ChooseColorW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSAlert + NSColorWell | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkColorChooserDialog (Qt5 fallback: QColorDialog)
 
 `pick(initial) -> Option<Color>`
 
 Opens the native colour chooser seeded with `initial`; `show(initial)` is an
-alias. `Color::Inherit` has no concrete value and is seeded as black on Qt5 and
-AppKit. Returns `None` when cancelled.
+alias. `Color::Inherit` has no concrete value and is seeded as black on GTK3,
+Qt5 and AppKit. `Color::Green` is canonical lime `(0, 255, 0)` on GTK3 (matching
+Qt5 and the canvas palette). Returns `None` when cancelled.
 
 ### `rsfusion::fontdialog::pick`
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> ChooseFontW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSAlert + NSFontManager controls | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QFontDialog::getFont
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> ChooseFontW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSAlert + NSFontManager controls | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkFontChooserDialog (Qt5 fallback: QFontDialog)
 
 `pick(initial) -> Option<Font>`
 
@@ -297,7 +426,7 @@ alias. The returned [`Font`](crate::types::Font) carries `family`, `point_size`,
 
 ### `rsfusion::filedialog::open_file`
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> GetOpenFileNameW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSOpenPanel | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QFileDialog::getOpenFileName
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> GetOpenFileNameW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSOpenPanel | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkFileChooserDialog (Qt5 fallback: QFileDialog)
 
 `open_file(title, filter) -> Option<PathBuf>`
 
@@ -306,7 +435,7 @@ Opens a file chooser. `filter` is the customary Qt-style string with
 
 ### `rsfusion::filedialog::save_file`
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> GetSaveFileNameW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSSavePanel | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QFileDialog::getSaveFileName
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> GetSaveFileNameW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSSavePanel | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkFileChooserDialog (Qt5 fallback: QFileDialog)
 
 `save_file(title, filter) -> Option<PathBuf>`
 
@@ -315,7 +444,7 @@ Opens a save chooser. `filter` uses the same `;;`-separated syntax as
 
 ### `rsfusion::filedialog::pick_directory`
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> SHBrowseForFolderW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSOpenPanel (directories only) | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QFileDialog::getExistingDirectory
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> SHBrowseForFolderW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSOpenPanel (directories only) | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkFileChooserDialog (folder mode; Qt5 fallback: QFileDialog)
 
 `pick_directory(title) -> Option<PathBuf>`
 
@@ -324,7 +453,7 @@ cancelled.
 
 ### `rsfusion::msgbox::show`
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> MessageBoxW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSAlert | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QMessageBox (information / warning / critical)
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> MessageBoxW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSAlert | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkMessageDialog (Qt5 fallback: QMessageBox)
 
 `show(kind, title, msg)`
 
@@ -334,7 +463,7 @@ and `msgbox_error!`. Returns `()`.
 
 ### `rsfusion::msgbox::confirm`
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> MessageBoxW (MB_YESNO) | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSAlert (OK/Cancel) | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QMessageBox::question
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> MessageBoxW (MB_YESNO) | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSAlert (OK/Cancel) | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkMessageDialog YES/NO (Qt5 fallback: QMessageBox::question)
 
 `confirm(title, msg) -> bool`
 
@@ -343,15 +472,32 @@ Asks a confirmation question. Returns `true` when the user accepts, otherwise
 
 ### `rsfusion::ProgressDialog`
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom modeless window + PROGRESS_CLASSW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSWindow + NSProgressIndicator | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QProgressDialog
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom modeless window + PROGRESS_CLASSW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSWindow + NSProgressIndicator | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> modal GtkDialog + GtkProgressBar (Qt5 fallback: QProgressDialog)
 
 `ProgressDialog::open(title, label, min, max, cancelable) -> ProgressDialog`
 
-Opens a modeless progress window. The returned handle updates the bar and
-label, polls for cancellation, and closes the dialog; dropping it also closes
-the dialog. The operation driving it should yield regularly: the Qt5 and AppKit
-implementations pump their native event queues from `set_value`, while Win32
-updates the control directly and handles input through the normal message loop.
+Opens a modal-to-parent progress dialog (WindowModal semantics). The returned
+handle updates the bar and label, polls for cancellation, and closes the
+dialog; dropping it also closes the dialog. The operation driving it should
+yield regularly (`set_value` pumps the native event queue on Qt5, AppKit and
+GTK3; Win32 updates the control directly and handles input through the normal
+message loop). On GTK3 the progress dialog is transient for the active window
+and connects to the native `destroy` signal so parent teardown removes its
+handle; closing/dropping tears down nested dialogs innermost-first. While a
+progress loop (or a standard native dialog) pumps events inside a controller
+callback, worker-thread mpsc messages are delivered after that callback
+returns: the GTK3 port keeps per-tree pending wake tokens, defers the pending
+`Event::Tick` while that tree is still dispatching, and re-arms its idle wake
+source when the callback unwinds. Main-tree Ticks are also deferred until
+`run_event_loop` starts, so queued messages are not delivered while `oninit`
+holds the controller state (including inside an `oninit` progress/native-dialog
+pump). Custom modal dialogs switch to their own tree, so the dialog's own
+mpsc/Tick delivery is live while its state is not borrowed, while a main-tree
+message sent during the dialog stays pending until the dialog closes and the
+main tree is active again; context menus pump the active tree's live tick after
+the controller callback has returned. Pending token take/restore is panic-safe,
+nested loops still pump events and check quit, and message delivery never
+panics.
 
 | Method | Returns | Purpose |
 |---|---|---|
@@ -686,17 +832,24 @@ c.set_font_spec(&theme.ui_font);
 
 `Theme` also has `ui_font`/`monospace_font` (`FontSpec` values with `family`,
 `size`, `bold`, `italic`, `underline`) and a `dark` flag. There is a sensible
-light fallback for headless/dummy backends; Qt5 queries `QPalette` and the
-system fonts, Win32 uses `GetSysColor` and `NONCLIENTMETRICS` (classic,
-high-contrast or customized system colours; it does not opt the process into
-Windows 10/11 dark app mode), and AppKit uses the dynamic system
-`NSColor`/`NSFont` values. Repaints and `Canvas::new` use a cached resolved
-snapshot, while an explicit `theme::current()` refreshes that snapshot from the
-OS (when the active backend provides a resolver). RSFusion does not register OS
-theme-change notifications, so a running window is not automatically repainted
-when the OS appearance changes.
+light fallback for headless/dummy backends; GTK3 resolves the active theme's
+named colours (`theme_bg_color`, `theme_fg_color`, `theme_base_color`,
+`theme_selected_bg_color`, `theme_selected_fg_color`, `borders`,
+`insensitive_fg_color`, `error_color`, `success_color`, plus accent/link
+fallbacks) through `GtkStyleContext::lookup_color` (Yaru light/dark safe, no
+injected CSS, cached probe window), Qt5 queries `QPalette` and the system fonts,
+Win32 uses `GetSysColor` and `NONCLIENTMETRICS` (classic, high-contrast or
+customized system colours; it does not opt the process into Windows 10/11 dark
+app mode), and AppKit uses the dynamic system `NSColor`/`NSFont` values.
+Repaints and `Canvas::new` use a cached resolved snapshot, while an explicit
+`theme::current()` refreshes that snapshot from the OS (when the active backend
+provides a resolver); GTK3's resolver is safe to call inside a `draw` callback
+because its probe widgets are created during startup and only style lookups run
+per refresh. RSFusion does not register OS theme-change notifications, so a
+running window is not automatically repainted when the OS appearance changes.
 
-Font metrics come from the real platform font engine (Qt `QFontMetrics`, GDI
+Font metrics come from the real platform font engine (GTK3 Pango/Cairo
+`PangoLayout`/`PangoFontMetrics`, Qt `QFontMetrics`, GDI
 `TEXTMETRIC`/`GetTextExtentPoint32W`, AppKit `NSFont`/`NSStringDrawing`); when
 there is no active backend (headless tests) `Canvas` falls back to deterministic
 metrics. Higher-level layout such as monospace cell grids, line numbers and
@@ -717,6 +870,16 @@ ports translate their platform events into the portable types in
 `rsfusion::input` (`KeyEvent`, `InputEvent`, `InputModifiers`, `MouseButton`)
 and deliver them as `Event::Input(…)` to the widget's node:
 
+* **GTK3** uses a `GtkDrawingArea` with a `GtkEventControllerKey` capture
+  controller and a `GtkIMContextSimple` for self-drawn text input; key, text,
+  preedit, focus, mouse and wheel events are converted to the portable
+  `InputEvent`/`KeyEvent` types. GDK's Mod4, Super, Hyper and Meta masks are
+  unified into `InputModifiers.meta` (matching the shortcut matcher). IME
+  preedit state is scoped to the focused self-drawn widget; GTK3 exposes no
+  public preedit query for native `GtkEntry`/`GtkTextView`, so the shortcut
+  controller applies a best-effort mitigation (plain printable-character
+  shortcuts are suppressed while an editable control has focus) and leaves
+  native composition to the focused widget. See the Linux backend notes below.
 * **Qt5** replaces the self-drawn QWidget's event-handler vtable slots so
   `keyPressEvent`, `inputMethodEvent`, mouse/wheel and focus events reach the
   widget; `Qt::WA_InputMethodEnabled` is set so the platform input method
@@ -841,14 +1004,15 @@ A child with no `row` is auto-placed. Window `margin` (on
 # Widget reference
 
 This is the exhaustive lookup for the XML vocabulary: each tag, its
-attributes, and the native widget the Qt5, Win32 and AppKit ports create.
-Visual tags open with their native counterpart on Windows, macOS and
-Linux/Qt5. The tutorial sections above explain the reactive model; this part
-is for finding the exact spelling.
+attributes, and the native widget the GTK3, Win32, AppKit and Qt5-fallback ports create.
+Visual tags open with their native counterpart on Windows, macOS and Linux
+(GTK3 preferred, with the minimal Qt5 backend as a fallback). The tutorial
+sections above explain the reactive model; this part is for finding the exact
+spelling.
 
 ## Button
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> BUTTON | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSButton | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QPushButton
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> BUTTON | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSButton | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkButton (Qt5 fallback: QPushButton)
 
 A push button; the body is its label.
 
@@ -869,7 +1033,7 @@ A push button; the body is its label.
 
 ## CheckBox
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> BUTTON | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSButton | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QCheckBox
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> BUTTON | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSButton | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkCheckButton (Qt5 fallback: QCheckBox)
 
 An independent on/off box; the body is its label.
 
@@ -884,7 +1048,7 @@ An independent on/off box; the body is its label.
 
 ## ComboBox
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> COMBOBOX | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSComboBox | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QComboBox
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> COMBOBOX | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSComboBox | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkComboBoxText (Qt5 fallback: QComboBox)
 
 A drop-down; the body of each `<Option>` child is one choice.
 
@@ -903,14 +1067,14 @@ A drop-down; the body of each `<Option>` child is one choice.
 
 **Option**
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> COMBOBOX item | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSComboBox item | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QComboBox item
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> COMBOBOX item | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSComboBox item | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkComboBoxText row (Qt5 fallback: QComboBox item)
 
 One choice inside a `<ComboBox>`. It has no attributes; its text is the label
 and may be interpolated. It is not a standalone widget.
 
 ## DatePicker
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> SysDateTimePick32 | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSDatePicker | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QDateEdit
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> SysDateTimePick32 | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSDatePicker | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkEntry + GtkMenuButton/GtkCalendar popover (Qt5 fallback: QDateEdit)
 
 A date field. The model is an ISO `yyyy-mm-dd` string.
 
@@ -921,7 +1085,7 @@ A date field. The model is an ISO `yyyy-mm-dd` string.
 
 ## Dialog
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom modal window | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSWindow | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QDialog
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom modal window | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSWindow | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkWindow custom modal dialog (Qt5 fallback: QDialog)
 
 A modal dialog root. It is a view exactly like `<MainWindow>`, but it is opened
 from Rust with [`run_dialog`](crate::run_dialog) (or the lower-level
@@ -944,7 +1108,7 @@ by `#[view(path = "…", prepare = "#prepare")]`.
 
 ## DoubleSpinBox
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> EDIT + msctls_updown32 | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTextField + NSStepper | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QDoubleSpinBox
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> EDIT + msctls_updown32 | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTextField + NSStepper | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkSpinButton (Qt5 fallback: QDoubleSpinBox)
 
 A floating-point spin box.
 
@@ -958,7 +1122,7 @@ A floating-point spin box.
 
 ## GroupBox
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> BUTTON | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSBox | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QGroupBox
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> BUTTON | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSBox | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkFrame (Qt5 fallback: QGroupBox)
 
 A titled frame whose children are laid out vertically.
 
@@ -972,13 +1136,13 @@ accepted for the vertical gap.
 
 ## HLine, VLine
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> STATIC | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSBox / NSView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QFrame
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> STATIC | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSBox / NSView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkSeparator (Qt5 fallback: QFrame)
 
 Static horizontal and vertical dividers. They have no own attributes.
 
 ## Hyperlink
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> STATIC | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTextField | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QLabel
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> STATIC | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTextField | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkLabel (Qt5 fallback: QLabel)
 
 A clickable link. The body is the visible text and may be interpolated.
 
@@ -1008,7 +1172,7 @@ One embedded image path, inside `<Icons>`.
 
 ## Image
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom-painted window | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSImageView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QLabel
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom-painted window | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSImageView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkLabel (Qt5 fallback: QLabel)
 
 Shows an embedded image or icon by path.
 
@@ -1037,7 +1201,7 @@ self.picture.set("icons/dot.png".into());
 
 ## ListBox
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> LISTBOX | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTableView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QListWidget
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> LISTBOX | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTableView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkTreeView + GtkListStore (Qt5 fallback: QListWidget)
 
 A list of selectable rows.
 
@@ -1049,7 +1213,7 @@ A list of selectable rows.
 
 ## MainWindow
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom top-level window | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSWindow | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QMainWindow
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom top-level window | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSWindow | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkWindow with custom chrome (Qt5 fallback: QMainWindow)
 
 The root of an ordinary application window. A template has exactly one root
 window and exactly one visual child (plus any root-level non-visual
@@ -1083,7 +1247,7 @@ declarations).
 
 ## Menu
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> HMENU popup | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSMenu | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QMenu
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> HMENU popup | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSMenu | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkMenu (Qt5 fallback: QMenu)
 
 One menu or submenu.
 
@@ -1099,7 +1263,7 @@ Children are `<MenuItem>`, `<Separator>`, or a nested `<Menu>` for a submenu.
 
 ## MenuBar
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> HMENU | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSMenu | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QMenuBar
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> HMENU | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSMenu | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkMenuBar (Qt5 fallback: QMenuBar)
 
 `<MenuBar>`, `<ToolBar>` and `<TrayIcon>` are root-level, non-visual
 declarations. A leaf entry can name its handler with `onpressed="#method"`,
@@ -1123,7 +1287,7 @@ A native menu bar. It has no attributes; its children are `<Menu>` entries.
 
 ## MenuItem
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> MENUITEM / toolbar BUTTON | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSMenuItem / NSToolbarItem | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QAction
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> MENUITEM / toolbar BUTTON | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSMenuItem / NSToolbarItem | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkMenuItem / GtkToolButton (Qt5 fallback: QAction)
 
 One leaf action in a menu, toolbar or tray menu.
 
@@ -1133,7 +1297,7 @@ One leaf action in a menu, toolbar or tray menu.
 | `action` | `#method` or `string` | `#method` calls that nullary controller method and uses its name as the routing key, like `<Shortcut>`. A plain string is passed to `handle_menu_action`. |
 | `icon` | embedded path | Optional icon. |
 | `tooltip` | `string` | Hover help for toolbar/tray entries. |
-| `shortcut` | `string` | Display/activation shortcut text, for example `Ctrl+O`. |
+| `shortcut` | `string` | Display/activation shortcut text, for example `Ctrl+O`. Menu bar, toolbar and tray entries all install live accelerators (deduplicated per key/modifier on the main window) and display the accelerator label/tooltip. |
 | `checked` | `bool` | Make the entry checkable with this initial state. |
 | `context` | `row` \| `empty` | Context-menu filter (only valid inside `<ContextMenu>`): show only on a row hit or on empty area. |
 
@@ -1200,7 +1364,7 @@ separate row event.
 
 ## ProgressBar
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom-painted window | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSProgressIndicator | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QProgressBar
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom-painted window | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSProgressIndicator | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkProgressBar (Qt5 fallback: QProgressBar)
 
 A progress indicator over a fixed 0–100 range. It is one-way: use
 `progress="{{ field }}"`, not `model=`.
@@ -1216,7 +1380,7 @@ A progress indicator over a fixed 0–100 range. It is one-way: use
 
 ## RadioButton
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> BUTTON | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSButton | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QRadioButton
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> BUTTON | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSButton | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkRadioButton with manual grouping (Qt5 fallback: QRadioButton)
 
 One member of a radio group. All radios sharing a `model=` belong to the same
 group; each must have a distinct `value=`.
@@ -1237,7 +1401,7 @@ every radio that shares it.
 
 ## RichTextArea / Editor
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> RICHEDIT50W / EDIT | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTextView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QTextEdit
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> RICHEDIT50W / EDIT | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTextView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkTextView + tagged GtkTextBuffer (Qt5 fallback: QTextEdit)
 
 A rich-text editor. Its model contains HTML rather than plain text.
 
@@ -1248,11 +1412,17 @@ A rich-text editor. Its model contains HTML rather than plain text.
 | `fgcolor`, `bgcolor` | `color` | Colour overrides. |
 | `onchange` | `#method` | Runs after each edit is written into the model. |
 
-`<Editor>` is an alias for `<RichTextArea>`.
+`<Editor>` is an alias for `<RichTextArea>`. On GTK3 the editor is a
+`GtkTextView`/`GtkTextBuffer` inside a `GtkScrolledWindow`; HTML import/export
+supports paragraphs (`<p>`, `<div>`), headings `<h1>`–`<h3>`, `<br>`, inline
+`<b>`/`<strong>`, `<i>`/`<em>`, `<u>`, `<s>`/`<strike>`/`<del>`, `<a href>`,
+basic named/numeric entities and whitespace collapsing, serializing back to
+clean paragraph HTML while preserving those attributes. Placeholder text,
+`fgcolor`/`bgcolor`, focus targeting and natural-size queries are supported.
 
 ## ScrollBar
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> SCROLLBAR | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSScroller | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QScrollBar
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> SCROLLBAR | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSScroller | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkScrollbar (Qt5 fallback: QScrollBar)
 
 A standalone scroll bar.
 
@@ -1268,13 +1438,13 @@ A standalone scroll bar.
 
 ## Separator
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> menu separator / STATIC | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSMenuItem separator / NSToolbarSpaceItemIdentifier | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QMenu / QToolBar separator
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> menu separator / STATIC | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSMenuItem separator / NSToolbarSpaceItemIdentifier | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkSeparatorMenuItem / GtkSeparatorToolItem (Qt5 fallback: QMenu/QToolBar separator)
 
 A divider between menu, toolbar or tray entries. It has no attributes.
 
 ## Shortcut
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> ACCEL | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSEvent monitor | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QShortcut
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> ACCEL | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSEvent monitor | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkEventControllerKey capture + GtkAccelGroup (Qt5 fallback: QShortcut)
 
 A keyboard shortcut declaration. A `<Shortcut>` that is a direct child of the
 view root is window-scoped. A `<Shortcut>` that is a direct child of a focusable
@@ -1309,8 +1479,13 @@ using the same action name dispatch independently. Root/window shortcuts keep
 their separate dispatch path. Both `Return`/`Enter` (main and keypad) map to
 `Key::Enter`; `Shift+Enter` does not match a plain `mods=""` shortcut and passes
 through to insert a newline. Key-down interception happens before the native
-text control handles the key, and active IME composition/marked text takes
-precedence so Enter does not submit while text is being composed. Printable
+text control handles the key. In the self-drawn input path and ports/widgets
+that expose composition state, active IME composition/marked text takes
+precedence so Enter does not submit while text is being composed; on GTK3
+native `GtkEntry`/`GtkTextView` cannot report composition state through
+GTK3's public API, so widget-scoped Enter/Escape or modal Escape may fire
+during native IME composition (plain printable shortcuts are suppressed
+best-effort while an editable native control has focus). Printable
 character shortcuts are mapped through the active keyboard layout on Windows
 (including punctuation and shifted punctuation). Unsupported keys, attributes,
 and invalid modifier tokens are rejected at macro expansion time and by the
@@ -1323,7 +1498,7 @@ use their target node's own handler.
 
 ## Slider
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> msctls_trackbar32 | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSSlider | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QSlider
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> msctls_trackbar32 | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSSlider | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkScale (Qt5 fallback: QSlider)
 
 A horizontal slider.
 
@@ -1335,7 +1510,7 @@ A horizontal slider.
 
 ## Spacer
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> no native window | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QWidget
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> no native window | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> no-window GtkDrawingArea placeholder (Qt5 fallback: QWidget)
 
 Empty space that absorbs layout room. It has no own attributes. Its default
 horizontal policy is expanding, so a `<Spacer/>` in an `<HStack>` pushes the
@@ -1344,7 +1519,7 @@ vertical space.
 
 ## SpinBox
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> EDIT + msctls_updown32 | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTextField + NSStepper | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QSpinBox
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> EDIT + msctls_updown32 | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTextField + NSStepper | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkSpinButton (Qt5 fallback: QSpinBox)
 
 An integer spin box.
 
@@ -1357,7 +1532,7 @@ An integer spin box.
 
 ## Splitter
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom child window | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSSplitView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QSplitter
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom child window | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSSplitView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> custom RsfSplitter (GtkEventBox/GtkFixed, arbitrary panes) (Qt5 fallback: QSplitter)
 
 Resizable panes.
 
@@ -1365,11 +1540,19 @@ Resizable panes.
 |---|---|---|
 | `horizontal` | `bool` | `true` = side-by-side panes; `false`/omitted = stacked top-to-bottom. |
 
-The direct visual children are the panes.
+The direct visual children are the panes. On GTK3 the splitter is a custom
+container supporting any number of panes (not just two); each pane owns a fixed
+wrapper hosting its root and all descendants, so dragging/resizing moves and
+reflows container panes (tables, nested splitters, ...) with their pane.
+Hidden panes keep their weight, so showing them again preserves divider
+positions. Pane content is scaled and reflowed to the pane allocation; the
+custom GTK3 splitter does not clip overflowing pane children, and dragging
+enforces an 8 px pane floor rather than declared per-pane
+`minwidth=`/`minheight=` floors. Qt5/AppKit use native split containers.
 
 ## TabBar
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> SysTabControl32 | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSSegmentedControl | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QTabBar
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> SysTabControl32 | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSSegmentedControl | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkNotebook (Qt5 fallback: QTabBar)
 
 A bare tab strip without pages.
 
@@ -1389,7 +1572,7 @@ body or in `label=`:
 
 ## TabBox
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> SysTabControl32 host | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSSegmentedControl host | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QTabBar host
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> SysTabControl32 host | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSSegmentedControl host | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkNotebook host (Qt5 fallback: QTabBar host)
 
 A tabbed page container. It is assembled from a `<TabBar>` plus one page
 container per tab; it is not a single native tab widget.
@@ -1421,7 +1604,7 @@ children. Each page also accepts the common layout attributes.
 
 ## Table
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> owner-painted grid | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTableView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QTableWidget
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> owner-painted grid | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTableView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkTreeView + custom clipped cell overlay/GtkListStore (Qt5 fallback: QTableWidget)
 
 A multi-column, selectable table. The columns are declared in a `<Header>`;
 rows are built from `<Row>` elements, and every `<Cell>` holds either text or
@@ -1474,7 +1657,7 @@ no columns for its cells to occupy.
 
 **Column**
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> grid column spec | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTableColumn | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QTableWidget / QTreeWidget column
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> grid column spec | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTableColumn | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkTreeViewColumn (Qt5 fallback: QTableWidget / QTreeWidget column)
 
 One column inside `<Table><Header>` or `<Tree>`.
 
@@ -1511,11 +1694,18 @@ widget:
 
 The cell widget is an ordinary native widget (for example a progress bar or a
 button) that the table moves with its row. It is not a separate logical child
-in the layout pass.
+in the layout pass. On GTK3 the overlay is clipped to the viewport for both
+drawing and input (clicks outside the viewport never reach a hidden cell), and
+cell widgets forward wheel events to the table's vertical/horizontal
+adjustments. Row updates with an unchanged schema/row height mutate model rows
+in place (or append/trim the tail when the count changes) so selection and
+scroll position stay put; a full model rebuild happens only for schema or
+row-height changes. Table cells in selected rows receive selection-aware
+colors so explicit foreground/background markup stays readable.
 
 ## Text
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> STATIC | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTextField | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QLabel
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> STATIC | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTextField | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkLabel (Qt5 fallback: QLabel)
 
 A static label; its body is the text to display and may contain interpolations.
 
@@ -1531,7 +1721,7 @@ A static label; its body is the text to display and may contain interpolations.
 
 ## TextArea
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> EDIT | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTextView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QPlainTextEdit
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> EDIT | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTextView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkTextView + GtkScrolledWindow (Qt5 fallback: QPlainTextEdit)
 
 A multi-line plain-text editor.
 
@@ -1547,7 +1737,7 @@ documents out of a bound `TextArea`.
 
 ## TextField
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> EDIT | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTextField / NSSecureTextField | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QLineEdit
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> EDIT | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSTextField / NSSecureTextField | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkEntry (Qt5 fallback: QLineEdit)
 
 A single-line text field.
 
@@ -1570,7 +1760,7 @@ A single-line text field.
 
 ## TimePicker
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> SysDateTimePick32 | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSDatePicker | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QTimeEdit
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> SysDateTimePick32 | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSDatePicker | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkEntry with time validation (Qt5 fallback: QTimeEdit)
 
 A time field. The model is an `hh:mm:ss` string.
 
@@ -1581,7 +1771,7 @@ A time field. The model is an `hh:mm:ss` string.
 
 ## ToolBar
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom child window | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSToolbar | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QToolBar
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom child window | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSToolbar | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkToolbar (Qt5 fallback: QToolBar)
 
 A native toolbar at the root of a view.
 
@@ -1590,7 +1780,7 @@ A native toolbar at the root of a view.
 | `label` | `string` | Toolbar title. Default `Toolbar`. |
 | `title` | `string` | Original spelling; same meaning as `label`. |
 | `icon` | embedded path | Optional toolbar icon. |
-| `position` | `top` \| `bottom` \| `left` \| `right` | Qt5 toolbar area. Win32 and AppKit always place it at the top. |
+| `position` | `top` \| `bottom` \| `left` \| `right` | Toolbar area. GTK3 places top/bottom/left/right in the corresponding window dock; Qt5 uses the toolbar area, while Win32 and AppKit always place it at the top. |
 | `hidden` | `bool` | Start hidden. |
 
 Children are `<MenuItem>` and `<Separator>` entries. Actions use
@@ -1598,7 +1788,7 @@ Children are `<MenuItem>` and `<Separator>` entries. Actions use
 
 ## TrayIcon
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> Shell_NotifyIconW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSStatusItem | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QSystemTrayIcon
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> Shell_NotifyIconW | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSStatusItem | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkStatusIcon (X11; limited on Wayland) (Qt5 fallback: QSystemTrayIcon)
 
 A system-tray/status-bar icon at the root of a view.
 
@@ -1613,7 +1803,7 @@ Children are `<MenuItem>` and `<Separator>` entries. Actions use
 
 ## Tree
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> owner-painted grid | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSOutlineView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> QTreeWidget
+<img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> owner-painted grid | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSOutlineView | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkTreeView + GtkTreeStore (Qt5 fallback: QTreeWidget)
 
 A hierarchical table. Each row is `[depth, cell, cell, …]`: the first string is
 the zero-based nesting level, and the remaining strings are the column cells.

@@ -23,16 +23,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Qt5 is needed to *build*, never to run. build.rs emits -lQt5Core/Gui/Widgets
-      # unconditionally on Linux, and compiles and then executes a g++ probe against
-      # the Qt headers to generate qt5_sizes.rs. That probe only prints sizeof()s, and
-      # no test links Qt at all, so there is nothing here that wants a display.
-      # g++ and pkg-config are already on the runner; qtbase5-dev brings the headers,
-      # the .so dev symlinks and the .pc files.
-      - name: Install Qt5
+      # GTK3 is the preferred Linux backend; libgtk-3-dev brings the headers, the
+      # .so dev symlinks and the pkg-config file that build.rs probes. Qt5 headers
+      # are kept installed too so the RSFUSION_LINUX_BACKEND=qt5 fallback path keeps
+      # compiling in CI.
+      - name: Install native toolkit headers
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qtbase5-dev
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev qtbase5-dev
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -41,6 +39,15 @@ jobs:
 
       - name: Test
         run: cargo test --locked --verbose
+
+      # Keep the Qt5 fallback module compiling too. Use a separate target
+      # directory so the GTK3 build cache is untouched and the build script
+      # sees potentially different cfg/features cleanly.
+      - name: Check Qt5 backend
+        env:
+          RSFUSION_LINUX_BACKEND: qt5
+          CARGO_TARGET_DIR: target-qt5
+        run: cargo check --locked --all-targets
 
       # rsfusion_macros is a path dependency rather than a workspace member, so
       # neither `cargo test` nor `cargo test --workspace` reaches its unit tests.

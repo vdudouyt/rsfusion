@@ -87,21 +87,72 @@ pub const OFFSET_QMOUSEEVENT_BUTTON: usize = 80;
 fn main() {
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     println!("cargo:rustc-check-cfg=cfg(rsfusion_qt5)");
+    println!("cargo:rustc-check-cfg=cfg(rsfusion_gtk3)");
+    println!("cargo:rerun-if-changed=build.rs");
+    // Toolchain selection and pkg-config lookup must invalidate the build script
+    // when the caller changes them, including per-target CC_<target>/AR_<target>.
+    // Every variable read by this script is listed so CI/cross builds with
+    // overridden tools or pkg-config search paths rebuild deterministically.
+    for var in [
+        "PKG_CONFIG",
+        "PKG_CONFIG_PATH",
+        "PKG_CONFIG_LIBDIR",
+        "PKG_CONFIG_SYSROOT_DIR",
+        "CC",
+        "CXX",
+        "AR",
+        "LD",
+        "WINDRES",
+        "CFLAGS",
+        "CXXFLAGS",
+        "LDFLAGS",
+    ] {
+        println!("cargo:rerun-if-env-changed={var}");
+        if let Ok(target) = env::var("TARGET") {
+            println!("cargo:rerun-if-env-changed={var}_{target}");
+            println!("cargo:rerun-if-env-changed={var}_{}", target.replace('-', "_"));
+        }
+    }
+    if let Ok(target) = env::var("TARGET") {
+        println!("cargo:rerun-if-env-changed=TARGET_{target}");
+    }
 
     if target_os == "linux" {
-        if qt5_available() {
-            build_qt5_sizes();
-            build_qt_helpers();
-            link_qt5();
-            println!("cargo:rustc-cfg=rsfusion_qt5");
-        } else {
-            println!(
-                "cargo:warning=Qt5Widgets not found; compiling with fallback sizes and no Qt5 link flags. \
-                 An executable that opens a window still needs Qt5."
-            );
-            write_dummy_qt5_sizes();
-        }
+        println!("cargo:rerun-if-env-changed=RSFUSION_LINUX_BACKEND");
         println!("cargo:rerun-if-changed=build.rs");
+
+        let forced = env::var("RSFUSION_LINUX_BACKEND")
+            .ok()
+            .map(|v| v.trim().to_ascii_lowercase())
+            .filter(|v| !v.is_empty());
+
+        match forced.as_deref() {
+            Some("gtk3") => {
+                if gtk3_available() {
+                    build_gtk3();
+                } else {
+                    panic!(
+                        "RSFUSION_LINUX_BACKEND=gtk3 was requested but gtk+-3.0 was not found by pkg-config"
+                    );
+                }
+            }
+            Some("qt5") => {
+                if qt5_available() {
+                    build_qt5();
+                } else {
+                    panic!(
+                        "RSFUSION_LINUX_BACKEND=qt5 was requested but Qt5Widgets was not found by pkg-config"
+                    );
+                }
+            }
+            Some(other) => {
+                panic!(
+                    "unknown RSFUSION_LINUX_BACKEND value {:?}; expected gtk3 or qt5",
+                    other
+                );
+            }
+            None => select_default_linux_backend(),
+        }
     } else if target_os == "windows" {
         write_dummy_qt5_sizes();
         build_win32_manifest();
@@ -145,18 +196,17 @@ fn build_win32_manifest() {
     } else {
         "x86_64-w64-mingw32"
     };
-    let mut candidates = Vec::new();
-    if let Ok(explicit) = env::var("WINDRES") {
-        candidates.push(explicit);
-    }
-    candidates.push(format!("{prefix}-windres"));
-    // MSYS2 and native GNU toolchains usually expose the unprefixed name.
-    candidates.push("windres".to_string());
+    let candidates = prefixed_tool_candidates("WINDRES", "windres", prefix, &[]);
 
     let mut last_error = None;
     let mut built = false;
     for windres in candidates {
-        match Command::new(&windres)
+        if windres.is_empty() {
+            continue;
+        }
+        let shown = windres.join(" ");
+        match Command::new(&windres[0])
+            .args(&windres[1..])
             .current_dir(&manifest_dir)
             .arg(&rc)
             .arg("-I")
@@ -169,8 +219,8 @@ fn build_win32_manifest() {
                 built = true;
                 break;
             }
-            Ok(status) => panic!("{windres} failed with {status}"),
-            Err(e) => last_error = Some(format!("{windres}: {e}")),
+            Ok(status) => panic!("{shown} failed with {status}"),
+            Err(e) => last_error = Some(format!("{shown}: {e}")),
         }
     }
     assert!(
@@ -188,16 +238,16 @@ fn build_win32_manifest() {
     let marker_obj = out_dir.join("rsfusion_manifest_marker.o");
     let combined_obj = out_dir.join("rsfusion_manifest_combined.o");
 
-    let mut compilers = Vec::new();
-    if let Ok(explicit) = env::var("CC") {
-        compilers.push(explicit);
-    }
-    compilers.push(format!("{prefix}-gcc"));
-    compilers.push("gcc".to_string());
+    let compilers = prefixed_tool_candidates("CC", "gcc", prefix, &[]);
     let mut last_error = None;
     let mut compiled = false;
     for cc in compilers {
-        match Command::new(&cc)
+        if cc.is_empty() {
+            continue;
+        }
+        let shown = cc.join(" ");
+        match Command::new(&cc[0])
+            .args(&cc[1..])
             .current_dir(&out_dir)
             .args(["-c", "rsfusion_manifest_marker.c", "-o"])
             .arg(&marker_obj)
@@ -207,8 +257,8 @@ fn build_win32_manifest() {
                 compiled = true;
                 break;
             }
-            Ok(status) => panic!("{cc} failed with {status}"),
-            Err(e) => last_error = Some(format!("{cc}: {e}")),
+            Ok(status) => panic!("{shown} failed with {status}"),
+            Err(e) => last_error = Some(format!("{shown}: {e}")),
         }
     }
     assert!(
@@ -217,16 +267,16 @@ fn build_win32_manifest() {
         last_error.unwrap_or_default()
     );
 
-    let mut linkers = Vec::new();
-    if let Ok(explicit) = env::var("LD") {
-        linkers.push(explicit);
-    }
-    linkers.push(format!("{prefix}-ld"));
-    linkers.push("ld".to_string());
+    let linkers = prefixed_tool_candidates("LD", "ld", prefix, &[]);
     let mut last_error = None;
     let mut merged = false;
     for ld in linkers {
-        match Command::new(&ld)
+        if ld.is_empty() {
+            continue;
+        }
+        let shown = ld.join(" ");
+        match Command::new(&ld[0])
+            .args(&ld[1..])
             .current_dir(&out_dir)
             .args(["-r", "-o"])
             .arg(&combined_obj)
@@ -238,8 +288,8 @@ fn build_win32_manifest() {
                 merged = true;
                 break;
             }
-            Ok(status) => panic!("{ld} failed with {status}"),
-            Err(e) => last_error = Some(format!("{ld}: {e}")),
+            Ok(status) => panic!("{shown} failed with {status}"),
+            Err(e) => last_error = Some(format!("{shown}: {e}")),
         }
     }
     assert!(
@@ -248,13 +298,7 @@ fn build_win32_manifest() {
         last_error.unwrap_or_default()
     );
 
-    let mut archivers = Vec::new();
-    if let Ok(explicit) = env::var("AR") {
-        archivers.push(explicit);
-    }
-    archivers.push(format!("{prefix}-ar"));
-    archivers.push("ar".to_string());
-    archivers.push("llvm-ar".to_string());
+    let archivers = prefixed_tool_candidates("AR", "ar", prefix, &["llvm-ar"]);
 
     // Rebuild the archive from scratch: `ar r` would keep the old resource-only
     // member from an earlier build next to the combined one, embedding the
@@ -263,7 +307,12 @@ fn build_win32_manifest() {
 
     let mut last_error = None;
     for archiver in archivers {
-        match Command::new(&archiver)
+        if archiver.is_empty() {
+            continue;
+        }
+        let shown = archiver.join(" ");
+        match Command::new(&archiver[0])
+            .args(&archiver[1..])
             .current_dir(&out_dir)
             .arg("crs")
             .arg("librsfusion_manifest.a")
@@ -277,8 +326,8 @@ fn build_win32_manifest() {
                 println!("cargo:rerun-if-changed=rsfusion.manifest");
                 return;
             }
-            Ok(status) => panic!("{archiver} failed with {status}"),
-            Err(e) => last_error = Some(format!("{archiver}: {e}")),
+            Ok(status) => panic!("{shown} failed with {status}"),
+            Err(e) => last_error = Some(format!("{shown}: {e}")),
         }
     }
     panic!(
@@ -287,31 +336,314 @@ fn build_win32_manifest() {
     );
 }
 
-fn qt5_available() -> bool {
-    Command::new("pkg-config")
-        .args(["--exists", "Qt5Widgets"])
-        .status()
+fn select_default_linux_backend() {
+    // Prefer GTK3 when both toolkits are installed; fall back to Qt5, then to
+    // the headless dummy backend.
+    if gtk3_available() {
+        build_gtk3();
+    } else if qt5_available() {
+        build_qt5();
+    } else {
+        println!(
+            "cargo:warning=Neither gtk+-3.0 nor Qt5Widgets was found; compiling without a native \
+             Linux backend. An executable that opens a window needs GTK3 or Qt5."
+        );
+        write_dummy_qt5_sizes();
+    }
+}
+
+fn build_gtk3() {
+    build_gtk3_helpers();
+    link_gtk3();
+    println!("cargo:rustc-cfg=rsfusion_gtk3");
+}
+
+fn build_qt5() {
+    build_qt5_sizes();
+    build_qt_helpers();
+    link_qt5();
+    println!("cargo:rustc-cfg=rsfusion_qt5");
+}
+
+/// Split a command line / flag list the way a POSIX shell would for the
+/// simple quoting and backslash escaping pkg-config emits. This keeps paths
+/// with spaces intact (`-I"/tmp/my sdk/include"`).
+fn split_tool(value: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut has_token = false;
+    for ch in value.chars() {
+        if escaped {
+            cur.push(ch);
+            escaped = false;
+            has_token = true;
+            continue;
+        }
+        if ch == '\\' && quote != Some('\'') {
+            escaped = true;
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            } else {
+                cur.push(ch);
+            }
+            has_token = true;
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+            has_token = true;
+        } else if ch.is_whitespace() {
+            if has_token {
+                out.push(std::mem::take(&mut cur));
+                has_token = false;
+            }
+        } else {
+            cur.push(ch);
+            has_token = true;
+        }
+    }
+    if escaped {
+        cur.push('\\');
+    }
+    if has_token {
+        out.push(cur);
+    }
+    out
+}
+
+/// The pkg-config program prefix, allowing `PKG_CONFIG="ccache pkg-config"`
+/// or a wrapper script with arguments.
+fn pkg_config_cmd(args: &[&str]) -> Option<Command> {
+    let raw = env_override("PKG_CONFIG").unwrap_or_else(|| "pkg-config".to_string());
+    let mut parts = split_tool(&raw);
+    if parts.is_empty() {
+        parts.push("pkg-config".to_string());
+    }
+    let mut cmd = Command::new(&parts[0]);
+    cmd.args(&parts[1..]);
+    cmd.args(args);
+    Some(cmd)
+}
+
+/// Run pkg-config, returning stdout only when it exited successfully.
+fn pkg_config(args: &[&str]) -> Option<String> {
+    let mut cmd = pkg_config_cmd(args)?;
+    match cmd.output() {
+        Ok(output) if output.status.success() => {
+            Some(String::from_utf8_lossy(&output.stdout).into_owned())
+        }
+        _ => None,
+    }
+}
+
+fn pkg_config_exists(pkg: &str) -> bool {
+    pkg_config_cmd(&["--exists", pkg])
+        .and_then(|mut cmd| cmd.status().ok())
         .map(|status| status.success())
         .unwrap_or(false)
 }
 
-fn link_qt5() {
-    println!("cargo:rustc-link-lib=dylib=Qt5Core");
-    println!("cargo:rustc-link-lib=dylib=Qt5Widgets");
-    println!("cargo:rustc-link-lib=dylib=Qt5Gui");
-    println!("cargo:rustc-link-lib=dylib=stdc++");
+fn gtk3_available() -> bool {
+    pkg_config_exists("gtk+-3.0")
+}
 
-    if let Ok(output) = Command::new("pkg-config")
-        .args(["--libs-only-L", "Qt5Widgets"])
-        .output()
-    {
-        let paths = String::from_utf8_lossy(&output.stdout);
-        for path in paths.split_whitespace() {
-            if let Some(dir) = path.strip_prefix("-L") {
-                println!("cargo:rustc-link-search=native={}", dir);
+fn link_gtk3() {
+    let libs = pkg_config(&["--libs", "gtk+-3.0"])
+        .expect("pkg-config --libs gtk+-3.0 failed for GTK3 backend");
+    for token in split_tool(&libs) {
+        if let Some(lib) = token.strip_prefix("-l") {
+            // Emit link-lib rather than link-arg so the flags propagate into
+            // downstream binaries/tests/examples that depend on rsfusion.
+            println!("cargo:rustc-link-lib=dylib={}", lib);
+        } else if let Some(dir) = token.strip_prefix("-L") {
+            println!("cargo:rustc-link-search=native={}", dir);
+        } else if token == "-pthread" {
+            // Keep the link line thread-safe when pkg-config asks for it.
+        }
+        // Other flags from pkg-config (e.g. -Wl,...) are not portable
+        // rustc-link-arg values; rustc's standard Linux link line and the
+        // dynamic GTK libraries already carry their own dependencies.
+    }
+}
+
+
+/// Environment override keys for a tool, most specific first: the
+/// target-specific Cargo spellings (`VAR_<target>` / `VAR_<target_underscored>`)
+/// take precedence over the host/global `VAR`, which is what Cargo expects for
+/// cross builds.
+fn override_keys(env_name: &str) -> Vec<String> {
+    let target = env::var("TARGET").unwrap_or_default();
+    let mut keys = Vec::new();
+    if !target.is_empty() {
+        keys.push(format!("{env_name}_{target}"));
+        keys.push(format!("{env_name}_{}", target.replace('-', "_")));
+    }
+    keys.push(env_name.to_string());
+    keys
+}
+
+/// Environment override for a tool or pkg-config wrapper.
+fn env_override(env_name: &str) -> Option<String> {
+    for key in override_keys(env_name) {
+        if let Ok(value) = env::var(&key) {
+            let value = value.trim().to_string();
+            if !value.is_empty() {
+                return Some(value);
             }
         }
     }
+    None
+}
+
+/// Resolve a tool command: target-specific environment override, host
+/// environment override, target-prefixed executable, then the unprefixed
+/// default. Each candidate is returned as program + argv so `CC="ccache gcc"`
+/// or a quoted path works too.
+fn tool_candidates(env_name: &str, default_name: &str) -> Vec<Vec<String>> {
+    let target = env::var("TARGET").unwrap_or_default();
+    let mut out = Vec::new();
+    for key in override_keys(env_name) {
+        if let Ok(value) = env::var(&key) {
+            let value = value.trim();
+            if !value.is_empty() {
+                out.push(split_tool(value));
+            }
+        }
+    }
+    if !target.is_empty() {
+        out.push(vec![format!("{target}-{default_name}")]);
+    }
+    out.push(vec![default_name.to_string()]);
+    out
+}
+
+/// Tool candidates for the Windows GNU toolchain: target/global env overrides
+/// (parsed with shell-style splitting like `CC="ccache gcc"`), then the MinGW
+/// prefixed executable, then the unprefixed name and any explicit fallbacks.
+fn prefixed_tool_candidates(
+    env_name: &str,
+    default_name: &str,
+    prefix: &str,
+    extras: &[&str],
+) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    for key in override_keys(env_name) {
+        if let Ok(value) = env::var(&key) {
+            let value = value.trim();
+            if !value.is_empty() {
+                let parts = split_tool(value);
+                if !parts.is_empty() {
+                    out.push(parts);
+                }
+            }
+        }
+    }
+    out.push(vec![format!("{prefix}-{default_name}")]);
+    out.push(vec![default_name.to_string()]);
+    for extra in extras {
+        out.push(vec![(*extra).to_string()]);
+    }
+    out
+}
+
+/// Run the first candidate command that can be spawned. A candidate that runs
+/// and fails is a real build error and panics with its exit status; only a
+/// missing executable falls through to the next candidate.
+fn run_tool(
+    candidates: &[Vec<String>],
+    what: &str,
+    mut configure: impl FnMut(&mut Command),
+) -> bool {
+    for candidate in candidates {
+        if candidate.is_empty() {
+            continue;
+        }
+        let mut cmd = Command::new(&candidate[0]);
+        cmd.args(&candidate[1..]);
+        configure(&mut cmd);
+        match cmd.status() {
+            Ok(status) if status.success() => return true,
+            Ok(status) => panic!(
+                "{what} failed using {} (status {status})",
+                candidate.join(" ")
+            ),
+            Err(_) => continue,
+        }
+    }
+    false
+}
+
+/// Compile the GTK3 C shim: the custom `RsfFixed` exact-placement container,
+/// GdkEvent field accessors, Pango/Cairo measurement/drawing helpers, and a
+/// few widget-local ABI-sensitive helpers. It is built with gcc using the
+/// cflags reported by pkg-config for `gtk+-3.0`.
+fn build_gtk3_helpers() {
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+    let src = manifest_dir.join("src/ports/gtk3/gtk_helpers.c");
+    println!("cargo:rerun-if-changed={}", src.display());
+    println!("cargo:rerun-if-changed=src/ports/gtk3");
+
+    let cflags = pkg_config(&["--cflags", "gtk+-3.0"])
+        .expect("pkg-config --cflags gtk+-3.0 failed for GTK3 backend");
+
+    let obj = out_dir.join("rsfusion_gtk3_helpers.o");
+    let compilers = tool_candidates("CC", "gcc");
+    let compiled = run_tool(&compilers, "GTK3 helper compilation", |cmd| {
+        cmd.args(["-std=c11", "-fPIC", "-O2", "-c"])
+            .arg(&src)
+            .arg("-o")
+            .arg(&obj);
+        for flag in split_tool(&cflags) {
+            cmd.arg(flag);
+        }
+    });
+    assert!(
+        compiled,
+        "no working C compiler found for GTK3 helper (install gcc or set CC)"
+    );
+
+    let lib = out_dir.join("librsfusion_gtk3_helpers.a");
+    let _ = std::fs::remove_file(&lib);
+    let archivers = tool_candidates("AR", "ar");
+    let archived = run_tool(&archivers, "GTK3 helper archiving", |cmd| {
+        cmd.args(["crs"]).arg(&lib).arg(&obj);
+    });
+    assert!(
+        archived,
+        "no working archiver found for GTK3 helper (install ar or set AR)"
+    );
+
+    println!("cargo:rustc-link-search=native={}", out_dir.display());
+    println!("cargo:rustc-link-lib=static=rsfusion_gtk3_helpers");
+}
+
+fn qt5_available() -> bool {
+    pkg_config_exists("Qt5Widgets")
+}
+
+fn link_qt5() {
+    if let Some(libs) = pkg_config(&["--libs", "Qt5Widgets", "Qt5Gui", "Qt5Core"]) {
+        for token in split_tool(&libs) {
+            if let Some(lib) = token.strip_prefix("-l") {
+                println!("cargo:rustc-link-lib=dylib={}", lib);
+            } else if let Some(dir) = token.strip_prefix("-L") {
+                println!("cargo:rustc-link-search=native={}", dir);
+            }
+        }
+    } else {
+        println!("cargo:rustc-link-lib=dylib=Qt5Core");
+        println!("cargo:rustc-link-lib=dylib=Qt5Widgets");
+        println!("cargo:rustc-link-lib=dylib=Qt5Gui");
+    }
+    // The C++ helper archive needs the C++ runtime; keep this even when
+    // pkg-config only names the Qt libraries.
+    println!("cargo:rustc-link-lib=dylib=stdc++");
 }
 
 /// Compile the tiny C++ shim that exposes Qt's inline event accessors
@@ -325,33 +657,35 @@ fn build_qt_helpers() {
     let src = manifest_dir.join("src/ports/qt5/qt_helpers.cpp");
     println!("cargo:rerun-if-changed={}", src.display());
 
-    let cflags = Command::new("pkg-config")
-        .args(["--cflags", "Qt5Core", "Qt5Gui", "Qt5Widgets"])
-        .output()
-        .expect("Failed to run pkg-config for Qt5 cflags");
-    let cflags = String::from_utf8_lossy(&cflags.stdout);
+    let cflags = pkg_config(&["--cflags", "Qt5Core", "Qt5Gui", "Qt5Widgets"])
+        .expect("pkg-config --cflags for Qt5 failed for Qt5 backend");
 
     let obj = out_dir.join("rsfusion_qt_helpers.o");
-    let mut cmd = Command::new("g++");
-    cmd.args(["-std=c++11", "-fPIC", "-O2", "-c"])
-        .arg(&src)
-        .arg("-o")
-        .arg(&obj);
-    for flag in cflags.split_whitespace() {
-        cmd.arg(flag);
-    }
-    let status = cmd.status().expect("Failed to compile Qt5 event helper");
-    assert!(status.success(), "Qt5 event helper compilation failed");
+    let compilers = tool_candidates("CXX", "g++");
+    let compiled = run_tool(&compilers, "Qt5 event helper compilation", |cmd| {
+        cmd.args(["-std=c++11", "-fPIC", "-O2", "-c"])
+            .arg(&src)
+            .arg("-o")
+            .arg(&obj);
+        for flag in split_tool(&cflags) {
+            cmd.arg(flag);
+        }
+    });
+    assert!(
+        compiled,
+        "no working C++ compiler found for Qt5 helper (install g++ or set CXX)"
+    );
 
     let lib = out_dir.join("librsfusion_qt5_helpers.a");
     let _ = std::fs::remove_file(&lib);
-    let status = Command::new("ar")
-        .args(["crs"])
-        .arg(&lib)
-        .arg(&obj)
-        .status()
-        .expect("Failed to archive Qt5 event helper");
-    assert!(status.success(), "Qt5 event helper archiving failed");
+    let archivers = tool_candidates("AR", "ar");
+    let archived = run_tool(&archivers, "Qt5 event helper archiving", |cmd| {
+        cmd.args(["crs"]).arg(&lib).arg(&obj);
+    });
+    assert!(
+        archived,
+        "no working archiver found for Qt5 helper (install ar or set AR)"
+    );
 
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=rsfusion_qt5_helpers");
@@ -366,20 +700,12 @@ fn write_dummy_qt5_sizes() {
 fn build_qt5_sizes() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
 
-    // Get Qt5 include paths from pkg-config
-    let pkg_output = Command::new("pkg-config")
-        .args(["--cflags", "Qt5Core", "Qt5Widgets", "Qt5Gui"])
-        .output()
-        .expect("Failed to run pkg-config for Qt5. Is qtbase5-dev installed?");
-
-    let cflags = String::from_utf8_lossy(&pkg_output.stdout);
-
-    let pkg_libs_output = Command::new("pkg-config")
-        .args(["--libs", "Qt5Core", "Qt5Widgets", "Qt5Gui"])
-        .output()
-        .expect("Failed to run pkg-config for Qt5 libs");
-
-    let libs = String::from_utf8_lossy(&pkg_libs_output.stdout);
+    // Get Qt5 include paths from pkg-config. Check exit status: a non-zero
+    // pkg-config must be a clear build error, not an empty flag list.
+    let cflags = pkg_config(&["--cflags", "Qt5Core", "Qt5Widgets", "Qt5Gui"])
+        .expect("pkg-config --cflags failed for Qt5 (is qtbase5-dev installed?)");
+    let libs = pkg_config(&["--libs", "Qt5Core", "Qt5Widgets", "Qt5Gui"])
+        .expect("pkg-config --libs failed for Qt5");
 
     // Write the C++ probe program
     let probe_src = out_dir.join("qt5_probe.cpp");
@@ -547,26 +873,44 @@ int main() {
     )
     .expect("Failed to write probe source");
 
-    // Compile the probe
+    // Compile the probe with the C++ candidate list (honouring CXX and
+    // target-prefixed compilers).
     let probe_bin = out_dir.join("qt5_probe");
-    let mut cmd = Command::new("g++");
-    cmd.arg("-fPIC").arg("-o").arg(&probe_bin).arg(&probe_src);
-
-    for flag in cflags.split_whitespace() {
-        cmd.arg(flag);
+    let compilers = tool_candidates("CXX", "g++");
+    let mut last_err = String::new();
+    let mut built = false;
+    for compiler in &compilers {
+        if compiler.is_empty() {
+            continue;
+        }
+        let mut cmd = Command::new(&compiler[0]);
+        cmd.args(&compiler[1..]);
+        cmd.arg("-fPIC").arg("-o").arg(&probe_bin).arg(&probe_src);
+        for flag in split_tool(&cflags) {
+            cmd.arg(flag);
+        }
+        for flag in split_tool(&libs) {
+            cmd.arg(flag);
+        }
+        match cmd.output() {
+            Ok(output) if output.status.success() => {
+                built = true;
+                break;
+            }
+            Ok(output) => {
+                panic!(
+                    "Qt5 probe compilation failed with {}:\n{}",
+                    compiler.join(" "),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            Err(e) => last_err = format!("{}: {e}", compiler.join(" ")),
+        }
     }
-    for flag in libs.split_whitespace() {
-        cmd.arg(flag);
-    }
-
-    let compile_result = cmd.output().expect("Failed to compile Qt5 size probe");
-
-    if !compile_result.status.success() {
-        panic!(
-            "Qt5 probe compilation failed:\n{}",
-            String::from_utf8_lossy(&compile_result.stderr)
-        );
-    }
+    assert!(
+        built,
+        "no working C++ compiler found for Qt5 size probe ({last_err})"
+    );
 
     // Run the probe
     let run_result = Command::new(&probe_bin)

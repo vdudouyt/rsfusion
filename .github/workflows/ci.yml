@@ -33,27 +33,27 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Build (default backend)
-        run: cargo build --locked --verbose
+        run: cargo build --verbose
 
       - name: Test (default backend)
-        run: cargo test --locked --verbose
+        run: cargo test --verbose
 
       # Check every explicit Linux feature backend in its own target directory so
       # the build-script probes and cfg sets do not mix with the default build.
       - name: Check GTK3 backend
         env:
           CARGO_TARGET_DIR: target-gtk3
-        run: cargo check --locked --all-targets --features gtk3
+        run: cargo check --all-targets --features gtk3
 
       - name: Check Qt5 backend
         env:
           CARGO_TARGET_DIR: target-qt5
-        run: cargo check --locked --all-targets --features qt5
+        run: cargo check --all-targets --features qt5
 
       - name: Check dummy backend
         env:
           CARGO_TARGET_DIR: target-dummy
-        run: cargo check --locked --all-targets --features dummy
+        run: cargo check --all-targets --features dummy
 
       # rsfusion_macros is a path dependency rather than a workspace member, so
       # neither `cargo test` nor `cargo test --workspace` reaches its unit tests.

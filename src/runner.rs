@@ -45,11 +45,7 @@ pub fn run_update_pass_public(view: &mut dyn ViewTrait, tree: &mut WidgetTree) {
 
 /// Run with the platform's normal backend.
 ///
-/// On Linux with Qt5 available this is `run_with(view, Qt5Backend::new())`; on
-/// macOS it is the AppKit backend. A build without either (and every target
-/// that is neither) falls back to the headless
-/// [`DummyBackend`](crate::ports::dummy::DummyBackend), so examples still
-/// type-check and start; they simply have no window to show.
+/// On macOS this is `run_with(view, AppKitBackend::new())`.
 #[cfg(target_os = "macos")]
 pub fn run<V: IntoView + 'static>(view: V) {
     run_with(view, crate::ports::appkit::AppKitBackend::new());
@@ -65,8 +61,24 @@ pub fn run<V: IntoView + 'static>(view: V) {
 
 /// Run with the platform's normal backend.
 ///
-/// With Qt5 available this is exactly `run_with(view, Qt5Backend::new())`.
-#[cfg(all(not(target_os = "macos"), not(target_os = "windows"), rsfusion_qt5))]
+/// On Linux with GTK3 available (preferred when both toolkits are installed;
+/// override at build time with `RSFUSION_LINUX_BACKEND=gtk3|qt5`) this is
+/// `run_with(view, Gtk3Backend::new())`.
+#[cfg(all(target_os = "linux", rsfusion_gtk3))]
+pub fn run<V: IntoView + 'static>(view: V) {
+    run_with(view, crate::ports::gtk3::Gtk3Backend::new());
+}
+
+/// Run with the platform's normal backend.
+///
+/// On Linux with a Qt5-only build this is
+/// `run_with(view, Qt5Backend::new())`.
+#[cfg(all(
+    not(target_os = "macos"),
+    not(target_os = "windows"),
+    not(rsfusion_gtk3),
+    rsfusion_qt5
+))]
 pub fn run<V: IntoView + 'static>(view: V) {
     run_with(view, crate::ports::qt5::Qt5Backend::new());
 }
@@ -74,10 +86,11 @@ pub fn run<V: IntoView + 'static>(view: V) {
 /// Run with the platform's normal backend.
 ///
 /// See the Qt-enabled variant above; this is the headless fallback used when the
-/// build script could not find Qt5.
+/// build script could not find GTK3 or Qt5.
 #[cfg(all(
     not(target_os = "macos"),
     not(target_os = "windows"),
+    not(rsfusion_gtk3),
     not(rsfusion_qt5)
 ))]
 pub fn run<V: IntoView + 'static>(view: V) {

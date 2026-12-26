@@ -57,6 +57,6 @@ jobs:
 
       # rsfusion_macros is a path dependency rather than a workspace member, so
       # neither `cargo test` nor `cargo test --workspace` reaches its unit tests.
-      # No --locked: that crate has no committed lockfile, so it resolves fresh.
+      # Library crates do not commit lockfiles, so dependencies resolve fresh.
       - name: Test rsfusion_macros
         run: cargo test --manifest-path rsfusion_macros/Cargo.toml --verbose

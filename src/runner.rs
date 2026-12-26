@@ -45,54 +45,48 @@ pub fn run_update_pass_public(view: &mut dyn ViewTrait, tree: &mut WidgetTree) {
 
 /// Run with the platform's normal backend.
 ///
-/// On macOS this is `run_with(view, AppKitBackend::new())`.
-#[cfg(target_os = "macos")]
+/// Selected at compile time by a backend feature flag. With no backend feature
+/// enabled, [the build script](build.rs) picks the target's default: `winapi`
+/// on Windows, `appkit` on macOS, `qt5` on Linux/BSDs, and `dummy` elsewhere.
+/// Explicit features are `winapi`, `qt5`, `gtk3`, `appkit`, and `dummy`.
+#[cfg(rsfusion_appkit)]
 pub fn run<V: IntoView + 'static>(view: V) {
     run_with(view, crate::ports::appkit::AppKitBackend::new());
 }
 
-/// Run with the platform's normal backend.
-///
-/// On Windows this is the native Win32 backend.
-#[cfg(target_os = "windows")]
+/// Run with the platform's normal backend (`winapi` feature).
+#[cfg(rsfusion_winapi)]
 pub fn run<V: IntoView + 'static>(view: V) {
     run_with(view, crate::ports::winapi::Win32Backend::new());
 }
 
-/// Run with the platform's normal backend.
-///
-/// On Linux with GTK3 available (preferred when both toolkits are installed;
-/// override at build time with `RSFUSION_LINUX_BACKEND=gtk3|qt5`) this is
-/// `run_with(view, Gtk3Backend::new())`.
-#[cfg(all(target_os = "linux", rsfusion_gtk3))]
+/// Run with the platform's normal backend (`gtk3` feature).
+#[cfg(rsfusion_gtk3)]
 pub fn run<V: IntoView + 'static>(view: V) {
     run_with(view, crate::ports::gtk3::Gtk3Backend::new());
 }
 
-/// Run with the platform's normal backend.
-///
-/// On Linux with a Qt5-only build this is
-/// `run_with(view, Qt5Backend::new())`.
-#[cfg(all(
-    not(target_os = "macos"),
-    not(target_os = "windows"),
-    not(rsfusion_gtk3),
-    rsfusion_qt5
-))]
+/// Run with the platform's normal backend (`qt5` feature).
+#[cfg(rsfusion_qt5)]
 pub fn run<V: IntoView + 'static>(view: V) {
     run_with(view, crate::ports::qt5::Qt5Backend::new());
 }
 
-/// Run with the platform's normal backend.
-///
-/// See the Qt-enabled variant above; this is the headless fallback used when the
-/// build script could not find GTK3 or Qt5.
-#[cfg(all(
-    not(target_os = "macos"),
-    not(target_os = "windows"),
-    not(rsfusion_gtk3),
-    not(rsfusion_qt5)
-))]
+/// Run with the headless backend (`dummy` feature, or a target with no native
+/// backend).
+#[cfg(rsfusion_dummy)]
+pub fn run<V: IntoView + 'static>(view: V) {
+    run_with(view, crate::ports::dummy::DummyBackend::new());
+}
+
+/// Fallback if no backend was selected by the build script.
+#[cfg(not(any(
+    rsfusion_appkit,
+    rsfusion_winapi,
+    rsfusion_gtk3,
+    rsfusion_qt5,
+    rsfusion_dummy
+)))]
 pub fn run<V: IntoView + 'static>(view: V) {
     eprintln!("rsfusion: no native backend for this build; running with the headless backend");
     run_with(view, crate::ports::dummy::DummyBackend::new());

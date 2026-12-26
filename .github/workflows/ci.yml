@@ -23,10 +23,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # GTK3 is the preferred Linux backend; libgtk-3-dev brings the headers, the
-      # .so dev symlinks and the pkg-config file that build.rs probes. Qt5 headers
-      # are kept installed too so the RSFUSION_LINUX_BACKEND=qt5 fallback path keeps
-      # compiling in CI.
+      # Qt5 is the default Linux backend; GTK3 is selected with `--features gtk3`.
+      # The headers provide the pkg-config files that build.rs probes.
       - name: Install native toolkit headers
         run: |
           sudo apt-get update
@@ -34,20 +32,28 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Build
+      - name: Build (default backend)
         run: cargo build --locked --verbose
 
-      - name: Test
+      - name: Test (default backend)
         run: cargo test --locked --verbose
 
-      # Keep the Qt5 fallback module compiling too. Use a separate target
-      # directory so the GTK3 build cache is untouched and the build script
-      # sees potentially different cfg/features cleanly.
+      # Check every explicit Linux feature backend in its own target directory so
+      # the build-script probes and cfg sets do not mix with the default build.
+      - name: Check GTK3 backend
+        env:
+          CARGO_TARGET_DIR: target-gtk3
+        run: cargo check --locked --all-targets --features gtk3
+
       - name: Check Qt5 backend
         env:
-          RSFUSION_LINUX_BACKEND: qt5
           CARGO_TARGET_DIR: target-qt5
-        run: cargo check --locked --all-targets
+        run: cargo check --locked --all-targets --features qt5
+
+      - name: Check dummy backend
+        env:
+          CARGO_TARGET_DIR: target-dummy
+        run: cargo check --locked --all-targets --features dummy
 
       # rsfusion_macros is a path dependency rather than a workspace member, so
       # neither `cargo test` nor `cargo test --workspace` reaches its unit tests.

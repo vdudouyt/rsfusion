@@ -3,7 +3,7 @@
 RSFusion is a **native look-and-feel** reactive GUI framework for Rust.
 For defining the views, it puts an emphasis on the compact XUL-inspired XML dialect - so think of it like a statically-typed compiled dialect of XUL with Angular-like data binding capabilities.
 
-When rendering the widgets, it **actually** uses the underlying OS libraries instead of mocking them: [WinAPI](https://crates.io/crates/winapi) on Windows, [AppKit](https://crates.io/crates/objc2-app-kit) on macOS, and native GTK3 on Linux (with a minimal subset of Qt5 as a fallback). The GTK3 backend is preferred when both toolkits are available; set `RSFUSION_LINUX_BACKEND=gtk3` or `RSFUSION_LINUX_BACKEND=qt5` at build time to force one.
+When rendering the widgets, it **actually** uses the underlying OS libraries instead of mocking them: [WinAPI](https://crates.io/crates/winapi) on Windows, [AppKit](https://crates.io/crates/objc2-app-kit) on macOS, and either a minimal subset of Qt5 (default) or native GTK3 on Linux and BSDs. A headless dummy backend is also available. Select the backend at compile time with the `winapi`, `qt5`, `gtk3`, `appkit`, or `dummy` Cargo feature.
 
 ## Getting started
 
@@ -232,18 +232,31 @@ all.
 
 ---
 
-## Linux backend notes (GTK3 primary, Qt5 fallback)
+## Backend selection and Linux notes
 
-On Linux the build script prefers GTK3 (pkg-config `gtk+-3.0`) and falls back
-to the minimal Qt5 backend when GTK3 is not installed, then to the headless
-dummy backend. Set `RSFUSION_LINUX_BACKEND=gtk3` or
-`RSFUSION_LINUX_BACKEND=qt5` to force a backend; an explicitly requested
-missing toolkit is a clear build error rather than a silent fallback. Toolchain
-overrides follow Cargo conventions: target-specific
-`CC_<target>`/`CXX_<target>`/`AR_<target>`/`LD_<target>`/`WINDRES_<target>`
-take precedence over host variables, and multi-word `CC`/`CXX`/`AR`/`LD`/
-`WINDRES`/`PKG_CONFIG` values plus quoted pkg-config flags are split correctly
-(the Win32 manifest tool lookups use the same splitting path).
+The backend is chosen at compile time with mutually exclusive Cargo features:
+
+| Feature | Backend | Default for |
+|---|---|---|
+| `winapi` | Win32 | Windows |
+| `qt5` | minimal Qt5 | Linux and BSDs |
+| `gtk3` | native GTK3 | optional |
+| `appkit` | AppKit | macOS |
+| `dummy` | headless | other targets / explicit headless builds |
+
+With no backend feature enabled, `build.rs` selects the default for the target
+platform. Enable one explicitly with `cargo build --features gtk3` (or
+`cargo add rsfusion --features gtk3`); enabling more than one backend feature
+is a compile error. Explicit features are not restricted by the build script
+to a particular target OS: they attempt to build the requested backend using
+that platform's `pkg-config` and compiler, and report missing toolchains
+naturally. `--features dummy` produces a headless build for tests or targets
+without a native toolkit. Toolchain overrides follow Cargo conventions:
+target-specific `CC_<target>`/`CXX_<target>`/`AR_<target>`/`LD_<target>`/
+`WINDRES_<target>` take precedence over host variables, and multi-word
+`CC`/`CXX`/`AR`/`LD`/`WINDRES`/`PKG_CONFIG` values plus quoted pkg-config flags
+are split correctly (the Win32 manifest tool lookups use the same splitting
+path).
 
 ### GTK3 widget mapping
 
@@ -1004,11 +1017,11 @@ A child with no `row` is auto-placed. Window `margin` (on
 # Widget reference
 
 This is the exhaustive lookup for the XML vocabulary: each tag, its
-attributes, and the native widget the GTK3, Win32, AppKit and Qt5-fallback ports create.
-Visual tags open with their native counterpart on Windows, macOS and Linux
-(GTK3 preferred, with the minimal Qt5 backend as a fallback). The tutorial
-sections above explain the reactive model; this part is for finding the exact
-spelling.
+attributes, and the native widget the GTK3, Win32, AppKit and Qt5 ports create.
+Visual tags open with their native counterpart on Windows, macOS and Linux/BSDs
+(Qt5 by default, with native GTK3 via `--features gtk3`; see above). The
+tutorial sections above explain the reactive model; this part is for finding
+the exact spelling.
 
 ## Button
 

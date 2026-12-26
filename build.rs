@@ -86,8 +86,11 @@ pub const OFFSET_QMOUSEEVENT_BUTTON: usize = 80;
 
 fn main() {
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    println!("cargo:rustc-check-cfg=cfg(rsfusion_winapi)");
     println!("cargo:rustc-check-cfg=cfg(rsfusion_qt5)");
     println!("cargo:rustc-check-cfg=cfg(rsfusion_gtk3)");
+    println!("cargo:rustc-check-cfg=cfg(rsfusion_appkit)");
+    println!("cargo:rustc-check-cfg=cfg(rsfusion_dummy)");
     println!("cargo:rerun-if-changed=build.rs");
     // Toolchain selection and pkg-config lookup must invalidate the build script
     // when the caller changes them, including per-target CC_<target>/AR_<target>.
@@ -117,46 +120,72 @@ fn main() {
         println!("cargo:rerun-if-env-changed=TARGET_{target}");
     }
 
-    if target_os == "linux" {
-        println!("cargo:rerun-if-env-changed=RSFUSION_LINUX_BACKEND");
-        println!("cargo:rerun-if-changed=build.rs");
+    let enabled: Vec<&str> = [
+        ("winapi", "CARGO_FEATURE_WINAPI"),
+        ("qt5", "CARGO_FEATURE_QT5"),
+        ("gtk3", "CARGO_FEATURE_GTK3"),
+        ("appkit", "CARGO_FEATURE_APPKIT"),
+        ("dummy", "CARGO_FEATURE_DUMMY"),
+    ]
+    .into_iter()
+    .filter(|&(_, var)| env::var_os(var).is_some())
+    .map(|(name, _)| name)
+    .collect();
+    if enabled.len() > 1 {
+        panic!(
+            "rsfusion backend features are mutually exclusive; enable only one of \
+             winapi, qt5, gtk3, appkit, dummy (got: {})",
+            enabled.join(", ")
+        );
+    }
+    let explicit = enabled.first().copied();
+    let selected = explicit.unwrap_or_else(|| default_backend_for(&target_os));
 
-        let forced = env::var("RSFUSION_LINUX_BACKEND")
-            .ok()
-            .map(|v| v.trim().to_ascii_lowercase())
-            .filter(|v| !v.is_empty());
-
-        match forced.as_deref() {
-            Some("gtk3") => {
-                if gtk3_available() {
-                    build_gtk3();
-                } else {
-                    panic!(
-                        "RSFUSION_LINUX_BACKEND=gtk3 was requested but gtk+-3.0 was not found by pkg-config"
-                    );
-                }
+    match selected {
+        "winapi" => {
+            println!("cargo:rustc-cfg=rsfusion_winapi");
+            write_dummy_qt5_sizes();
+            if target_os == "windows" {
+                build_win32_manifest();
             }
-            Some("qt5") => {
-                if qt5_available() {
-                    build_qt5();
-                } else {
-                    panic!(
-                        "RSFUSION_LINUX_BACKEND=qt5 was requested but Qt5Widgets was not found by pkg-config"
-                    );
-                }
-            }
-            Some(other) => {
+        }
+        "appkit" => {
+            println!("cargo:rustc-cfg=rsfusion_appkit");
+            write_dummy_qt5_sizes();
+        }
+        "qt5" => {
+            if qt5_available() {
+                build_qt5();
+            } else if explicit.is_some() {
                 panic!(
-                    "unknown RSFUSION_LINUX_BACKEND value {:?}; expected gtk3 or qt5",
-                    other
+                    "the qt5 backend feature was requested but Qt5Widgets was not found by pkg-config"
+                );
+            } else {
+                println!(
+                    "cargo:warning=Qt5Widgets not found; compiling without a native Linux/BSD \
+                     backend. Use `--features gtk3` for GTK3 or install Qt5."
+                );
+                write_dummy_qt5_sizes();
+                println!("cargo:rustc-cfg=rsfusion_dummy");
+            }
+        }
+        "gtk3" => {
+            if gtk3_available() {
+                build_gtk3();
+            } else {
+                panic!(
+                    "the gtk3 backend feature was requested but gtk+-3.0 was not found by pkg-config"
                 );
             }
-            None => select_default_linux_backend(),
         }
-    } else if target_os == "windows" {
-        write_dummy_qt5_sizes();
-        build_win32_manifest();
+        "dummy" => {
+            println!("cargo:rustc-cfg=rsfusion_dummy");
+            write_dummy_qt5_sizes();
+        }
+        _ => unreachable!("known backend feature"),
+    }
 
+    if target_os == "windows" {
         // Every windowed example is a GUI-subsystem executable. Tests and
         // benches stay console programs so their output is visible. (This
         // package has no `[[bin]]` targets, so `rustc-link-arg-bins` is not a
@@ -173,6 +202,16 @@ fn main() {
         println!("cargo:rustc-link-lib=dylib=msimg32");
         println!("cargo:rerun-if-changed=rsfusion.rc");
         println!("cargo:rerun-if-changed=rsfusion.manifest");
+    }
+}
+
+/// Default backend when no backend feature was selected.
+fn default_backend_for(target_os: &str) -> &'static str {
+    match target_os {
+        "windows" => "winapi",
+        "macos" => "appkit",
+        "linux" | "freebsd" | "openbsd" | "netbsd" | "dragonfly" => "qt5",
+        _ => "dummy",
     }
 }
 
@@ -334,22 +373,6 @@ fn build_win32_manifest() {
         "no working ar found ({}); install the MinGW tools or set AR",
         last_error.unwrap_or_default()
     );
-}
-
-fn select_default_linux_backend() {
-    // Prefer GTK3 when both toolkits are installed; fall back to Qt5, then to
-    // the headless dummy backend.
-    if gtk3_available() {
-        build_gtk3();
-    } else if qt5_available() {
-        build_qt5();
-    } else {
-        println!(
-            "cargo:warning=Neither gtk+-3.0 nor Qt5Widgets was found; compiling without a native \
-             Linux backend. An executable that opens a window needs GTK3 or Qt5."
-        );
-        write_dummy_qt5_sizes();
-    }
 }
 
 fn build_gtk3() {

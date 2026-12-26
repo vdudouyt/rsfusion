@@ -120,6 +120,17 @@ png = "0.18"
 
 [dev-dependencies]
 
+# Compile-time backend selection. Backends are mutually exclusive; when none is
+# enabled, the build script selects the target platform's default (winapi on
+# Windows, appkit on macOS, qt5 on Linux/BSDs, dummy elsewhere).
+[features]
+default = []
+winapi = []
+qt5 = []
+gtk3 = []
+appkit = []
+dummy = []
+
 # Unsafe is confined to the native backend boundary in src/ports/, where the Qt5
 # FFI, the AppKit FFI and the thread-local active view/tree live. Every other
 # target in the package (lib, tests, examples, build script) is checked by this

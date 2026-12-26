@@ -10,14 +10,14 @@ use std::cell::Cell;
 use std::path::PathBuf;
 
 pub mod active;
-#[cfg(target_os = "macos")]
+#[cfg(rsfusion_appkit)]
 pub mod appkit;
 pub mod dummy;
-#[cfg(all(target_os = "linux", rsfusion_gtk3))]
+#[cfg(rsfusion_gtk3)]
 pub mod gtk3;
-#[cfg(all(target_os = "linux", rsfusion_qt5))]
+#[cfg(rsfusion_qt5)]
 pub mod qt5;
-#[cfg(target_os = "windows")]
+#[cfg(rsfusion_winapi)]
 pub mod winapi;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

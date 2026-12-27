@@ -3,7 +3,7 @@
 RSFusion is a **native look-and-feel** reactive GUI framework for Rust.
 For defining the views, it puts an emphasis on the compact XUL-inspired XML dialect - so think of it like a statically-typed compiled dialect of XUL with Angular-like data binding capabilities.
 
-When rendering the widgets, it **actually** uses the underlying OS libraries instead of mocking them: [WinAPI](https://crates.io/crates/winapi) on Windows, [AppKit](https://crates.io/crates/objc2-app-kit) on macOS, and either a minimal subset of Qt5 (default) or native GTK3 on Linux and BSDs. A headless dummy backend is also available. Select the backend at compile time with the `winapi`, `qt5`, `gtk3`, `appkit`, or `dummy` Cargo feature.
+When rendering the widgets, it **actually** uses the underlying OS libraries instead of mocking them: [WinAPI](https://crates.io/crates/winapi) on Windows, [AppKit](https://crates.io/crates/objc2-app-kit) on macOS, native BeAPI on Haiku, and either a minimal subset of Qt5 (default) or native GTK3 on Linux and BSDs. A headless dummy backend is also available. Select the backend at compile time with the `winapi`, `qt5`, `gtk3`, `appkit`, `haiku`, or `dummy` Cargo feature.
 
 ## Getting started
 
@@ -242,10 +242,12 @@ The backend is chosen at compile time with mutually exclusive Cargo features:
 | `qt5` | minimal Qt5 | Linux and BSDs |
 | `gtk3` | native GTK3 | optional |
 | `appkit` | AppKit | macOS |
+| `haiku` | native Haiku (libbe) | Haiku |
 | `dummy` | headless | other targets / explicit headless builds |
 
 With no backend feature enabled, `build.rs` selects the default for the target
-platform. Enable one explicitly with `cargo build --features gtk3` (or
+platform (`winapi` on Windows, `appkit` on macOS, `qt5` on Linux/BSDs, `haiku`
+on Haiku). Enable one explicitly with `cargo build --features gtk3` (or
 `cargo add rsfusion --features gtk3`); enabling more than one backend feature
 is a compile error. Explicit features are not restricted by the build script
 to a particular target OS: they attempt to build the requested backend using
@@ -371,6 +373,150 @@ native paging behaviour (which can differ from Qt style jump-to-click); the
 custom GTK3 splitter clamps drags to an 8 px pane floor instead of per-pane
 declared minimum widths/heights and does not clip overflowing pane children.
 
+### Haiku widget mapping
+
+The default backend on Haiku is `haiku`; `build.rs` compiles `haiku_shim.cpp`
+with the system C++ compiler against the BeAPI and links `libbe`,
+`libtranslation` (PNG snapshot encoding), `libtracker` (`BFilePanel`) and
+`libstdc++` into the crate. All Rust `unsafe` code is confined to the Haiku
+FFI module under `src/ports/haiku/**`; that directory also contains the direct
+C++ BeAPI shim. Builds work offline with the system toolchain
+(`cargo --offline`).
+
+| RSFusion | Haiku widget |
+|---|---|
+| `Window` / `MainWindow` | custom content-sized `BWindow` (`RsfWindow`) + `RsfContentView`; native `BMenuBar`/toolbar chrome is laid out around the content |
+| `Dialog` / `run_dialog` | custom modal `BWindow` (`B_MODAL_SUBSET_WINDOW_FEEL`, added to the parent's subset) |
+| `Text` | `BStringView` subclass |
+| `Button` / `CheckBox` / `RadioButton` | `BButton` / `BCheckBox` / `BRadioButton` subclasses |
+| `TextField` / `DatePicker` / `TimePicker` | custom `BView` text field (`RsfTextFieldView`; date/time validation is handled in Rust) |
+| `TextArea` | `BTextView` in custom `RsfScrollBox` |
+| `RichTextArea` | rich `BTextView` subclass in custom `RsfScrollBox` (bold/italic/underline/strike/headings/links) |
+| `ComboBox` | `BMenuField` + `BPopUpMenu` |
+| `ListBox` | `BListView` in custom `RsfScrollBox` |
+| `Slider` | `BSlider` |
+| `SpinBox` / `DoubleSpinBox` | custom `RsfSpinBoxView` (text field + arrow buttons) |
+| `ProgressBar` / `ScrollBar` | custom `BView` controls (`RsfProgressView` / `RsfScrollBarView`) |
+| `Table` / `Tree` | custom owner-drawn `BView` grids (`RsfTableView` / `RsfTreeView`) using Haiku `ControlLook`, UI colours and fonts with custom scrollbars; Table cell widgets live in a clipped `RsfTableCellHost` |
+| `Splitter` | custom `RsfSplitterView` |
+| `TabBar` / `TabBox` | custom `RsfTabBarView` |
+| `GroupBox` / `HLine` / `VLine` / `Spacer` | `BBox` / custom `RsfLineView` / `RsfPanelView` |
+| `Image` / `Hyperlink` | custom `RsfImageView` / `RsfLinkView` |
+| `SelfDrawn` | custom `RsfCanvasView` `BView` with `B_INPUT_METHOD_AWARE` |
+| `MenuBar` / `Menu` / `MenuItem` | `BMenuBar` / `BMenu` / custom `BMenuItem` subclasses |
+| `ToolBar` | custom `RsfToolBarView` with `BButton` tool items and separators; all four positions are supported |
+| `TrayIcon` | floating borderless `RsfTrayWindow` fallback at the top-right of the screen (not a Deskbar replicant) |
+| `ContextMenu` / `msgbox` / file dialogs | `BPopUpMenu` / `BAlert` / `BFilePanel` (see below) |
+
+### Standard dialogs on Haiku
+
+`msgbox` and `confirm` use Haiku's asynchronous `BAlert` (`RsfAlert`) with an
+invoker whose completion is routed through the application/main thread; the
+alert window is joined before its invoker is released, and open alerts are
+closed on quit/shutdown. Completion reaches Rust through the shim event queue
+(`RSF_EV_DIALOG_DONE`). File, save and directory choosers use `BFilePanel` with a
+custom token `BMessage` and a `BRefFilter` built from the Qt-style filter string
+(concrete glob patterns are applied; an `All files (*)` group is used only when
+no concrete pattern is present). Directory mode uses `B_DIRECTORY_NODE` and
+labels the button `Select`. The blocking loops pump application messages,
+native queued events, deferred events and Tick and stop on application quit.
+Colour, font and text/int/double/item input dialogs are custom modal `BWindow`s
+with default focus, Escape to cancel, Enter to accept and parent subset wiring;
+`ProgressDialog` uses a modal-to-parent (`B_MODAL_SUBSET_WINDOW_FEEL`) custom
+`BWindow` with a `BStatusBar` and cancel flag whose `set_value`/`set_label` calls
+pump native queued events non-blockingly while preserving Tick deferral. In
+`--rsfusion-snapshot` mode every blocking dialog/service, modal loop and context
+menu is skipped with a log line. Custom modal views (`run_dialog`) are exact
+content-sized custom `BWindow`s; Escape cancels and a `default` button responds
+to plain Enter. Nested modal dialogs resolve the normal top-level ancestor for
+subset wiring, falling back to `B_MODAL_APP_WINDOW_FEEL` if `AddToSubset` fails
+or no parent exists; parent frames are read only under a timed lock.
+
+### Progress and nested loops
+
+`BApplication::Run()` is never called: the Rust main thread owns the rsfusion
+event loop, while each `BWindow` (including dialogs, progress windows, file
+panels and the tray fallback) runs its own Haiku looper thread. Window/view hooks
+only enqueue small event records into a mutex-protected queue; the Rust pump
+drains that queue, manually pumps application messages (`BApplication::Pump`),
+delivers `Event::Tick`, and blocks on the queue condition variable between
+events. Modal dialogs, progress loops and context-menu tracking use the same
+pump in a nested loop.
+
+Cross-thread MPSC wakeups use per-tree pending tokens in a shared `WakeState`:
+a worker only marks its tree token and posts a native wake event when the token
+actually transitions from absent to present, so bursts coalesce and no Haiku
+API runs off the UI thread. The main tree token is recorded at `show_window`
+and main-tree ticks are deferred until the event loop starts, and a custom modal
+dialog binds its waker to its own tree so dialog messages drain live while
+main-tree messages remain pending until the dialog closes. Native events that
+would re-enter a controller callback while its state is borrowed are queued and
+drained after the outer callback returns; dialog completion, cancellation and
+application quit are still handled promptly inside modal/progress loops. The
+context-menu popup runs `BPopUpMenu::Go` on a helper thread while the Rust loop
+polls completion and pumps events plus the active tree's live Tick (so worker
+mpsc messages still arrive while the popup is open); Escape or cancelling
+hides/closes the menu and joins the helper thread before cleanup. It returns the
+original top-level item index, returns `None` on cancel/quit, and is skipped in
+snapshot mode.
+
+### Theme, metrics, and colours
+
+Haiku queries `ui_color()` roles for panel/document background, text, control
+border, highlight/selection, link, failure and success colours, and reads
+`be_plain_font` / `be_fixed_font` for the UI and monospace font specs.
+`theme::current()` refreshes this snapshot through the shim. Text measurement
+and font metrics use `BFont::StringWidth` and `font_height`. Explicit cell
+foreground/background markup and selected table rows use contrast-aware
+colours; `Color::Inherit` resolves against the active theme in Canvas and
+self-drawn widgets. As with other ports, OS theme-change notifications are not
+registered, so running windows do not repaint automatically when appearance
+settings change.
+
+### Input, IME, shortcuts, chrome, and limitations
+
+Self-drawn widgets use a `BView` with `B_INPUT_METHOD_AWARE`:
+key/focus/mouse/wheel events become portable `Event::Input` values, mouse
+`transit` maps to enter/move/leave, and `B_INPUT_METHOD_EVENT` changes/commits
+are forwarded to `on_preedit`/`on_text`. While a self-drawn preedit is active
+the shortcut hook ignores plain keys. Native editable controls keep their own
+Haiku text-input behaviour; plain printable widget/window shortcuts are skipped
+there as a best-effort IME mitigation. Shortcuts match exact portable
+Ctrl/Alt/Shift combinations (Meta/Command counts as an unmatched extra
+modifier); widget-scoped shortcuts walk the focused ancestor chain first, then
+window-scoped shortcuts, then menu/toolbar/tray accelerators registered in the
+shared per-window registry. Menu items display their shortcuts in native menus,
+toolbar items show them in tooltips, and accelerators are deduplicated. Shortcut
+registry lookups and chrome accelerators are mutex-protected against window
+threads, and shortcut matching follows the same widget -> window -> chrome
+precedence as the shim. Modal Escape cancels and Enter activates a declared
+default button. Menu bars use `BMenuBar`/`BMenu`, toolbars are custom
+native-styled views that participate in the window content layout (the content
+is resized to exclude chrome and min-size accounting includes chrome), and tray
+icons use a borderless floating fallback window because this port does not
+install a Deskbar replicant; when no explicit tray pixmap is supplied, the tray
+follows the window icon, including `set_window_icon` updates arriving after the
+tray was installed.
+
+**Limitations:** Window icons are decoded and remembered for the tray fallback
+(and updated when `set_window_icon` is called after tray installation), but
+Haiku's `BWindow` has no public per-window icon API, so the main window icon is
+not applied. `TrayIcon` is a floating borderless fallback window at the
+top-right of the screen, not a Deskbar replicant. `Table`/`Tree` are custom
+owner-drawn grids rather than native column/outline views; `Table` supports
+native cell widgets in a clipped host, while `Tree` is entirely owner-drawn.
+`BFilePanel` has no filter dropdown UI, so its `BRefFilter` applies concrete glob
+patterns (or allows all files when the filter has no concrete patterns). The
+colour/font/input dialogs are custom modal `BWindow`s rather than full tablet
+colour/font pickers. Snapshot capture uses `BScreen::ReadBitmap` over the
+window's bounds plus `BTranslatorRoster` PNG encoding, so it captures screen
+pixels from the window area and requires the window to be visible and not
+occluded by another window (other windows can appear in the capture). A
+`Hyperlink` without a callback opens its URL with Haiku's `open` command. The
+splitter clamps drags to an 8 px pane floor and does not clip overflowing pane
+children; context menu submenus can be displayed and navigated, but a selected
+submenu leaf reports its parent top-level item index.
+
 ---
 
 ## Standard dialogs
@@ -424,7 +570,7 @@ typing a new value. Returns the chosen index, or `None` when cancelled.
 
 Opens the native colour chooser seeded with `initial`; `show(initial)` is an
 alias. `Color::Inherit` has no concrete value and is seeded as black on GTK3,
-Qt5 and AppKit. `Color::Green` is canonical lime `(0, 255, 0)` on GTK3 (matching
+Qt5, AppKit and Haiku. `Color::Green` is canonical lime `(0, 255, 0)` on GTK3 (matching
 Qt5 and the canvas palette). Returns `None` when cancelled.
 
 ### `rsfusion::fontdialog::pick`
@@ -492,9 +638,9 @@ Asks a confirmation question. Returns `true` when the user accepts, otherwise
 Opens a modal-to-parent progress dialog (WindowModal semantics). The returned
 handle updates the bar and label, polls for cancellation, and closes the
 dialog; dropping it also closes the dialog. The operation driving it should
-yield regularly (`set_value` pumps the native event queue on Qt5, AppKit and
-GTK3; Win32 updates the control directly and handles input through the normal
-message loop). On GTK3 the progress dialog is transient for the active window
+yield regularly (`set_value` pumps the native event queue on Qt5, AppKit, GTK3
+and Haiku; Win32 updates the control directly and handles input through the
+normal message loop). On GTK3 the progress dialog is transient for the active window
 and connects to the native `destroy` signal so parent teardown removes its
 handle; closing/dropping tears down nested dialogs innermost-first. While a
 progress loop (or a standard native dialog) pumps events inside a controller
@@ -593,7 +739,7 @@ if let Some(done) = rsfusion::run_dialog(dlg) {
 ```
 
 Platform widgets: Qt5 `QDialog`; Win32 a custom modal top-level window; AppKit
-`NSWindow` + `runModalForWindow:`.
+`NSWindow` + `runModalForWindow:`; Haiku a custom modal `BWindow`.
 
 ---
 
@@ -853,7 +999,8 @@ fallbacks) through `GtkStyleContext::lookup_color` (Yaru light/dark safe, no
 injected CSS, cached probe window), Qt5 queries `QPalette` and the system fonts,
 Win32 uses `GetSysColor` and `NONCLIENTMETRICS` (classic, high-contrast or
 customized system colours; it does not opt the process into Windows 10/11 dark
-app mode), and AppKit uses the dynamic system `NSColor`/`NSFont` values.
+app mode), AppKit uses the dynamic system `NSColor`/`NSFont` values, and Haiku
+queries `ui_color()` roles plus `be_plain_font`/`be_fixed_font`.
 Repaints and `Canvas::new` use a cached resolved snapshot, while an explicit
 `theme::current()` refreshes that snapshot from the OS (when the active backend
 provides a resolver); GTK3's resolver is safe to call inside a `draw` callback
@@ -863,9 +1010,9 @@ running window is not automatically repainted when the OS appearance changes.
 
 Font metrics come from the real platform font engine (GTK3 Pango/Cairo
 `PangoLayout`/`PangoFontMetrics`, Qt `QFontMetrics`, GDI
-`TEXTMETRIC`/`GetTextExtentPoint32W`, AppKit `NSFont`/`NSStringDrawing`); when
-there is no active backend (headless tests) `Canvas` falls back to deterministic
-metrics. Higher-level layout such as monospace cell grids, line numbers and
+`TEXTMETRIC`/`GetTextExtentPoint32W`, AppKit `NSFont`/`NSStringDrawing`, Haiku
+`BFont::StringWidth`/`font_height`); when there is no active backend (headless
+tests) `Canvas` falls back to deterministic metrics. Higher-level layout such as monospace cell grids, line numbers and
 cursor/selection rectangles belongs in the widget code, built from these
 generic primitives.
 
@@ -905,6 +1052,13 @@ and deliver them as `Event::Input(…)` to the widget's node:
   through `interpretKeyEvents:`, so dead keys, Option-composed characters and
   input methods (marked text plus commit) go through the native text input
   system. Control/Command/function keys map directly to portable key events.
+* **Haiku** uses a `BView` with `B_INPUT_METHOD_AWARE`: key, focus, mouse and
+  wheel hooks enqueue portable input events, `transit` maps to mouse
+  enter/move/leave, and `B_INPUT_METHOD_EVENT` changes/commits are forwarded to
+  `on_preedit`/`on_text`. Plain-key shortcuts are suppressed while a self-drawn
+  preedit is active; native editable controls keep their own Haiku input
+  handling with the same printable-character shortcut mitigation documented in
+  the Haiku notes above.
 
 `on_key` returns whether the key was handled; ports treat input delivered to a
 self-drawn surface as consumed by it. `on_preedit` receives in-progress IME
@@ -1017,9 +1171,10 @@ A child with no `row` is auto-placed. Window `margin` (on
 # Widget reference
 
 This is the exhaustive lookup for the XML vocabulary: each tag, its
-attributes, and the native widget the GTK3, Win32, AppKit and Qt5 ports create.
-Visual tags open with their native counterpart on Windows, macOS and Linux/BSDs
-(Qt5 by default, with native GTK3 via `--features gtk3`; see above). The
+attributes, and the native widget the GTK3, Win32, AppKit, Qt5 and Haiku ports
+create. Visual tags open with their native counterpart on Windows, macOS,
+Linux/BSDs and Haiku (Qt5 by default on Linux/BSDs, with native GTK3 via
+`--features gtk3`; Haiku uses the `haiku` backend by default; see above). The
 tutorial sections above explain the reactive model; this part is for finding
 the exact spelling.
 
@@ -1793,7 +1948,7 @@ A native toolbar at the root of a view.
 | `label` | `string` | Toolbar title. Default `Toolbar`. |
 | `title` | `string` | Original spelling; same meaning as `label`. |
 | `icon` | embedded path | Optional toolbar icon. |
-| `position` | `top` \| `bottom` \| `left` \| `right` | Toolbar area. GTK3 places top/bottom/left/right in the corresponding window dock; Qt5 uses the toolbar area, while Win32 and AppKit always place it at the top. |
+| `position` | `top` \| `bottom` \| `left` \| `right` | Toolbar area. GTK3 places top/bottom/left/right in the corresponding window dock; Qt5 uses the toolbar area; Haiku lays out all four positions around the content; Win32 and AppKit always place it at the top. |
 | `hidden` | `bool` | Start hidden. |
 
 Children are `<MenuItem>` and `<Separator>` entries. Actions use

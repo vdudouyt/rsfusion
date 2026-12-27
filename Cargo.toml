@@ -86,6 +86,142 @@ objc2-app-kit = { version = "0.3.2", features = [
     "block2",
 ] }
 
+# The Android port talks to the minimal Java host through JNI. The host owns
+# all Android Views on the Java UI thread; the Rust port only ever reaches them
+# through this crate.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21.1"
+png = "0.18"
+
+# The iOS port's native dependencies. UIKit is the only widget toolkit; the
+# feature list is kept here so the port's modules never touch the manifest.
+#
+# UIKit resolves some optional UITextInputTraits methods dynamically on concrete
+# text controls, so objc2's debug-only `class_getInstanceMethod` encoding check
+# rejects valid sends to UITextField/UITextView (setAutocorrectionType:,
+# setKeyboardType:, …). `disable-encoding-assertions` skips that check; the
+# selector encodings are correct and the calls are guarded by UITextInputTraits.
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = { version = "0.6.5", features = ["disable-encoding-assertions"] }
+block2 = "0.6.2"
+objc2-core-foundation = { version = "0.3.2", features = [
+    "CFCGTypes",
+    "CFDate",
+    "CFRunLoop",
+] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
+    "objc2-core-graphics",
+] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
+    "CGAffineTransform",
+    "CGBitmapContext",
+    "CGColorSpace",
+    "CGContext",
+    "CGImage",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "NSArray",
+    "NSAttributedString",
+    "NSCalendar",
+    "NSData",
+    "NSDate",
+    "NSDictionary",
+    "NSError",
+    "NSFileManager",
+    "NSFileWrapper",
+    "NSIndexPath",
+    "NSLocale",
+    "NSNotification",
+    "NSObject",
+    "NSPathUtilities",
+    "NSRange",
+    "NSString",
+    "NSTimeZone",
+    "NSURL",
+    "NSValue",
+    "std",
+] }
+objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
+    "block2",
+    "std",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
+    "objc2-quartz-core",
+    "NSAttributedString",
+    "NSIndexPath_UIKitAdditions",
+    "NSParagraphStyle",
+    "NSStringDrawing",
+    "NSText",
+    "UIAction",
+    "UIAlertController",
+    "UIApplication",
+    "UIBarAppearance",
+    "UIBarButtonItem",
+    "UIBarItem",
+    "UIBezierPath",
+    "UIButton",
+    "UIButtonConfiguration",
+    "UIColor",
+    "UIColorPickerViewController",
+    "UIControl",
+    "UIDataDetectors",
+    "UIDatePicker",
+    "UIDocumentPickerViewController",
+    "UIEvent",
+    "UIFont",
+    "UIFontDescriptor",
+    "UIGeometry",
+    "UIGestureRecognizer",
+    "UIGraphics",
+    "UIGraphicsImageRenderer",
+    "UIGraphicsRenderer",
+    "UIImage",
+    "UIImageView",
+    "UIInterface",
+    "UIKey",
+    "UIKeyCommand",
+    "UIKeyConstants",
+    "UILabel",
+    "UILongPressGestureRecognizer",
+    "UIMenu",
+    "UIMenuElement",
+    "UINavigationController",
+    "UINavigationItem",
+    "UIPanGestureRecognizer",
+    "UIPasteboard",
+    "UIPopoverPresentationController",
+    "UIPopoverSupport",
+    "UIPresentationController",
+    "UIPress",
+    "UIPressesEvent",
+    "UIProgressView",
+    "UIResponder",
+    "UIScreen",
+    "UIScrollView",
+    "UISegmentedControl",
+    "UISlider",
+    "UIStepper",
+    "UISwitch",
+    "UITableView",
+    "UITableViewCell",
+    "UITapGestureRecognizer",
+    "UITextField",
+    "UITextInput",
+    "UITextInputTraits",
+    "UITextItemInteraction",
+    "UITextView",
+    "UITouch",
+    "UIToolbar",
+    "UIToolbarAppearance",
+    "UITraitCollection",
+    "UIView",
+    "UIViewController",
+    "UIViewControllerTransitionCoordinator",
+    "UIWindow",
+    "UIAccessibility",
+    "UICommand",
+] }
+
 # The Win32 port's native dependencies. The `windows` crate gives the generated
 # bindings and safe wrappers for windowing, GDI and the common controls;
 # `windows-sys` covers the large shell/dialog surfaces that only a few calls
@@ -122,7 +258,8 @@ png = "0.18"
 
 # Compile-time backend selection. Backends are mutually exclusive; when none is
 # enabled, the build script selects the target platform's default (winapi on
-# Windows, appkit on macOS, qt5 on Linux/BSDs, haiku on Haiku, dummy elsewhere).
+# Windows, appkit on macOS, android on Android, ios on iOS, qt5 on Linux/BSDs,
+# haiku on Haiku, dummy elsewhere).
 [features]
 default = []
 winapi = []

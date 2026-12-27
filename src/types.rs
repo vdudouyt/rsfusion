@@ -89,6 +89,9 @@ impl PartialEq for PropValue {
             // would be re-sent every update pass, reselecting the field under a
             // user who is typing in it.
             (PropValue::SelRange(a), PropValue::SelRange(b)) => a == b,
+            (PropValue::Canvas(aw, ah, ac), PropValue::Canvas(bw, bh, bc)) => {
+                aw == bw && ah == bh && ac == bc
+            }
             _ => false,
         }
     }

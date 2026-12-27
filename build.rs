@@ -91,6 +91,8 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(rsfusion_haiku)");
     println!("cargo:rustc-check-cfg=cfg(rsfusion_gtk3)");
     println!("cargo:rustc-check-cfg=cfg(rsfusion_appkit)");
+    println!("cargo:rustc-check-cfg=cfg(rsfusion_android)");
+    println!("cargo:rustc-check-cfg=cfg(rsfusion_ios)");
     println!("cargo:rustc-check-cfg=cfg(rsfusion_dummy)");
     println!("cargo:rerun-if-changed=build.rs");
     // Toolchain selection and pkg-config lookup must invalidate the build script
@@ -155,6 +157,21 @@ fn main() {
             println!("cargo:rustc-cfg=rsfusion_appkit");
             write_dummy_qt5_sizes();
         }
+        "android" => {
+            // No Qt headers on Android; the Rust side only needs the size
+            // constants to type-check, and the real backend lives in
+            // src/ports/android.
+            println!("cargo:rustc-cfg=rsfusion_android");
+            write_dummy_qt5_sizes();
+            // The Android port logs diagnostics through liblog.
+            println!("cargo:rustc-link-lib=log");
+        }
+        "ios" => {
+            // No Qt headers on iOS; the Rust side only needs the size constants
+            // to type-check, and the real backend links UIKit through objc2.
+            println!("cargo:rustc-cfg=rsfusion_ios");
+            write_dummy_qt5_sizes();
+        }
         "qt5" => {
             if qt5_available() {
                 build_qt5();
@@ -210,11 +227,13 @@ fn main() {
     }
 }
 
-/// Default backend when no backend feature was selected (haiku on Haiku).
+/// Default backend when no backend feature was selected.
 fn default_backend_for(target_os: &str) -> &'static str {
     match target_os {
         "windows" => "winapi",
         "macos" => "appkit",
+        "android" => "android",
+        "ios" => "ios",
         "linux" | "freebsd" | "openbsd" | "netbsd" | "dragonfly" => "qt5",
         "haiku" => "haiku",
         _ => "dummy",

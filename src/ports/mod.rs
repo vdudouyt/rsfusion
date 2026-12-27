@@ -10,6 +10,10 @@ use std::cell::Cell;
 use std::path::PathBuf;
 
 pub mod active;
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod android_keys;
+#[cfg(rsfusion_android)]
+pub mod android;
 #[cfg(rsfusion_appkit)]
 pub mod appkit;
 pub mod dummy;
@@ -17,6 +21,8 @@ pub mod dummy;
 pub mod gtk3;
 #[cfg(rsfusion_haiku)]
 pub mod haiku;
+#[cfg(rsfusion_ios)]
+pub mod ios;
 #[cfg(rsfusion_qt5)]
 pub mod qt5;
 #[cfg(rsfusion_winapi)]
@@ -139,11 +145,7 @@ pub trait Services {
     /// Measure text in `font` for self-drawn canvas drawing. Backends implement
     /// this with their real font engine; the default keeps headless backends
     /// working with deterministic metrics.
-    fn measure_text(
-        &self,
-        font: &crate::canvas::FontSpec,
-        text: &str,
-    ) -> (i32, i32) {
+    fn measure_text(&self, font: &crate::canvas::FontSpec, text: &str) -> (i32, i32) {
         let metrics = crate::canvas::FontMetrics::fallback(font);
         let char_w = if font.family.eq_ignore_ascii_case("monospace") {
             (font.size.max(12) * 8 / 14).max(1)

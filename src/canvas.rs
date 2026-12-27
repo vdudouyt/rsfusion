@@ -113,6 +113,19 @@ struct RgbaImageData {
     rgba: Vec<u8>,
 }
 
+impl PartialEq for RgbaImage {
+    fn eq(&self, other: &Self) -> bool {
+        // The common case is a widget cloning the same decoded image across
+        // repaints, where the Arc identity is enough. Different allocations
+        // with identical pixels still compare equal so an unchanged Canvas
+        // prop does not trigger a native repaint.
+        Arc::ptr_eq(&self.data, &other.data)
+            || (self.data.width == other.data.width
+                && self.data.height == other.data.height
+                && self.data.rgba == other.data.rgba)
+    }
+}
+
 impl RgbaImage {
     /// Create an image from tightly packed RGBA8 rows (4 bytes per pixel).
     /// Returns `None` when `rgba.len()` is not exactly `width * height * 4`,
@@ -170,7 +183,7 @@ impl RgbaImage {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum DrawCommand {
     Clear(Color),
     SetColor(Color),

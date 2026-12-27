@@ -47,12 +47,21 @@ pub fn run_update_pass_public(view: &mut dyn ViewTrait, tree: &mut WidgetTree) {
 ///
 /// Selected at compile time by a backend feature flag. With no backend feature
 /// enabled, [the build script](build.rs) picks the target's default: `winapi`
-/// on Windows, `appkit` on macOS, `qt5` on Linux/BSDs, `haiku` on Haiku, and
-/// `dummy` elsewhere. Explicit features are `winapi`, `qt5`, `gtk3`, `appkit`,
-/// `haiku`, and `dummy`.
+/// on Windows, `appkit` on macOS, `android` on Android, `ios` on iOS, `qt5` on
+/// Linux/BSDs, `haiku` on Haiku, and `dummy` elsewhere. Explicit features are
+/// `winapi`, `qt5`, `gtk3`, `appkit`, `haiku`, and `dummy`.
 #[cfg(rsfusion_appkit)]
 pub fn run<V: IntoView + 'static>(view: V) {
     run_with(view, crate::ports::appkit::AppKitBackend::new());
+}
+
+/// Run with the platform's normal backend.
+///
+/// On Android the core thread talks to the Java View host through the JNI
+/// bridge set up by the example harness before this is called.
+#[cfg(rsfusion_android)]
+pub fn run<V: IntoView + 'static>(view: V) {
+    crate::ports::android::run(view);
 }
 
 /// Run with the platform's normal backend (`winapi` feature).
@@ -65,6 +74,15 @@ pub fn run<V: IntoView + 'static>(view: V) {
 #[cfg(rsfusion_gtk3)]
 pub fn run<V: IntoView + 'static>(view: V) {
     run_with(view, crate::ports::gtk3::Gtk3Backend::new());
+}
+
+/// Run with the platform's normal backend.
+///
+/// On iOS this enters UIKit's `UIApplicationMain` and mounts the view once
+/// UIKit reports that launch has finished.
+#[cfg(rsfusion_ios)]
+pub fn run<V: IntoView + 'static>(view: V) {
+    crate::ports::ios::run(view);
 }
 
 /// Run with the platform's normal backend (`qt5` feature).
@@ -89,8 +107,10 @@ pub fn run<V: IntoView + 'static>(view: V) {
 /// Fallback if no backend was selected by the build script.
 #[cfg(not(any(
     rsfusion_appkit,
+    rsfusion_android,
     rsfusion_winapi,
     rsfusion_gtk3,
+    rsfusion_ios,
     rsfusion_qt5,
     rsfusion_haiku,
     rsfusion_dummy
@@ -406,9 +426,7 @@ fn handle_event(view: &mut dyn ViewTrait, tree: &mut WidgetTree, id: EltId, even
         Event::TextChanged(text) => {
             write_back(view, tree, id, PropKind::Text, PropValue::Text(text));
             // `onchange=` runs after the model has the new value.
-            if let Some(h) = tree.node(id).change_callback.as_deref() {
-                h();
-            }
+            run_change_callback(tree, id);
         }
         Event::SelectionChanged(sel) => {
             write_back(
@@ -418,15 +436,19 @@ fn handle_event(view: &mut dyn ViewTrait, tree: &mut WidgetTree, id: EltId, even
                 PropKind::Selection,
                 PropValue::Selection(sel),
             );
+            run_change_callback(tree, id);
         }
         Event::CheckToggled(checked) => {
             write_back(view, tree, id, PropKind::Checked, PropValue::Bool(checked));
+            run_change_callback(tree, id);
         }
         Event::ValueChanged(val) => {
             write_back(view, tree, id, PropKind::Value, PropValue::Int(val));
+            run_change_callback(tree, id);
         }
         Event::ValueChangedFloat(val) => {
             write_back(view, tree, id, PropKind::Value, PropValue::Float(val));
+            run_change_callback(tree, id);
         }
         Event::TabChanged(tab) => {
             write_back(
@@ -437,6 +459,7 @@ fn handle_event(view: &mut dyn ViewTrait, tree: &mut WidgetTree, id: EltId, even
                 PropValue::Int(tab as i64),
             );
             tree.select_tab_box(id, tab);
+            run_change_callback(tree, id);
         }
         Event::RowClicked(idx) => {
             if let Some(h) = tree.node(id).row_click_callback.as_deref() {
@@ -484,6 +507,12 @@ fn handle_event(view: &mut dyn ViewTrait, tree: &mut WidgetTree, id: EltId, even
                 invoke_row_right_click_callback(tree, id, row);
             }
         }
+    }
+}
+
+fn run_change_callback(tree: &mut WidgetTree, id: EltId) {
+    if let Some(h) = tree.node(id).change_callback.as_deref() {
+        h();
     }
 }
 

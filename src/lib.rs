@@ -99,7 +99,21 @@ pub fn open_url(url: &str) {
             .stderr(std::process::Stdio::null())
             .spawn();
     }
-    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "haiku")))]
+    #[cfg(rsfusion_ios)]
+    {
+        crate::ports::ios::open_url(url);
+    }
+    #[cfg(rsfusion_android)]
+    {
+        crate::ports::android::open_url(url);
+    }
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "haiku"),
+        not(target_os = "ios"),
+        not(target_os = "android")
+    ))]
     {
         let _ = std::process::Command::new("xdg-open")
             .arg(url)

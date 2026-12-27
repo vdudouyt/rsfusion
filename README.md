@@ -81,8 +81,6 @@ iOS/mobile differences:
   returns a path inside the app's sandbox container.
 * `Splitter` and `ScrollBar` are custom UIKit views; the splitter uses a pan
   gesture on its dividers and clips pane content to each pane.
-* Compact stacks keep their natural size on the phone viewport while expanding
-  widgets (tables, text areas, splitters, spacers) fill the available space.
 * On mobile ports (iOS/Android), a `<Table>` `<Cell>` must contain one leaf or
   native composite control (for example `Text`, `Button`, `ProgressBar`, or
   `SpinBox`). Logical container/splitter subtrees inside a cell are unsupported:
@@ -226,8 +224,6 @@ Android/mobile differences:
 * `Splitter`, `ScrollBar`, `GroupBox`, and self-drawn/custom widgets are
   custom native Android views managed by Rust. Table and Tree render their
   grid/header surface through the shared `GridCanvas` display list and place
-  native cell widgets in clipped host containers above it. Compact stacks keep
-  their natural size on the phone viewport while expanding widgets (tables,
-  text areas, splitters, spacers) fill the available space.
+  native cell widgets in clipped host containers above it.
 * Snapshot mode skips blocking dialogs, context menus, file pickers, and custom
   modal dialogs so the main view can be captured and the app can exit.

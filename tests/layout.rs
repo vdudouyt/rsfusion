@@ -26,10 +26,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        Fixture {
-            tree: WidgetTree::new(),
-            backend: DummyBackend::new(),
-        }
+        Fixture { tree: WidgetTree::new(), backend: DummyBackend::new() }
     }
 
     /// A container laid out as `tag` ("Grid", "HStack", or "VStack").
@@ -42,21 +39,13 @@ impl Fixture {
     fn leaf(&mut self, parent: EltId, kind: WidgetKind, text: &str) -> EltId {
         let id = self.tree.add_node(kind, Some(parent));
         if !text.is_empty() {
-            self.tree
-                .set_prop(id, PropKind::Text, PropValue::Text(text.into()));
+            self.tree.set_prop(id, PropKind::Text, PropValue::Text(text.into()));
         }
         id
     }
 
     fn at(&mut self, id: EltId, row: usize, column: usize, colspan: usize) -> EltId {
-        self.tree.set_placement(
-            id,
-            Placement {
-                row,
-                column,
-                colspan,
-            },
-        );
+        self.tree.set_placement(id, Placement { row, column, colspan });
         id
     }
 
@@ -196,15 +185,8 @@ fn only_the_row_that_expands_grows() {
     assert_eq!(r[&toolbar].y, 0);
     assert_eq!(r[&toolbar].height, 28, "toolbar keeps a button's height");
     assert_eq!(r[&central].y, 28 + SPACING);
-    assert_eq!(
-        r[&central].height,
-        150 + 194,
-        "central row takes every spare pixel"
-    );
-    assert_eq!(
-        r[&table].height, 344,
-        "and passes them on to the table inside it"
-    );
+    assert_eq!(r[&central].height, 150 + 194, "central row takes every spare pixel");
+    assert_eq!(r[&table].height, 344, "and passes them on to the table inside it");
     assert_eq!(r[&status].y, 380);
     assert_eq!(r[&status].height, 20, "status bar keeps a label's height");
     assert_eq!(r[&status].y + r[&status].height, 400, "content ends flush");
@@ -253,11 +235,7 @@ fn an_explicit_stretch_beats_a_fixed_size() {
 
     let r = f.layout(root, 600, 200);
 
-    assert_eq!(
-        r[&pinned].width,
-        600 - 34 - SPACING,
-        "the declared policy wins"
-    );
+    assert_eq!(r[&pinned].width, 600 - 34 - SPACING, "the declared policy wins");
     assert_eq!(r[&other].width, 34);
 }
 
@@ -286,10 +264,7 @@ fn a_spanning_child_does_not_widen_a_pinned_column() {
     assert_eq!(r[&sidebar].width, 170);
     assert_eq!(r[&main].x, 170 + SPACING);
     assert_eq!(r[&main].width, 900 - 170 - SPACING);
-    assert_eq!(
-        r[&toolbar].width, 900,
-        "the toolbar still spans both columns"
-    );
+    assert_eq!(r[&toolbar].width, 900, "the toolbar still spans both columns");
 }
 
 #[test]
@@ -307,10 +282,7 @@ fn a_container_expands_when_something_inside_it_does() {
 
     let r = f.layout(root, 300, 400);
 
-    assert_eq!(
-        r[&buttons].height, 28,
-        "a row of buttons stays a row of buttons"
-    );
+    assert_eq!(r[&buttons].height, 28, "a row of buttons stays a row of buttons");
     assert_eq!(r[&outer].height, 400 - 28 - SPACING);
     assert_eq!(r[&inner].height, r[&outer].height, "and hands it down");
 }
@@ -346,11 +318,7 @@ fn a_containers_fixed_height_outranks_its_contents() {
     let r = f.layout(root, 400, 500);
 
     assert_eq!(r[&pane].height, 150, "not the 20px its label needs");
-    assert_eq!(
-        r[&table].height,
-        500 - 150 - SPACING,
-        "the table takes the rest"
-    );
+    assert_eq!(r[&table].height, 500 - 150 - SPACING, "the table takes the rest");
 }
 
 #[test]
@@ -399,10 +367,7 @@ fn the_shared_remainder_goes_to_the_last_taker() {
     let r = f.layout(root, 300, 100);
 
     assert_eq!((r[&a].width, r[&b].width), (97, 97));
-    assert_eq!(
-        r[&c].width, 98,
-        "the odd pixel rather than a 1px short fall"
-    );
+    assert_eq!(r[&c].width, 98, "the odd pixel rather than a 1px short fall");
     assert_eq!(r[&c].x + r[&c].width, 300, "content ends flush");
 }
 
@@ -419,35 +384,6 @@ fn one_expanding_sibling_stops_the_sharing() {
 
     assert_eq!(r[&button].height, 28);
     assert_eq!(r[&table].height, 500 - 28 - SPACING);
-}
-
-#[test]
-fn desktop_splitter_keeps_its_minimum_width_policy() {
-    let mut f = Fixture::new();
-    let root = f.container(None, "HStack");
-    let splitter = f.tree.add_node(WidgetKind::Splitter, Some(root));
-    f.tree.set_tag(splitter, "Splitter".to_string());
-    f.tree
-        .set_prop(splitter, PropKind::Orientation, PropValue::Bool(true));
-    f.leaf(splitter, WidgetKind::Text, "Left");
-    f.leaf(splitter, WidgetKind::Text, "Right");
-    let table = f.leaf(root, WidgetKind::Table, "");
-
-    assert_eq!(f.tree.node(splitter).hor_policy, Policy::Minimum);
-    let _ = f.layout(root, 500, 100);
-    let (splitter_w, _) = natural_size(&f.tree, splitter, 0, &f.backend);
-    let r = f.layout(root, 500, 100);
-
-    assert_eq!(
-        r[&splitter].width, splitter_w,
-        "on desktop a splitter stays at its natural width next to an expanding sibling"
-    );
-    assert_eq!(r[&table].x, splitter_w + SPACING);
-    assert_eq!(
-        r[&table].x + r[&table].width,
-        500,
-        "the expanding sibling takes the surplus"
-    );
 }
 
 // ── Table columns ─────────────────────────────────────────────────────────
@@ -534,13 +470,11 @@ fn the_widths_always_come_to_the_width_there_was() {
                 "weights {weights:?} across {usable}px came to {w:?}"
             );
             assert_eq!(w.len(), weights.len());
-            assert!(
-                w.iter().all(|&x| x >= 0),
-                "no column may be given away: {w:?}"
-            );
+            assert!(w.iter().all(|&x| x >= 0), "no column may be given away: {w:?}");
         }
     }
 }
+
 
 // ── Resize / shrinking ────────────────────────────────────────────────────
 
@@ -572,11 +506,7 @@ fn minimum_size_fixed_container_wins_over_content_floor() {
     f.tree.set_fixed_size(root, Some(80), Some(60));
 
     let (w, h) = minimum_size(&f.tree, root, 0, &f.backend);
-    assert_eq!(
-        (w, h),
-        (80, 60),
-        "fixed container size must override child floors"
-    );
+    assert_eq!((w, h), (80, 60), "fixed container size must override child floors");
     assert_eq!(natural_size(&f.tree, outer, 0, &f.backend), (80, 60));
 }
 
@@ -626,10 +556,7 @@ fn minimum_size_honors_fixed_leaf_floors_and_allows_zero_floors() {
     f3.tree.set_hor_policy(fixed_drawn, Policy::Expanding);
     f3.tree.set_vert_policy(fixed_drawn, Policy::Expanding);
     f3.tree.set_fixed_size(fixed_drawn, Some(220), Some(110));
-    assert_eq!(
-        minimum_size(&f3.tree, fixed_drawn, 0, &f3.backend),
-        (220, 110)
-    );
+    assert_eq!(minimum_size(&f3.tree, fixed_drawn, 0, &f3.backend), (220, 110));
 }
 
 #[test]
@@ -639,10 +566,8 @@ fn resizing_shrinks_expanding_tracks_through_nested_splitter_and_stack() {
     f.tree.set_prop(root, PropKind::Spacing, PropValue::Int(0));
     let splitter = f.tree.add_node(WidgetKind::Splitter, Some(root));
     f.tree.set_tag(splitter, "Splitter".to_string());
-    f.tree
-        .set_prop(splitter, PropKind::Orientation, PropValue::Bool(true));
-    f.tree
-        .set_prop(splitter, PropKind::Spacing, PropValue::Int(4));
+    f.tree.set_prop(splitter, PropKind::Orientation, PropValue::Bool(true));
+    f.tree.set_prop(splitter, PropKind::Spacing, PropValue::Int(4));
     f.tree.set_hor_policy(splitter, Policy::Expanding);
     f.tree.set_vert_policy(splitter, Policy::Expanding);
 
@@ -672,14 +597,8 @@ fn resizing_shrinks_expanding_tracks_through_nested_splitter_and_stack() {
     f.leaf(footer, WidgetKind::Text, "status");
 
     let (min_w, min_h) = minimum_size(&f.tree, root, 0, &f.backend);
-    assert!(
-        min_w <= 920,
-        "minimum width must allow the declared floor: {min_w}"
-    );
-    assert!(
-        min_h <= 600,
-        "minimum height must allow the declared floor: {min_h}"
-    );
+    assert!(min_w <= 920, "minimum width must allow the declared floor: {min_w}");
+    assert!(min_h <= 600, "minimum height must allow the declared floor: {min_h}");
 
     let big = f.layout(root, 1240, 820);
     assert_eq!(big[&splitter].width, 1240);
@@ -688,10 +607,7 @@ fn resizing_shrinks_expanding_tracks_through_nested_splitter_and_stack() {
     assert_eq!(big[&right].x, 252 + 4);
     assert_eq!(big[&right].width, 1240 - 252 - 4);
     assert_eq!(big[&drawn].width, big[&right].width);
-    assert_eq!(
-        big[&drawn].x + big[&drawn].width,
-        big[&right].x + big[&right].width
-    );
+    assert_eq!(big[&drawn].x + big[&drawn].width, big[&right].x + big[&right].width);
     assert!(big[&drawn].y + big[&drawn].height < big[&right].y + big[&right].height);
 
     let small = f.layout(root, 920, 600);

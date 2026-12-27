@@ -909,10 +909,6 @@ cells. Children may specify their cell:
 A child with no `row` is auto-placed. Window `margin` (on
 `<MainWindow>`/`<Dialog>`) insets the whole content from the window edge.
 
-On mobile ports (iOS/Android), compact stacks keep their natural size on the
-phone viewport while expanding widgets (tables, text areas, splitters, spacers)
-fill the available space.
-
 ---
 
 # Widget reference

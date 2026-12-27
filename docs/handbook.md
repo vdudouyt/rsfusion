@@ -3,7 +3,7 @@
 RSFusion is a **native look-and-feel** reactive GUI framework for Rust.
 For defining the views, it puts an emphasis on the compact XUL-inspired XML dialect - so think of it like a statically-typed compiled dialect of XUL with Angular-like data binding capabilities.
 
-When rendering the widgets, it **actually** uses the underlying OS libraries instead of mocking them: [WinAPI](https://crates.io/crates/winapi) on Windows, [AppKit](https://crates.io/crates/objc2-app-kit) on macOS, native BeAPI on Haiku, either a minimal subset of Qt5 (default, the **lingua franca** toolkit of Linux world UIs alongside GTK) or native GTK3 on Linux and BSDs, native Android framework widgets through a minimal Java host + JNI harness on Android, and UIKit on iOS. A headless dummy backend is also available. Select a desktop backend at compile time with the `winapi`, `qt5`, `gtk3`, `appkit`, `haiku`, or `dummy` Cargo feature; Android and iOS use their native ports automatically for those targets.
+When rendering the widgets, it **actually** uses the underlying OS libraries instead of mocking them: [WinAPI](https://crates.io/crates/winapi) on Windows, [AppKit](https://crates.io/crates/objc2-app-kit) on macOS, native BeAPI on Haiku, either a minimal subset of Qt5 (default, the **lingua franca** toolkit of Linux world UIs alongside GTK) or native GTK3 on Linux and BSDs, native Android framework widgets through a minimal Java host + JNI harness on Android, and UIKit on iOS. A headless dummy backend is also available. Select a backend at compile time with the `winapi`, `qt5`, `gtk3`, `appkit`, `haiku`, `android`, `ios`, or `dummy` Cargo feature; Android and iOS also use their native ports by default for those targets.
 
 ## Getting started
 
@@ -255,11 +255,14 @@ The backend is chosen at compile time with mutually exclusive Cargo features:
 | `gtk3` | native GTK3 | optional |
 | `appkit` | AppKit | macOS |
 | `haiku` | native Haiku (libbe) | Haiku |
+| `android` | native Android framework widgets | Android |
+| `ios` | UIKit | iOS |
 | `dummy` | headless | other targets / explicit headless builds |
 
 With no backend feature enabled, `build.rs` selects the default for the target
-platform (`winapi` on Windows, `appkit` on macOS, `qt5` on Linux/BSDs, `haiku`
-on Haiku). Enable one explicitly with `cargo build --features gtk3` (or
+platform (`winapi` on Windows, `appkit` on macOS, `android` on Android, `ios`
+on iOS, `qt5` on Linux/BSDs, `haiku` on Haiku). Enable one explicitly with
+`cargo build --features gtk3` (or
 `cargo add rsfusion --features gtk3`); enabling more than one backend feature
 is a compile error. Explicit features are not restricted by the build script
 to a particular target OS: they attempt to build the requested backend using

@@ -22,15 +22,15 @@ features:
 | `gtk3` | native GTK3 | optional |
 | `appkit` | AppKit | macOS |
 | `haiku` | native Haiku (libbe) | Haiku |
-| target default | native Android framework widgets | Android |
-| target default | UIKit | iOS |
+| `android` | native Android framework widgets | Android |
+| `ios` | UIKit | iOS |
 | `dummy` | headless | other targets / explicit headless builds |
 
 With no backend feature enabled, the build script picks the default for the
-target platform. Android and iOS use their native ports automatically for
-those targets. Enable one explicitly with e.g. `cargo add rsfusion --features
-gtk3` or `cargo build --features gtk3`. Explicit features are not restricted by
-the build script to a particular target OS.
+target platform. Enable one explicitly with e.g. `cargo add rsfusion --features
+gtk3` or `cargo build --features gtk3` (or `--features android`/`ios` on mobile
+targets). Explicit features are not restricted by the build script to a
+particular target OS.
 
 See [`docs/handbook.md`](docs/handbook.md#backend-selection-and-linux-notes)
 for backend selection details, the GTK3 and Haiku widget mappings, standard

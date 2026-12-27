@@ -129,6 +129,8 @@ fn main() {
         ("gtk3", "CARGO_FEATURE_GTK3"),
         ("appkit", "CARGO_FEATURE_APPKIT"),
         ("haiku", "CARGO_FEATURE_HAIKU"),
+        ("android", "CARGO_FEATURE_ANDROID"),
+        ("ios", "CARGO_FEATURE_IOS"),
         ("dummy", "CARGO_FEATURE_DUMMY"),
     ]
     .into_iter()
@@ -138,7 +140,7 @@ fn main() {
     if enabled.len() > 1 {
         panic!(
             "rsfusion backend features are mutually exclusive; enable only one of \
-             winapi, qt5, gtk3, appkit, haiku, dummy (got: {})",
+             winapi, qt5, gtk3, appkit, haiku, android, ios, dummy (got: {})",
             enabled.join(", ")
         );
     }

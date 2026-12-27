@@ -513,8 +513,31 @@ impl AndroidBackend {
         }
         if kind == WidgetKind::Window {
             if let (PropKind::Geometry, PropValue::Rect(rect)) = (&prop, &value) {
-                if_some!(entry = self.windows.get_mut(&id),
-                    entry.desired_dp = (rect.width.max(0), rect.height.max(0)););
+                let size = (rect.width.max(0), rect.height.max(0));
+                let dialog_request = self.windows.get_mut(&id).and_then(|entry| {
+                    if !entry.is_dialog || !entry.on_screen {
+                        entry.desired_dp = size;
+                    }
+                    (entry.is_dialog && !entry.on_screen).then_some(size)
+                });
+                if let Some((width_dp, height_dp)) = dialog_request {
+                    let width_px = support::dp_to_px(width_dp.max(1), self.density);
+                    let height_px = support::dp_to_px(height_dp.max(1), self.density);
+                    let clamped = match self.host.as_ref() {
+                        Some(host) => match host.set_dialog_requested_size(handle, width_px, height_px) {
+                            Ok((w_px, h_px)) if w_px > 0 && h_px > 0 => Some((w_px, h_px)),
+                            Ok(_) => Some((width_px, height_px)),
+                            Err(err) => {
+                                support::log_warn(&format!("setDialogRequestedSize(handle {handle}) failed: {err}"));
+                                Some((width_px, height_px))
+                            }
+                        },
+                        None => None,
+                    };
+                    if let Some(content_px) = clamped {
+                        if_some!(entry = self.windows.get_mut(&id), entry.content_px = Some(content_px););
+                    }
+                }
             }
         }
         guard_if!(widgets::apply(self, id, handle, kind, prop, &value));
@@ -1021,26 +1044,6 @@ impl Services for AndroidBackend {
 
     fn font_metrics(&self, font: &FontSpec) -> crate::canvas::FontMetrics { android_font_metrics(font) }
 
-    fn prepare_window_content_size(&self, root: EltId, desired: (i32, i32)) -> Option<(i32, i32)> {
-        let entry = self.windows.get(&root)?;
-        guard_if!(!entry.is_dialog, None);
-        let handle = self.id_to_handle.get(&root).copied()?;
-        let host = self.host.as_ref()?;
-        let width_px = support::dp_to_px(desired.0.max(1), self.density);
-        let height_px = support::dp_to_px(desired.1.max(1), self.density);
-        match host.set_dialog_requested_size(handle, width_px, height_px) {
-            Ok((w_px, h_px)) if w_px > 0 && h_px > 0 => {
-                let w = support::px_to_dp_floor(w_px as f64, self.density).max(1);
-                let h = support::px_to_dp_floor(h_px as f64, self.density).max(1);
-                Some((w, h))
-            }
-            Ok(_) => Some((desired.0.max(1), desired.1.max(1))), Err(err) => {
-                support::log_warn(&format!("setDialogRequestedSize(handle {handle}) failed: {err}"));
-                Some((desired.0.max(1), desired.1.max(1)))
-            }
-        }
-    }
-
     fn content_size(&self) -> Option<(i32, i32)> {
         let top = *self.window_stack.last()?;
         let entry = self.windows.get(&top)?;
@@ -1080,6 +1083,11 @@ impl Services for AndroidBackend {
         guard_some!(handle = self.id_to_handle.get(&id).copied());
         guard_if!(!self.windows.get(&id).is_some_and(|entry| entry.is_dialog), false);
         if_some!(entry = self.windows.get_mut(&id), entry.on_screen = true;);
+        // The setup layout already requested the dialog size from the host; lay
+        // out once against the clamped size while the native dialog is hidden.
+        if self.windows.get(&id).is_some_and(|entry| entry.content_px.is_some()) {
+            self.fire_event(id, Event::Resized);
+        }
         match host.show_dialog(handle) {
             Ok((width_px, height_px)) if width_px > 0 && height_px > 0 => {
                 if_some!(entry = self.windows.get_mut(&id), entry.content_px = Some((width_px, height_px)););
@@ -1098,9 +1106,9 @@ impl Services for AndroidBackend {
         self.modals.push(ModalState {
             window: id, done: false, accepted: false,
         });
-        // The dialog's setup layout ran before it was on screen; notify once
-        // against the now-real content size, and guarantee a Tick so worker
-        // messages queued before exec_modal are drained inside the modal loop.
+        // Reconcile with the size reported by the shown dialog, and guarantee a
+        // Tick so worker messages queued before exec_modal are drained inside
+        // the modal loop.
         self.fire_event(id, Event::Resized);
         self.shared.request_tick();
         let mut accepted = false;

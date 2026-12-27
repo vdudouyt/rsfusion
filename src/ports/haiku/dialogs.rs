@@ -237,7 +237,7 @@ pub(super) fn show_context_menu(
                 continue;
             }
             let label = support::cstring(&item.label);
-            let shortcut = support::cstring(item.shortcut.as_deref().unwrap_or(""));
+            let shortcut = support::parse_shortcut(item.shortcut.as_deref());
             let tooltip = support::cstring(item.tooltip.as_deref().unwrap_or(""));
             let checked = item
                 .checked
@@ -257,7 +257,7 @@ pub(super) fn show_context_menu(
                 label.as_ptr(),
                 current_top as i32,
                 checked,
-                shortcut.as_ptr(),
+                &shortcut,
                 tooltip.as_ptr(),
                 ptr,
                 len,

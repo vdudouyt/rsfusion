@@ -2170,6 +2170,11 @@ impl Drop for Qt5Backend {
     }
 }
 
+pub(super) fn parse_shortcut_spec(text: &str) -> Option<String> {
+    let (key, mods) = crate::shortcut::parse_spec(text)?;
+    Some(crate::shortcut::sequence_string(key, mods))
+}
+
 impl Services for Qt5Backend {
     fn push_updates(&mut self, updates: Vec<InboundUpdate>) {
         for u in updates {

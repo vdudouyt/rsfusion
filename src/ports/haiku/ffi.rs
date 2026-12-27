@@ -146,6 +146,15 @@ pub struct HaikuDrawOp {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
+pub struct HaikuShortcut {
+    pub valid: i32,
+    pub key: i32,
+    pub codepoint: i32,
+    pub mods: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct HaikuRichRun {
     pub start: i32,
     pub end: i32,
@@ -314,7 +323,7 @@ extern "C" {
         label: *const c_char,
         action: *const c_char,
         checked: i32,
-        shortcut: *const c_char,
+        shortcut: *const HaikuShortcut,
         tooltip: *const c_char,
         icon_data: *const u8,
         icon_len: i32,
@@ -338,7 +347,8 @@ extern "C" {
         label: *const c_char,
         action: *const c_char,
         checked: i32,
-        shortcut: *const c_char,
+        shortcut_label: *const c_char,
+        shortcut: *const HaikuShortcut,
         tooltip: *const c_char,
         icon_data: *const u8,
         icon_len: i32,
@@ -359,7 +369,7 @@ extern "C" {
         label: *const c_char,
         action: *const c_char,
         checked: i32,
-        shortcut: *const c_char,
+        shortcut: *const HaikuShortcut,
         icon_data: *const u8,
         icon_len: i32,
     );
@@ -479,7 +489,7 @@ extern "C" {
         label: *const c_char,
         top_index: i32,
         checked: i32,
-        shortcut: *const c_char,
+        shortcut: *const HaikuShortcut,
         tooltip: *const c_char,
         icon_data: *const u8,
         icon_len: i32,

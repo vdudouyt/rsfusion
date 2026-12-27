@@ -478,9 +478,8 @@ static bool rsf_window_handle_key_message(RsfWindow* window,
 static void rsf_chrome_add_accel(uint64_t window, int32_t key,
     int32_t codepoint, uint32_t mods, uint64_t target,
     const std::string& action);
-static bool rsf_parse_shortcut_text(const char* text, int32_t& key,
-    int32_t& codepoint, uint32_t& mods, char& displayChar,
-    uint32_t& displayMods);
+static bool rsf_shortcut_display(const RsfHaikuShortcut* shortcut,
+    char& displayChar, uint32_t& displayMods);
 
 struct PendingCellInfo {
     uint64_t table = 0;
@@ -6218,7 +6217,7 @@ public:
         std::string label;
         std::string action;
         int32_t checked = -1;
-        std::string shortcut;
+        RsfHaikuShortcut shortcut = {};
         BBitmap* icon = nullptr;
     };
 
@@ -6297,13 +6296,11 @@ public:
             RsfActionMenuItem* menuItem = new RsfActionMenuItem(
                 item.label.c_str(), fRoot, fWindow, item.action, item.checked,
                 icon);
-            if (!item.shortcut.empty()) {
-                int32_t key = 0, cp = 0;
-                uint32_t mods = 0;
+            if (item.shortcut.valid != 0) {
                 char displayChar = 0;
                 uint32_t displayMods = 0;
-                if (rsf_parse_shortcut_text(item.shortcut.c_str(), key, cp,
-                        mods, displayChar, displayMods)
+                if (rsf_shortcut_display(&item.shortcut, displayChar,
+                        displayMods)
                     && displayChar != 0) {
                     menuItem->SetShortcut(displayChar, displayMods);
                 }
@@ -6855,126 +6852,26 @@ static uint32_t rsf_utf8_first_codepoint(const std::string& text)
     return cp;
 }
 
-static bool rsf_parse_key_name(const std::string& raw, int32_t& key,
-    int32_t& codepoint)
+static bool rsf_shortcut_display(const RsfHaikuShortcut* shortcut,
+    char& displayChar, uint32_t& displayMods)
 {
-    std::string name = raw;
-    if (name == "Space" || name == "space") {
-        key = RSF_KEY_CHAR;
-        codepoint = ' ';
-        return true;
-    }
-    if (name == "Plus") {
-        key = RSF_KEY_CHAR;
-        codepoint = '+';
-        return true;
-    }
-    struct NamedKey {
-        const char* name;
-        int32_t code;
-    };
-    static const NamedKey named[] = {
-        { "Delete", RSF_KEY_DELETE }, { "Escape", RSF_KEY_ESCAPE },
-        { "Esc", RSF_KEY_ESCAPE }, { "Enter", RSF_KEY_ENTER },
-        { "Return", RSF_KEY_ENTER }, { "Tab", RSF_KEY_TAB },
-        { "Backspace", RSF_KEY_BACKSPACE }, { "Insert", RSF_KEY_INSERT },
-        { "Home", RSF_KEY_HOME }, { "End", RSF_KEY_END },
-        { "PageUp", RSF_KEY_PAGEUP }, { "PgUp", RSF_KEY_PAGEUP },
-        { "PageDown", RSF_KEY_PAGEDOWN }, { "PgDown", RSF_KEY_PAGEDOWN },
-        { "Left", RSF_KEY_LEFT }, { "Right", RSF_KEY_RIGHT },
-        { "Up", RSF_KEY_UP }, { "Down", RSF_KEY_DOWN },
-        { "F1", RSF_KEY_F1 }, { "F2", RSF_KEY_F2 }, { "F3", RSF_KEY_F3 },
-        { "F4", RSF_KEY_F4 }, { "F5", RSF_KEY_F5 }, { "F6", RSF_KEY_F6 },
-        { "F7", RSF_KEY_F7 }, { "F8", RSF_KEY_F8 }, { "F9", RSF_KEY_F9 },
-        { "F10", RSF_KEY_F10 }, { "F11", RSF_KEY_F11 },
-        { "F12", RSF_KEY_F12 }
-    };
-    for (const auto& entry : named) {
-        if (name == entry.name) {
-            key = entry.code;
-            codepoint = 0;
-            return true;
-        }
-    }
-    if (name.size() >= 1) {
-        key = RSF_KEY_CHAR;
-        codepoint = (int32_t)rsf_utf8_first_codepoint(name);
-        return codepoint != 0;
-    }
-    return false;
-}
-
-static bool rsf_parse_shortcut_text(const char* text, int32_t& key,
-    int32_t& codepoint, uint32_t& mods, char& displayChar,
-    uint32_t& displayMods)
-{
-    key = 0;
-    codepoint = 0;
-    mods = 0;
     displayChar = 0;
     displayMods = 0;
-    if (text == nullptr)
+    if (shortcut == nullptr || shortcut->valid == 0)
         return false;
-    std::string spec = grid_trim(text);
-    if (spec.empty())
-        return false;
-    std::vector<std::string> parts;
-    size_t pos = 0;
-    while (pos <= spec.size()) {
-        size_t plus = spec.find('+', pos);
-        if (plus == std::string::npos) {
-            parts.push_back(spec.substr(pos));
-            break;
-        }
-        parts.push_back(spec.substr(pos, plus - pos));
-        pos = plus + 1;
-        if (pos == spec.size()) {
-            parts.push_back("+");
-            break;
-        }
+    if (shortcut->mods & 1)
+        displayMods |= B_CONTROL_KEY;
+    if (shortcut->mods & 2)
+        displayMods |= B_SHIFT_KEY;
+    if (shortcut->mods & 4)
+        displayMods |= B_OPTION_KEY;
+    if (shortcut->key == RSF_KEY_CHAR && shortcut->codepoint > 0
+        && shortcut->codepoint < 128) {
+        char c = (char)shortcut->codepoint;
+        displayChar = std::isalpha((unsigned char)c)
+            ? (char)std::toupper((unsigned char)c)
+            : c;
     }
-    if (parts.empty())
-        return false;
-    std::string keyText = parts.back();
-    parts.pop_back();
-    if (keyText.empty() && !parts.empty()) {
-        keyText = "+";
-    }
-    if (keyText.empty())
-        return false;
-    uint32_t matchMods = 0;
-    for (const std::string& part : parts) {
-        std::string m = rsf_lower(grid_trim(part));
-        if (m == "ctrl" || m == "control") {
-            matchMods |= 1;
-            displayMods |= B_CONTROL_KEY;
-        } else if (m == "shift") {
-            matchMods |= 2;
-            displayMods |= B_SHIFT_KEY;
-        } else if (m == "alt" || m == "option") {
-            matchMods |= 4;
-            displayMods |= B_OPTION_KEY;
-        } else if (m == "meta" || m == "super" || m == "cmd"
-            || m == "command" || m == "hyper" || m == "mod4") {
-            matchMods |= 8;
-            displayMods |= B_COMMAND_KEY;
-        } else if (!m.empty()) {
-            return false;
-        }
-    }
-    if (!rsf_parse_key_name(keyText, key, codepoint))
-        return false;
-    if (key == RSF_KEY_CHAR && codepoint > 0 && codepoint < 128) {
-        char c = (char)codepoint;
-        if (!std::isalpha((unsigned char)c) || false) {
-            displayChar = c;
-        } else {
-            displayChar = (char)std::toupper((unsigned char)c);
-        }
-    }
-    if (key != RSF_KEY_CHAR)
-        displayChar = 0;
-    mods = matchMods;
     return true;
 }
 
@@ -11008,8 +10905,8 @@ void rsf_haiku_menubar_add_menu(uint64_t barHandle, uint64_t menuHandle)
 
 void rsf_haiku_menu_add_item(uint64_t menuHandle, uint64_t window,
     uint64_t root, const char* label, const char* action, int32_t checked,
-    const char* shortcut, const char* tooltip, const uint8_t* iconData,
-    int32_t iconLen)
+    const RsfHaikuShortcut* shortcut, const char* tooltip,
+    const uint8_t* iconData, int32_t iconLen)
 {
     (void)tooltip;
     BMenu* menu = reinterpret_cast<BMenu*>(menuHandle);
@@ -11024,18 +10921,15 @@ void rsf_haiku_menu_add_item(uint64_t menuHandle, uint64_t window,
     }
     RsfActionMenuItem* item = new RsfActionMenuItem(
         label != nullptr ? label : "", root, window, act, checked, icon);
-    if (shortcut != nullptr && shortcut[0] != '\0') {
-        int32_t key = 0, cp = 0;
-        uint32_t mods = 0;
+    if (shortcut != nullptr && shortcut->valid != 0) {
+        if (!act.empty())
+            rsf_chrome_add_accel(window, shortcut->key, shortcut->codepoint,
+                shortcut->mods, root, act);
         char displayChar = 0;
         uint32_t displayMods = 0;
-        if (rsf_parse_shortcut_text(shortcut, key, cp, mods, displayChar,
-                displayMods)) {
-            if (!act.empty())
-                rsf_chrome_add_accel(window, key, cp, mods, root, act);
-            if (displayChar != 0)
-                item->SetShortcut(displayChar, displayMods);
-        }
+        if (rsf_shortcut_display(shortcut, displayChar, displayMods)
+            && displayChar != 0)
+            item->SetShortcut(displayChar, displayMods);
     }
     menu->AddItem(item);
 }
@@ -11095,8 +10989,8 @@ uint64_t rsf_haiku_toolbar_begin(uint64_t windowHandle, uint64_t root,
 
 void rsf_haiku_toolbar_add_item(uint64_t toolbarHandle, uint64_t windowHandle,
     uint64_t root, const char* label, const char* action, int32_t checked,
-    const char* shortcut, const char* tooltip, const uint8_t* iconData,
-    int32_t iconLen)
+    const char* shortcutLabel, const RsfHaikuShortcut* shortcut,
+    const char* tooltip, const uint8_t* iconData, int32_t iconLen)
 {
     auto tit = g_windows.find(windowHandle);
     RsfToolBarView* toolbar = reinterpret_cast<RsfToolBarView*>(toolbarHandle);
@@ -11105,7 +10999,7 @@ void rsf_haiku_toolbar_add_item(uint64_t toolbarHandle, uint64_t windowHandle,
     std::string act = action != nullptr ? action : "";
     std::string labelStr = label != nullptr ? label : "";
     std::string tip = tooltip != nullptr ? tooltip : "";
-    std::string shortcutStr = shortcut != nullptr ? shortcut : "";
+    std::string shortcutStr = shortcutLabel != nullptr ? shortcutLabel : "";
     if (!shortcutStr.empty()) {
         if (!tip.empty())
             tip += " (" + shortcutStr + ")";
@@ -11127,15 +11021,9 @@ void rsf_haiku_toolbar_add_item(uint64_t toolbarHandle, uint64_t windowHandle,
         toolbar->AddItemView(button, false);
         if (!tip.empty())
             button->SetToolTip(tip.c_str());
-        if (!shortcutStr.empty() && !act.empty()) {
-            int32_t key = 0, cp = 0;
-            uint32_t mods = 0;
-            char displayChar = 0;
-            uint32_t displayMods = 0;
-            if (rsf_parse_shortcut_text(shortcutStr.c_str(), key, cp, mods,
-                    displayChar, displayMods)) {
-                rsf_chrome_add_accel(windowHandle, key, cp, mods, root, act);
-            }
+        if (shortcut != nullptr && shortcut->valid != 0 && !act.empty()) {
+            rsf_chrome_add_accel(windowHandle, shortcut->key,
+                shortcut->codepoint, shortcut->mods, root, act);
         }
     });
 }
@@ -11202,7 +11090,8 @@ uint64_t rsf_haiku_tray_begin(uint64_t windowHandle, uint64_t root,
 
 void rsf_haiku_tray_add_item(uint64_t trayHandle, uint64_t windowHandle,
     uint64_t root, const char* label, const char* action, int32_t checked,
-    const char* shortcut, const uint8_t* iconData, int32_t iconLen)
+    const RsfHaikuShortcut* shortcut, const uint8_t* iconData,
+    int32_t iconLen)
 {
     RsfTrayWindow* tray = reinterpret_cast<RsfTrayWindow*>(trayHandle);
     if (tray == nullptr)
@@ -11211,7 +11100,8 @@ void rsf_haiku_tray_add_item(uint64_t trayHandle, uint64_t windowHandle,
     item.label = label != nullptr ? label : "";
     item.action = action != nullptr ? action : "";
     item.checked = checked;
-    item.shortcut = shortcut != nullptr ? shortcut : "";
+    if (shortcut != nullptr)
+        item.shortcut = *shortcut;
     if (tray->LockWithTimeout(3000000) != B_OK)
         return;
     if (iconData != nullptr && iconLen > 0) {
@@ -11219,16 +11109,9 @@ void rsf_haiku_tray_add_item(uint64_t trayHandle, uint64_t windowHandle,
         item.icon = decoded != nullptr ? scale_bitmap(decoded, 16) : nullptr;
         delete decoded;
     }
-    if (!item.shortcut.empty() && !item.action.empty()) {
-        int32_t key = 0, cp = 0;
-        uint32_t mods = 0;
-        char displayChar = 0;
-        uint32_t displayMods = 0;
-        if (rsf_parse_shortcut_text(item.shortcut.c_str(), key, cp, mods,
-                displayChar, displayMods)) {
-            rsf_chrome_add_accel(windowHandle, key, cp, mods, root,
-                item.action);
-        }
+    if (item.shortcut.valid != 0 && !item.action.empty()) {
+        rsf_chrome_add_accel(windowHandle, item.shortcut.key,
+            item.shortcut.codepoint, item.shortcut.mods, root, item.action);
     }
     tray->fView->fItems.push_back(item);
     tray->Unlock();
@@ -11880,7 +11763,7 @@ uint64_t rsf_haiku_popup_menu_create(uint64_t parentMenu, const char* label)
 }
 
 void rsf_haiku_popup_add_item(uint64_t menuHandle, const char* label,
-    int32_t topIndex, int32_t checked, const char* shortcut,
+    int32_t topIndex, int32_t checked, const RsfHaikuShortcut* shortcut,
     const char* tooltip, const uint8_t* iconData, int32_t iconLen)
 {
     (void)tooltip;
@@ -11895,13 +11778,11 @@ void rsf_haiku_popup_add_item(uint64_t menuHandle, const char* label,
     }
     RsfPickMenuItem* item = new RsfPickMenuItem(
         label != nullptr ? label : "", topIndex, checked, icon);
-    if (shortcut != nullptr && shortcut[0] != '\0') {
-        int32_t key = 0, cp = 0;
-        uint32_t mods = 0;
+    if (shortcut != nullptr && shortcut->valid != 0) {
         char displayChar = 0;
         uint32_t displayMods = 0;
-        if (rsf_parse_shortcut_text(shortcut, key, cp, mods, displayChar,
-                displayMods) && displayChar != 0) {
+        if (rsf_shortcut_display(shortcut, displayChar, displayMods)
+            && displayChar != 0) {
             item->SetShortcut(displayChar, displayMods);
         }
     }

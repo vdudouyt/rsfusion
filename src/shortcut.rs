@@ -138,13 +138,24 @@ pub fn keys_match(declared: Key, pressed: Key) -> bool {
 /// Parse a toolbar/menu shortcut spelling (`"Ctrl+O"`, `"Alt+F4"`,
 /// `"Shift+2"`, `"Ctrl+Shift++"`) into a portable key/modifier pair.
 ///
-/// Modifier aliases mirror the iOS toolbar parser: `Ctrl`, `Control`, `Cmd`,
-/// `Command` and `Meta` all map onto the portable Ctrl bit (Android physical
-/// Meta remains an extra modifier in matching and blocks a match); `Alt` and
-/// `Option` map to Alt; `Shift` maps to Shift. Unknown modifier tokens are
-/// ignored for this Chrome spec grammar, while malformed trailing separators
-/// (`"Ctrl+"`, `"Ctrl+Shift+"`) return `None`.
-#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+/// This is the shared parser for every native port. Modifier aliases are
+/// case-insensitive: `Ctrl`, `Control`, `Cmd`, `Command`, `Meta`, `Super`,
+/// `Hyper` and `Mod4` map onto the portable Ctrl bit (physical Meta remains an
+/// extra modifier in matching and blocks a match); `Alt` and `Option` map to
+/// Alt; `Shift` maps to Shift. Unknown modifier tokens are ignored for this
+/// spec grammar, while malformed trailing separators (`"Ctrl+"`,
+/// `"Ctrl+Shift+"`) return `None`.
+#[cfg_attr(
+    not(any(
+        rsfusion_android,
+        rsfusion_ios,
+        rsfusion_appkit,
+        rsfusion_gtk3,
+        rsfusion_haiku,
+        rsfusion_qt5
+    )),
+    allow(dead_code)
+)]
 pub(crate) fn parse_spec(text: &str) -> Option<(Key, Modifiers)> {
     let text = text.trim();
     if text.is_empty() {
@@ -166,6 +177,8 @@ pub(crate) fn parse_spec(text: &str) -> Option<(Key, Modifiers)> {
     let key = Key::parse(key_text).or_else(|| {
         if key_text.eq_ignore_ascii_case("Space") {
             Some(Key::Char(' '))
+        } else if key_text.eq_ignore_ascii_case("Plus") {
+            Some(Key::Char('+'))
         } else {
             None
         }
@@ -177,15 +190,34 @@ pub(crate) fn parse_spec(text: &str) -> Option<(Key, Modifiers)> {
             if token.is_empty() {
                 return None;
             }
-            match token {
-                "Ctrl" | "Control" | "Cmd" | "Command" | "Meta" => mods.ctrl = true,
-                "Alt" | "Option" => mods.alt = true,
-                "Shift" => mods.shift = true,
+            let token = token.to_ascii_lowercase();
+            match token.as_str() {
+                "ctrl" | "control" | "cmd" | "command" | "meta" | "super" | "hyper"
+                | "mod4" => mods.ctrl = true,
+                "alt" | "option" => mods.alt = true,
+                "shift" => mods.shift = true,
                 _ => {}
             }
         }
     }
     Some((key, mods))
+}
+
+/// Format a portable key/modifier pair in the spelling Qt's `QKeySequence`
+/// portable-text parser accepts.
+pub(crate) fn sequence_string(key: Key, mods: Modifiers) -> String {
+    let mut s = String::new();
+    if mods.ctrl {
+        s.push_str("Ctrl+");
+    }
+    if mods.alt {
+        s.push_str("Alt+");
+    }
+    if mods.shift {
+        s.push_str("Shift+");
+    }
+    s.push_str(&key.to_qt_string());
+    s
 }
 
 /// Deterministic precedence for two candidate widget-shortcut targets on the
@@ -235,12 +267,7 @@ impl Shortcut {
     }
 
     pub fn key_sequence_string(&self) -> String {
-        let mut s = String::new();
-        if self.mods.ctrl { s.push_str("Ctrl+"); }
-        if self.mods.alt { s.push_str("Alt+"); }
-        if self.mods.shift { s.push_str("Shift+"); }
-        s.push_str(&self.key.to_qt_string());
-        s
+        sequence_string(self.key, self.mods)
     }
 }
 
@@ -367,6 +394,18 @@ mod tests {
         assert_eq!(
             parse_spec("Meta+Q"),
             Some((Key::Char('Q'), Modifiers::parse("Ctrl")))
+        );
+        assert_eq!(
+            parse_spec("ctrl+space"),
+            Some((Key::Char(' '), Modifiers::parse("Ctrl")))
+        );
+        assert_eq!(
+            parse_spec("Super+Plus"),
+            Some((Key::Char('+'), Modifiers::parse("Ctrl")))
+        );
+        assert_eq!(
+            parse_spec("Mod4+Hyper+F5"),
+            Some((Key::F5, Modifiers::parse("Ctrl")))
         );
     }
 }

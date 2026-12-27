@@ -540,42 +540,71 @@ pub fn markup_icon_names(rows: &[Vec<String>]) -> Vec<String> {
     out
 }
 
+fn key_wire(key: crate::shortcut::Key) -> (i32, i32) {
+    use crate::shortcut::Key;
+    match key {
+        Key::Char(c) => (0, c as i32),
+        Key::Delete => (1, 0),
+        Key::Escape => (2, 0),
+        Key::Enter => (3, 0),
+        Key::Tab => (4, 0),
+        Key::Backspace => (5, 0),
+        Key::Insert => (6, 0),
+        Key::Home => (7, 0),
+        Key::End => (8, 0),
+        Key::PageUp => (9, 0),
+        Key::PageDown => (10, 0),
+        Key::Left => (11, 0),
+        Key::Right => (12, 0),
+        Key::Up => (13, 0),
+        Key::Down => (14, 0),
+        Key::F1 => (15, 0),
+        Key::F2 => (16, 0),
+        Key::F3 => (17, 0),
+        Key::F4 => (18, 0),
+        Key::F5 => (19, 0),
+        Key::F6 => (20, 0),
+        Key::F7 => (21, 0),
+        Key::F8 => (22, 0),
+        Key::F9 => (23, 0),
+        Key::F10 => (24, 0),
+        Key::F11 => (25, 0),
+        Key::F12 => (26, 0),
+    }
+}
+
+/// Parse a textual menu/toolbar shortcut with the shared portable parser and
+/// translate it into the shim's compact shortcut record.
+pub fn parse_shortcut(text: Option<&str>) -> HaikuShortcut {
+    let Some((key, modifiers)) = text.and_then(|text| crate::shortcut::parse_spec(text)) else {
+        return HaikuShortcut::default();
+    };
+    let (key, codepoint) = key_wire(key);
+    let mut mods = 0u32;
+    if modifiers.ctrl {
+        mods |= 1;
+    }
+    if modifiers.shift {
+        mods |= 2;
+    }
+    if modifiers.alt {
+        mods |= 4;
+    }
+    HaikuShortcut {
+        valid: 1,
+        key,
+        codepoint,
+        mods,
+    }
+}
+
 /// Encode Rust shortcuts into the flat `(key, codepoint, mods, off, len)`
 /// entries and action-buffer bytes consumed by the shim shortcut registry.
 pub fn encode_shortcuts(shortcuts: &[crate::shortcut::Shortcut]) -> (Vec<i32>, Vec<u8>) {
-    use crate::shortcut::Key;
     let mut entries = Vec::with_capacity(shortcuts.len() * 5);
     let mut actions = Vec::new();
     for shortcut in shortcuts {
-        let (key, codepoint) = match shortcut.key {
-            Key::Char(c) => (0i32, c as i32),
-            Key::Delete => (1, 0),
-            Key::Escape => (2, 0),
-            Key::Enter => (3, 0),
-            Key::Tab => (4, 0),
-            Key::Backspace => (5, 0),
-            Key::Insert => (6, 0),
-            Key::Home => (7, 0),
-            Key::End => (8, 0),
-            Key::PageUp => (9, 0),
-            Key::PageDown => (10, 0),
-            Key::Left => (11, 0),
-            Key::Right => (12, 0),
-            Key::Up => (13, 0),
-            Key::Down => (14, 0),
-            Key::F1 => (15, 0),
-            Key::F2 => (16, 0),
-            Key::F3 => (17, 0),
-            Key::F4 => (18, 0),
-            Key::F5 => (19, 0),
-            Key::F6 => (20, 0),
-            Key::F7 => (21, 0),
-            Key::F8 => (22, 0),
-            Key::F9 => (23, 0),
-            Key::F10 => (24, 0),
-            Key::F11 => (25, 0),
-            Key::F12 => (26, 0),
-        };
+        let (key, codepoint) = key_wire(shortcut.key);
         let mut mods = 0i32;
         if shortcut.mods.ctrl {
             mods |= 1;

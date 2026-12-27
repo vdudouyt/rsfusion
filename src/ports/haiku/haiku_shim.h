@@ -117,6 +117,13 @@ enum {
     RSF_MOD_META = 8
 };
 
+typedef struct RsfHaikuShortcut {
+    int32_t valid;
+    int32_t key;
+    int32_t codepoint;
+    uint32_t mods;
+} RsfHaikuShortcut;
+
 typedef struct RsfHaikuEvent {
     int32_t kind;
     int32_t flags;
@@ -284,8 +291,8 @@ uint64_t rsf_haiku_menu_create(uint64_t window, uint64_t root,
 void rsf_haiku_menubar_add_menu(uint64_t bar, uint64_t menu);
 void rsf_haiku_menu_add_item(uint64_t menu, uint64_t window, uint64_t root,
     const char* label, const char* action, int32_t checked,
-    const char* shortcut, const char* tooltip, const uint8_t* icon_data,
-    int32_t icon_len);
+    const RsfHaikuShortcut* shortcut, const char* tooltip,
+    const uint8_t* icon_data, int32_t icon_len);
 void rsf_haiku_menu_add_separator(uint64_t menu);
 void rsf_haiku_menu_add_submenu(uint64_t parent_menu, uint64_t submenu);
 void rsf_haiku_menubar_end(uint64_t window, uint64_t bar);
@@ -295,8 +302,8 @@ uint64_t rsf_haiku_toolbar_begin(uint64_t window, uint64_t root,
     const uint8_t* icon_data, int32_t icon_len);
 void rsf_haiku_toolbar_add_item(uint64_t toolbar, uint64_t window, uint64_t root,
     const char* label, const char* action, int32_t checked,
-    const char* shortcut, const char* tooltip, const uint8_t* icon_data,
-    int32_t icon_len);
+    const char* shortcut_label, const RsfHaikuShortcut* shortcut,
+    const char* tooltip, const uint8_t* icon_data, int32_t icon_len);
 void rsf_haiku_toolbar_add_separator(uint64_t toolbar);
 void rsf_haiku_toolbar_end(uint64_t toolbar);
 
@@ -304,7 +311,8 @@ uint64_t rsf_haiku_tray_begin(uint64_t window, uint64_t root,
     const uint8_t* icon_data, int32_t icon_len, const char* tooltip);
 void rsf_haiku_tray_add_item(uint64_t tray, uint64_t window, uint64_t root,
     const char* label, const char* action, int32_t checked,
-    const char* shortcut, const uint8_t* icon_data, int32_t icon_len);
+    const RsfHaikuShortcut* shortcut, const uint8_t* icon_data,
+    int32_t icon_len);
 void rsf_haiku_tray_add_separator(uint64_t tray);
 void rsf_haiku_tray_end(uint64_t tray, int32_t visible);
 
@@ -359,7 +367,7 @@ int32_t rsf_haiku_progress_close(uint64_t token);
 uint64_t rsf_haiku_popup_begin(void);
 uint64_t rsf_haiku_popup_menu_create(uint64_t parent_menu, const char* label);
 void rsf_haiku_popup_add_item(uint64_t menu, const char* label,
-    int32_t top_index, int32_t checked, const char* shortcut,
+    int32_t top_index, int32_t checked, const RsfHaikuShortcut* shortcut,
     const char* tooltip, const uint8_t* icon_data, int32_t icon_len);
 void rsf_haiku_popup_add_separator(uint64_t menu);
 void rsf_haiku_popup_add_submenu(uint64_t parent_menu, uint64_t submenu);

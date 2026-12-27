@@ -73,8 +73,7 @@ unsafe fn populate_menu(menu: u64, window: u64, root: u64, items: &[MenuItem]) {
         let action = support::cstring(&support::sanitize_label(
             item.action.as_deref().unwrap_or(""),
         ));
-        let shortcut =
-            support::cstring(item.shortcut.as_deref().unwrap_or(""));
+        let shortcut = support::parse_shortcut(item.shortcut.as_deref());
         let tooltip = support::cstring(item.tooltip.as_deref().unwrap_or(""));
         let checked = item
             .checked
@@ -89,7 +88,7 @@ unsafe fn populate_menu(menu: u64, window: u64, root: u64, items: &[MenuItem]) {
             label.as_ptr(),
             action.as_ptr(),
             checked,
-            shortcut.as_ptr(),
+            &shortcut,
             tooltip.as_ptr(),
             ptr,
             len,
@@ -152,8 +151,9 @@ pub(super) fn install_tool_bar(window: u64, root_key: u64, config: &ToolBarConfi
             let action = support::cstring(&support::sanitize_label(
             item.action.as_deref().unwrap_or(""),
         ));
-            let shortcut =
+            let shortcut_label =
                 support::cstring(item.shortcut.as_deref().unwrap_or(""));
+            let shortcut = support::parse_shortcut(item.shortcut.as_deref());
             let tooltip =
                 support::cstring(item.tooltip.as_deref().unwrap_or(""));
             let checked = item
@@ -169,7 +169,8 @@ pub(super) fn install_tool_bar(window: u64, root_key: u64, config: &ToolBarConfi
                 text.as_ptr(),
                 action.as_ptr(),
                 checked,
-                shortcut.as_ptr(),
+                shortcut_label.as_ptr(),
+                &shortcut,
                 tooltip.as_ptr(),
                 ptr,
                 len,
@@ -204,8 +205,7 @@ pub(super) fn install_tray_icon(window: u64, root_key: u64, config: &TrayIconCon
             let action = support::cstring(&support::sanitize_label(
             item.action.as_deref().unwrap_or(""),
         ));
-            let shortcut =
-                support::cstring(item.shortcut.as_deref().unwrap_or(""));
+            let shortcut = support::parse_shortcut(item.shortcut.as_deref());
             let checked = item
                 .checked
                 .map(|value| if value { 1 } else { 0 })
@@ -219,7 +219,7 @@ pub(super) fn install_tray_icon(window: u64, root_key: u64, config: &TrayIconCon
                 label.as_ptr(),
                 action.as_ptr(),
                 checked,
-                shortcut.as_ptr(),
+                &shortcut,
                 iptr,
                 ilen,
             );

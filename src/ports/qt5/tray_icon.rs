@@ -102,9 +102,9 @@ unsafe fn populate_menu(
         }
         decorate_action(self_ptr, action, item);
 
-        if let Some(shortcut) = &item.shortcut {
+        if let Some(shortcut) = item.shortcut.as_deref().and_then(super::parse_shortcut_spec) {
             let seq = (&*self_ptr).alloc_child::<QKeySequence>();
-            let seq_text = QString::from_str(shortcut);
+            let seq_text = QString::from_str(&shortcut);
             QKeySequence_initFromString(seq, &seq_text, 1); // PortableText
             QAction_setShortcut(action, seq);
             // QAction copied it; nothing parents the value type.

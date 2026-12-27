@@ -110,9 +110,14 @@ unsafe fn populate_bar(
             let text = QString::from_str(tooltip);
             QAction_setToolTipText(action, &text);
         }
-        if let Some(shortcut) = item.shortcut.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(shortcut) = item
+            .shortcut
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .and_then(super::parse_shortcut_spec)
+        {
             let seq = (*self_ptr).alloc_child::<QKeySequence>();
-            let seq_text = QString::from_str(shortcut);
+            let seq_text = QString::from_str(&shortcut);
             QKeySequence_initFromString(seq, &seq_text, 1); // PortableText
             QAction_setShortcut(action, seq);
             // QAction copied it; nothing parents the value type.

@@ -135,41 +135,16 @@ pub(super) fn decode_keyval(keyval: u32) -> Option<Key> {
 }
 
 pub(super) fn parse_accelerator(text: &str) -> Option<(u32, u32)> {
-    let text = text.trim();
-    if text.is_empty() {
-        return None;
-    }
-    let mut parts: Vec<&str> = text.split('+').collect();
-    let key_text = if parts.len() > 1 && parts.last() == Some(&"") {
-        parts.pop();
-        parts.pop();
-        "+"
-    } else {
-        parts.pop()?
-    };
-    let key_text = key_text.trim();
-    if key_text.is_empty() {
-        return None;
-    }
-    let key = if key_text == "Space" {
-        Key::Char(' ')
-    } else if key_text == "Plus" {
-        Key::Char('+')
-    } else {
-        Key::parse(key_text)?
-    };
-
+    let (key, portable) = crate::shortcut::parse_spec(text)?;
     let mut mods = 0u32;
-    for part in parts {
-        match part.trim() {
-            "Ctrl" | "Control" => mods |= GDK_CONTROL_MASK,
-            "Shift" => mods |= GDK_SHIFT_MASK,
-            "Alt" | "Option" => mods |= GDK_MOD1_MASK,
-            "Meta" => mods |= GDK_META_MASK,
-            "Hyper" => mods |= GDK_HYPER_MASK,
-            "Super" | "Cmd" | "Command" | "Mod4" => mods |= GDK_SUPER_MASK | GDK_MOD4_MASK,
-            _ => {}
-        }
+    if portable.ctrl {
+        mods |= GDK_CONTROL_MASK;
+    }
+    if portable.shift {
+        mods |= GDK_SHIFT_MASK;
+    }
+    if portable.alt {
+        mods |= GDK_MOD1_MASK;
     }
 
     let keyval: u32 = match key {
@@ -462,6 +437,13 @@ mod tests {
         let (key, mods) = parse_accelerator("F5").unwrap();
         assert_eq!(key, 0xffc2);
         assert_eq!(mods, 0);
+        let (key, mods) = parse_accelerator("Meta+Q").unwrap();
+        assert_eq!(key, 'q' as u32);
+        assert_eq!(mods, 1 << 2);
+        let (key, mods) = parse_accelerator("Ctrl++").unwrap();
+        assert_eq!(key, '+' as u32);
+        assert_eq!(mods, 1 << 2);
+        assert_eq!(parse_accelerator("Ctrl+"), None);
         let _ = Key::F5;
     }
 }

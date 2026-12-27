@@ -88,6 +88,7 @@ fn main() {
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     println!("cargo:rustc-check-cfg=cfg(rsfusion_winapi)");
     println!("cargo:rustc-check-cfg=cfg(rsfusion_qt5)");
+    println!("cargo:rustc-check-cfg=cfg(rsfusion_haiku)");
     println!("cargo:rustc-check-cfg=cfg(rsfusion_gtk3)");
     println!("cargo:rustc-check-cfg=cfg(rsfusion_appkit)");
     println!("cargo:rustc-check-cfg=cfg(rsfusion_dummy)");
@@ -125,6 +126,7 @@ fn main() {
         ("qt5", "CARGO_FEATURE_QT5"),
         ("gtk3", "CARGO_FEATURE_GTK3"),
         ("appkit", "CARGO_FEATURE_APPKIT"),
+        ("haiku", "CARGO_FEATURE_HAIKU"),
         ("dummy", "CARGO_FEATURE_DUMMY"),
     ]
     .into_iter()
@@ -134,7 +136,7 @@ fn main() {
     if enabled.len() > 1 {
         panic!(
             "rsfusion backend features are mutually exclusive; enable only one of \
-             winapi, qt5, gtk3, appkit, dummy (got: {})",
+             winapi, qt5, gtk3, appkit, haiku, dummy (got: {})",
             enabled.join(", ")
         );
     }
@@ -178,6 +180,9 @@ fn main() {
                 );
             }
         }
+        "haiku" => {
+            build_haiku();
+        }
         "dummy" => {
             println!("cargo:rustc-cfg=rsfusion_dummy");
             write_dummy_qt5_sizes();
@@ -205,12 +210,13 @@ fn main() {
     }
 }
 
-/// Default backend when no backend feature was selected.
+/// Default backend when no backend feature was selected (haiku on Haiku).
 fn default_backend_for(target_os: &str) -> &'static str {
     match target_os {
         "windows" => "winapi",
         "macos" => "appkit",
         "linux" | "freebsd" | "openbsd" | "netbsd" | "dragonfly" => "qt5",
+        "haiku" => "haiku",
         _ => "dummy",
     }
 }
@@ -373,6 +379,56 @@ fn build_win32_manifest() {
         "no working ar found ({}); install the MinGW tools or set AR",
         last_error.unwrap_or_default()
     );
+}
+
+/// Compile the Haiku C++ shim that bridges libbe's C++ API to a raw C ABI.
+/// Haiku ships its headers and libbe in the system development tree, so no
+/// pkg-config discovery is needed; a wrong-target build fails naturally when
+/// the compiler cannot find <Application.h>.
+fn build_haiku() {
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+    let src = manifest_dir.join("src/ports/haiku/haiku_shim.cpp");
+    println!("cargo:rerun-if-changed={}", src.display());
+    println!("cargo:rerun-if-changed=src/ports/haiku/haiku_shim.h");
+    println!("cargo:rerun-if-changed=src/ports/haiku");
+
+    let obj = out_dir.join("rsfusion_haiku_shim.o");
+    let compilers = tool_candidates("CXX", "g++");
+    let compiled = run_tool(&compilers, "Haiku shim compilation", |cmd| {
+        cmd.args(["-std=c++17", "-fPIC", "-O2", "-c"])
+            .arg(&src)
+            .arg("-o")
+            .arg(&obj);
+        if let Some(flags) = env_override("CXXFLAGS") {
+            for flag in split_tool(&flags) {
+                cmd.arg(flag);
+            }
+        }
+    });
+    assert!(
+        compiled,
+        "no working C++ compiler found for Haiku backend (install g++ or set CXX)"
+    );
+
+    let lib = out_dir.join("librsfusion_haiku_shim.a");
+    let _ = std::fs::remove_file(&lib);
+    let archivers = tool_candidates("AR", "ar");
+    let archived = run_tool(&archivers, "Haiku shim archiving", |cmd| {
+        cmd.args(["crs"]).arg(&lib).arg(&obj);
+    });
+    assert!(
+        archived,
+        "no working archiver found for Haiku backend (install ar or set AR)"
+    );
+
+    println!("cargo:rustc-link-search=native={}", out_dir.display());
+    println!("cargo:rustc-link-lib=static=rsfusion_haiku_shim");
+    println!("cargo:rustc-link-lib=dylib=be");
+    println!("cargo:rustc-link-lib=dylib=translation");
+    println!("cargo:rustc-link-lib=dylib=tracker");
+    println!("cargo:rustc-link-lib=dylib=stdc++");
+    println!("cargo:rustc-cfg=rsfusion_haiku");
 }
 
 fn build_gtk3() {

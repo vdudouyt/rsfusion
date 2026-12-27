@@ -90,7 +90,16 @@ pub fn open_url(url: &str) {
             .stderr(std::process::Stdio::null())
             .spawn();
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(target_os = "haiku")]
+    {
+        let _ = std::process::Command::new("open")
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "haiku")))]
     {
         let _ = std::process::Command::new("xdg-open")
             .arg(url)

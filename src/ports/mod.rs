@@ -15,6 +15,8 @@ pub mod appkit;
 pub mod dummy;
 #[cfg(rsfusion_gtk3)]
 pub mod gtk3;
+#[cfg(rsfusion_haiku)]
+pub mod haiku;
 #[cfg(rsfusion_qt5)]
 pub mod qt5;
 #[cfg(rsfusion_winapi)]

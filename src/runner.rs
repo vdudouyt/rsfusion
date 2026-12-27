@@ -47,8 +47,9 @@ pub fn run_update_pass_public(view: &mut dyn ViewTrait, tree: &mut WidgetTree) {
 ///
 /// Selected at compile time by a backend feature flag. With no backend feature
 /// enabled, [the build script](build.rs) picks the target's default: `winapi`
-/// on Windows, `appkit` on macOS, `qt5` on Linux/BSDs, and `dummy` elsewhere.
-/// Explicit features are `winapi`, `qt5`, `gtk3`, `appkit`, and `dummy`.
+/// on Windows, `appkit` on macOS, `qt5` on Linux/BSDs, `haiku` on Haiku, and
+/// `dummy` elsewhere. Explicit features are `winapi`, `qt5`, `gtk3`, `appkit`,
+/// `haiku`, and `dummy`.
 #[cfg(rsfusion_appkit)]
 pub fn run<V: IntoView + 'static>(view: V) {
     run_with(view, crate::ports::appkit::AppKitBackend::new());
@@ -72,6 +73,12 @@ pub fn run<V: IntoView + 'static>(view: V) {
     run_with(view, crate::ports::qt5::Qt5Backend::new());
 }
 
+/// Run with the platform's normal backend (`haiku` feature).
+#[cfg(rsfusion_haiku)]
+pub fn run<V: IntoView + 'static>(view: V) {
+    run_with(view, crate::ports::haiku::HaikuBackend::new());
+}
+
 /// Run with the headless backend (`dummy` feature, or a target with no native
 /// backend).
 #[cfg(rsfusion_dummy)]
@@ -85,6 +92,7 @@ pub fn run<V: IntoView + 'static>(view: V) {
     rsfusion_winapi,
     rsfusion_gtk3,
     rsfusion_qt5,
+    rsfusion_haiku,
     rsfusion_dummy
 )))]
 pub fn run<V: IntoView + 'static>(view: V) {

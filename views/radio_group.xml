@@ -1,9 +1,9 @@
 <MainWindow title="Radio groups">
     <VStack spacing="4">
-        <RadioButton model="size" value="small">Small</RadioButton>
-        <RadioButton model="size" value="medium">Medium</RadioButton>
-        <RadioButton model="size" value="large">Large</RadioButton>
-        <RadioButton model="colour" value="red">Red</RadioButton>
-        <RadioButton model="colour" value="green">Green</RadioButton>
+        <RadioButton rs-model="size" value="small">Small</RadioButton>
+        <RadioButton rs-model="size" value="medium">Medium</RadioButton>
+        <RadioButton rs-model="size" value="large">Large</RadioButton>
+        <RadioButton rs-model="colour" value="red">Red</RadioButton>
+        <RadioButton rs-model="colour" value="green">Green</RadioButton>
     </VStack>
 </MainWindow>

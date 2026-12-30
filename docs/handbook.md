@@ -75,10 +75,10 @@ From XML side, the following data-binding attributes are currently supported:
 
 | Attribute              | Behavior                                                                         |
 |------------------------|----------------------------------------------------------------------------------|
-| model="field"          | Two-way binding to a Scalar<T> field (TextField, CheckBox, etc.).              |
-| selection="field"      | Two-way binding to Scalar<Vec<usize>> selected indexes (ListBox, Table, Tree). |
-| if="field"             | Live conditional visibility from a bool field.                                 |
-| repeat="item in field" | Rebuilds an element per item in Collection<T> or Scalar<Vec<T>>              |
+| rs-model="field"          | Two-way binding to a Scalar<T> field (TextField, CheckBox, etc.).              |
+| rs-selection="field"      | Two-way binding to Scalar<Vec<usize>> selected indexes (ListBox, Table, Tree). |
+| rs-if="field"             | Live conditional visibility from a bool field.                                 |
+| rs-repeat="item in field" | Rebuilds an element per item in Collection<T> or Scalar<Vec<T>>              |
 | {{ field }}            | Live interpolation, e.g. <Text>{{ count }}</Text> or title="{{ name }}".     |
 
 ### Interpolation rules (considering the static typing)
@@ -107,7 +107,7 @@ struct HelloWorldApp {
 In mainwindow.xml, point RSFusion that it should establish a two-way binding between a TextField and ``person_name`` in the model:
 
 ```xml
-<TextField model="person_name" placeholder="Enter name"/>
+<TextField rs-model="person_name" placeholder="Enter name"/>
 ```
 
 Finally, we can extract the typed name in ``fn say_hello()`` now:
@@ -766,7 +766,7 @@ fn open_name_dialog(&mut self) {
 ```xml
 <Dialog title="Enter name">
     <VStack spacing="8">
-        <TextField model="name" placeholder="Name"/>
+        <TextField rs-model="name" placeholder="Name"/>
         <HStack spacing="4">
             <Button onclick="#accept" default>OK</Button>
             <Button onclick="#cancel">Cancel</Button>
@@ -889,7 +889,7 @@ are **not** parent-state bindings in the current frontend. Use literal values
 come from the parent.
 
 `#[model]` fields work the same way as `#[prop]` fields for the component's own
-template: an internal widget can name the field with `model="…"`, and the
+template: an internal widget can name the field with `rs-model="…"`, and the
 component's template will be wired to it. The parent does not get direct access
 to that field; the component owns its state.
 
@@ -1173,7 +1173,7 @@ path it sees at compile time. For a path chosen at runtime, declare it up front:
 <Icons>
     <Icon path="icons/dot.png"/>
 </Icons>
-<Image model="picture"/>
+<Image rs-model="picture"/>
 ```
 
 ```rust,ignore
@@ -1288,7 +1288,7 @@ An independent on/off box; the body is its label.
 | `icon` | embedded path | Optional icon. |
 
 ```xml
-<CheckBox model="verbose">Verbose output</CheckBox>
+<CheckBox rs-model="verbose">Verbose output</CheckBox>
 ```
 
 ## ComboBox
@@ -1304,7 +1304,7 @@ A drop-down; the body of each `<Option>` child is one choice.
 | `onchange` | `#method` | Runs after the selection changes. |
 
 ```xml
-<ComboBox model="protocol" onchange="#protocol_changed">
+<ComboBox rs-model="protocol" onchange="#protocol_changed">
     <Option>SSH</Option>
     <Option>FTP</Option>
 </ComboBox>
@@ -1413,7 +1413,7 @@ A clickable link. The body is the visible text and may be interpolated.
 
 A root-level list of image paths to embed at compile time. It has no attributes
 and no native widget; its children are `<Icon>` elements. Declare runtime-chosen
-paths here so that `<Image model="…">` can display them.
+paths here so that `<Image rs-model="…">` can display them.
 
 **Icon**
 
@@ -1440,7 +1440,7 @@ compile time. To show a path selected at runtime, declare it in the root-level
 
 ```xml
 <MainWindow title="Images">
-    <Image model="picture"/>
+    <Image rs-model="picture"/>
     <Icons>
         <Icon path="icons/dot.png"/>
         <Icon path="icons/star.png"/>
@@ -1569,7 +1569,7 @@ Attach a definition to any visual element with the generic `contextmenu="id"`
 attribute (tables and trees are the built-in triggers today):
 
 ```xml
-<Table model="rows" contextmenu="session_menu">
+<Table rs-model="rows" contextmenu="session_menu">
     <Column name="Name"/>
 </Table>
 
@@ -1629,7 +1629,7 @@ separate row event.
 <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> custom-painted window | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSProgressIndicator | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkProgressBar (Qt5 fallback: QProgressBar)
 
 A progress indicator over a fixed 0–100 range. It is one-way: use
-`progress="{{ field }}"`, not `model=`.
+`progress="{{ field }}"`, not `rs-model=`.
 
 | Attribute | Type | Notes |
 |---|---|---|
@@ -1644,7 +1644,7 @@ A progress indicator over a fixed 0–100 range. It is one-way: use
 
 <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Windows_logo_-_2021.svg/40px-Windows_logo_-_2021.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Windows"> BUTTON | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/40px-Apple_logo_black.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="macOS"> NSButton | <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/3/35/Tux.svg/40px-Tux.svg.png" height="16" align="absmiddle" style="vertical-align: -2px" alt="Linux"> GtkRadioButton with manual grouping (Qt5 fallback: QRadioButton)
 
-One member of a radio group. All radios sharing a `model=` belong to the same
+One member of a radio group. All radios sharing a `rs-model=` belong to the same
 group; each must have a distinct `value=`.
 
 | Attribute | Type | Notes |
@@ -1653,8 +1653,8 @@ group; each must have a distinct `value=`.
 | `value` | `string` (literal) | The value this button stands for. |
 
 ```xml
-<RadioButton model="protocol" value="ssh">SSH</RadioButton>
-<RadioButton model="protocol" value="ftp">FTP</RadioButton>
+<RadioButton rs-model="protocol" value="ssh">SSH</RadioButton>
+<RadioButton rs-model="protocol" value="ftp">FTP</RadioButton>
 ```
 
 The group is the model field, not a native parent widget. Clicking a radio
@@ -1731,7 +1731,7 @@ expansion time.
 <Shortcut key="Q" mods="Ctrl" onpressed="#quit"/>
 <Shortcut key="S" mods="Ctrl|Shift" onpressed="#save_as"/>
 
-<TextArea model="composer">
+<TextArea rs-model="composer">
     <Shortcut key="Enter" onpressed="#send"/>
 </TextArea>
 ```
@@ -1837,7 +1837,7 @@ Its `<Tab>` children supply the labels. A tab can put its label in the element
 body or in `label=`:
 
 ```xml
-<TabBar model="tab">
+<TabBar rs-model="tab">
     <Tab>General</Tab>
     <Tab label="Advanced"/>
 </TabBar>
@@ -1851,15 +1851,15 @@ A tabbed page container. It is assembled from a `<TabBar>` plus one page
 container per tab; it is not a single native tab widget.
 
 ```xml
-<TabBox model="active">
+<TabBox rs-model="active">
     <Tab label="General">
         <VStack spacing="6">
-            <TextField model="name" placeholder="Name"/>
+            <TextField rs-model="name" placeholder="Name"/>
         </VStack>
     </Tab>
     <Tab label="Advanced">
         <VStack spacing="6">
-            <CheckBox model="debug">Debug mode</CheckBox>
+            <CheckBox rs-model="debug">Debug mode</CheckBox>
         </VStack>
     </Tab>
 </TabBox>
@@ -1881,7 +1881,7 @@ children. Each page also accepts the common layout attributes.
 
 A multi-column, selectable table. The columns are declared in a `<Header>`;
 rows are built from `<Row>` elements, and every `<Cell>` holds either text or
-one ordinary widget. `repeat="row in field"` on a `<Row>` rebuilds the rows when
+one ordinary widget. `rs-repeat="row in field"` on a `<Row>` rebuilds the rows when
 the collection changes, exactly like any other repeat.
 
 | Attribute | Type | Notes |
@@ -1902,14 +1902,14 @@ the collection changes, exactly like any other repeat.
 | `rowmenu` | `string` (literal) | Legacy alias for `contextmenu`. |
 
 ```xml
-<Table selection="picked" onrowclick="#row_clicked">
+<Table rs-selection="picked" onrowclick="#row_clicked">
     <Header>
         <Column weight="3">Name</Column>
         <Column weight="1">Size</Column>
         <Column weight="2">Load</Column>
         <Column weight="2">Action</Column>
     </Header>
-    <Row repeat="row in rows">
+    <Row rs-repeat="row in rows">
         <Cell>{{ row.name }}</Cell>
         <Cell>{{ row.size }}</Cell>
         <Cell><ProgressBar progress="{{ row.load }}"/></Cell>
@@ -1949,7 +1949,7 @@ not bindings. `name` is a string rope and can contain `{{ field }}`.
 **Row**
 
 One table row. Without `repeat`, it is a static row. With
-`repeat="item in field"`, the row is rebuilt from the collection. The loop
+`rs-repeat="item in field"`, the row is rebuilt from the collection. The loop
 variable is available to text and attributes of the cells, including field
 access such as `{{ item.name }}` and `progress="{{ item.load }}"`.
 
@@ -1959,7 +1959,7 @@ One cell inside a `<Row>`. The body is either interpolated text or exactly one
 widget:
 
 ```xml
-<Row repeat="row in rows">
+<Row rs-repeat="row in rows">
     <Cell>{{ row.name }}</Cell>
     <Cell><ProgressBar progress="{{ row.load }}"/></Cell>
 </Row>
@@ -2033,9 +2033,9 @@ A single-line text field.
 | `onchange` | `#method` | Runs after the edited text has been written into the model. |
 
 ```xml
-<TextField model="name" placeholder="Your name" onchange="#validate"/>
-<TextField model="password" password/>
-<TextField model="search" focus/>
+<TextField rs-model="name" placeholder="Your name" onchange="#validate"/>
+<TextField rs-model="password" password/>
+<TextField rs-model="search" focus/>
 ```
 
 ## TimePicker
@@ -2134,7 +2134,7 @@ Per-cell markup `rowheight=` overrides are ignored (they apply only to
 `Table`).
 
 ```xml
-<Tree model="rows" selection="picked" onrowclick="#row_clicked">
+<Tree rs-model="rows" rs-selection="picked" onrowclick="#row_clicked">
     <Column name="Name" weight="2"/>
     <Column name="Value" weight="1"/>
 </Tree>

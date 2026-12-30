@@ -37,7 +37,7 @@ pub trait Widget: Default + 'static {
     const LAYOUTED: bool;
     /// Whether the widget declares a `#[children]` slot.
     const ACCEPTS_CHILDREN: bool;
-    /// Which message a `model=` binding's initial value travels under. `None` means
+    /// Which message a `rs-model=` binding's initial value travels under. `None` means
     /// the widget takes a model but pushes no initial value (a `<Slider>`'s current
     /// value, say).
     const MODEL_PROP: Option<PropKind>;
@@ -65,7 +65,7 @@ pub trait WidgetInstance {
 /// `#[prop]` on a layouted widget that would shadow one.
 pub const LAYOUT_ATTRS: &[&str] = &[
     "id",
-    "if",
+    "rs-if",
     "focus",
     "width",
     "height",

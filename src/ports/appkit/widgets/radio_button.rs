@@ -1,9 +1,9 @@
 //! `<RadioButton>` — a native `NSButton` with the radio type.
 //!
 //! Grouping in Rsfusion comes from the model, not from the widget tree: every
-//! `<RadioButton model="size" value="…">` is an alternative of one field, and
+//! `<RadioButton rs-model="size" value="…">` is an alternative of one field, and
 //! clicking one writes that alternative into the model; the update pass then
-//! re-derives every button's `Checked` from its own `model=`/`value=`. This is
+//! re-derives every button's `Checked` from its own `rs-model=`/`value=`. This is
 //! the same rule the Qt5 port implements by switching `autoExclusive` off.
 //!
 //! AppKit cannot be told to "just not group": since macOS 10.8, any two

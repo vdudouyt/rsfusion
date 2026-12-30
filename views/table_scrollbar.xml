@@ -1,12 +1,12 @@
 <MainWindow title="Table scrollbar">
     <VStack spacing="4">
-        <Table model="rows" scrollbar="false">
+        <Table rs-model="rows" scrollbar="false">
             <Column name="Name"/>
         </Table>
-        <Table model="rows" scrollbar="{{ scrolling }}">
+        <Table rs-model="rows" scrollbar="{{ scrolling }}">
             <Column name="Name"/>
         </Table>
-        <Table model="rows">
+        <Table rs-model="rows">
             <Column name="Name"/>
         </Table>
     </VStack>

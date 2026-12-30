@@ -1,7 +1,7 @@
 <MainWindow title="Table markup">
     <VStack spacing="8">
         <Text>{{ status }}</Text>
-        <Table selection="picked">
+        <Table rs-selection="picked">
             <Header>
                 <Column width="220" align="left">Name</Column>
                 <Column width="160" align="right">State</Column>
@@ -10,7 +10,7 @@
                 <Column width="200" align="left">Extra</Column>
                 <Column weight="1" width="140">Flex</Column>
             </Header>
-            <Row repeat="row in rows">
+            <Row rs-repeat="row in rows">
                 <Cell><Text fgcolor="#1f6feb">{{ row.name }}</Text></Cell>
                 <Cell><Text bgcolor="{{ row.state_bg }}" align="right">{{ row.state }}</Text></Cell>
                 <Cell><ProgressBar progress="{{ row.progress }}"/></Cell>

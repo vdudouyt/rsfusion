@@ -1,15 +1,15 @@
 <MainWindow title="Tabs Demo" margin="3">
-    <TabBox model="active">
+    <TabBox rs-model="active">
         <Tab label="General">
             <VStack spacing="6">
                 <Text>General settings</Text>
-                <TextField model="name" placeholder="Name"/>
+                <TextField rs-model="name" placeholder="Name"/>
             </VStack>
         </Tab>
         <Tab label="Advanced">
             <VStack spacing="6">
                 <Text>Advanced settings</Text>
-                <CheckBox model="debug">Debug mode</CheckBox>
+                <CheckBox rs-model="debug">Debug mode</CheckBox>
             </VStack>
         </Tab>
     </TabBox>

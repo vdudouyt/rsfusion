@@ -21,13 +21,13 @@
             <Text>left pane</Text>
             <Text>right pane</Text>
         </Splitter>
-        <Tree model="tree_rows" selection="tree_picked">
+        <Tree rs-model="tree_rows" rs-selection="tree_picked">
             <Column name="Name"/>
             <Column name="Value"/>
         </Tree>
-        <RichTextArea model="html" placeholder="rich text"/>
-        <DoubleSpinBox model="ratio" min="0.5" max="2.5" decimals="3"/>
-        <ScrollBar model="position" min="0" max="200" pagestep="20" horizontal="true"/>
-        <TimePicker model="clock"/>
+        <RichTextArea rs-model="html" placeholder="rich text"/>
+        <DoubleSpinBox rs-model="ratio" min="0.5" max="2.5" decimals="3"/>
+        <ScrollBar rs-model="position" min="0" max="200" pagestep="20" horizontal="true"/>
+        <TimePicker rs-model="clock"/>
     </VStack>
 </MainWindow>

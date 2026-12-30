@@ -1,10 +1,10 @@
-//! `selection=` names a field of its own, separate from `model=`.
+//! `rs-selection=` names a field of its own, separate from `rs-model=`.
 //!
 //! A `<Table>` models rows and reports selected rows. Those are two shapes, so
-//! sending both to the one field `model=` names cannot work: `apply_to_scalar` drops
+//! sending both to the one field `rs-model=` names cannot work: `apply_to_scalar` drops
 //! a value the field cannot hold, and the selection was lost in silence — the widget
 //! could report a click and the program would never see it. These tests pin the
-//! second field, and pin that an element naming no `selection=` is unaffected.
+//! second field, and pin that an element naming no `rs-selection=` is unaffected.
 //!
 //! The field travels both ways, so the tests come in halves: what the widget reports
 //! reaching the field, and what the program puts in the field reaching the widget.
@@ -96,7 +96,7 @@ fn an_element_naming_no_selection_field_still_reports_into_its_model() {
     let (mut view, mut tree) = built();
     let list = one(&tree, WidgetKind::ListBox);
 
-    // A `<ListBox model="list"/>` has one field and reports its selection into it.
+    // A `<ListBox rs-model="list"/>` has one field and reports its selection into it.
     // Nothing here should change for it, so the shape mismatch still applies and the
     // options stand — what matters is that the write reached `list` and not `picked`.
     select(&mut view, &mut tree, list, vec![1]);

@@ -1,4 +1,4 @@
-//! The `repeat="item in field"` XML directive.
+//! The `rs-repeat="item in field"` XML directive.
 //!
 //! Each test builds a view, mutates the collection behind a repeat, and inspects
 //! the resulting widget tree. The update-kind assertion keeps the directive

@@ -1,4 +1,4 @@
-//! A one-field form, showing both halves of `model=`.
+//! A one-field form, showing both halves of `rs-model=`.
 //!
 //! `Greet` reads the field; `Clear` writes it. The write reaches the text field
 //! through the normal model sync pass, not through any widget-specific code.

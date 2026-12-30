@@ -686,12 +686,12 @@ fn field_kind(ty: &Type) -> FieldKind {
     }
 }
 
-/// Every view field named by `model=` or `selection=`. A repeat source that is
+/// Every view field named by `rs-model=` or `rs-selection=`. A repeat source that is
 /// also a model still needs the full two-way field registration, not the
 /// repeat-only dirty bit.
 fn bound_field_names(element: &xml::Element, names: &mut BTreeSet<String>) {
     for (key, value) in &element.attrs {
-        if key == "model" || key == "selection" {
+        if key == "rs-model" || key == "rs-selection" {
             let mut name = value.trim();
             if let Some(inner) = name.strip_prefix("{{") {
                 if let Some(inner) = inner.strip_suffix("}}") {

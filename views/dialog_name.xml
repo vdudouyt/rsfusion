@@ -1,6 +1,6 @@
 <Dialog title="Enter name">
     <VStack spacing="8">
-        <TextField model="name" placeholder="Name"/>
+        <TextField rs-model="name" placeholder="Name"/>
         <HStack spacing="4">
             <Button onclick="#accept">OK</Button>
             <Button onclick="#cancel">Cancel</Button>

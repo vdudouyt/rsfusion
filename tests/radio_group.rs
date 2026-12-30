@@ -1,6 +1,6 @@
 //! Radio groups: one model field, one group.
 //!
-//! Every `<RadioButton>` naming the same `model=` belongs to one group, and the field
+//! Every `<RadioButton>` naming the same `rs-model=` belongs to one group, and the field
 //! behind it holds the selected `value=`. Exclusivity is the framework's, not Qt's —
 //! the backend leaves `autoExclusive` off on purpose, since every widget is a child of
 //! the one window and native grouping would collect *all* radios into a single group.
@@ -156,7 +156,7 @@ fn one_group_does_not_disturb_the_other() {
 
 #[test]
 fn a_button_with_no_value_is_not_part_of_any_group() {
-    // `<RadioButton model="size">` without a `value=` stands for nothing, so it must
+    // `<RadioButton rs-model="size">` without a `value=` stands for nothing, so it must
     // not be recorded as standing for the empty string — which would light it up
     // whenever the field happened to be empty.
     let (_, tree) = built();

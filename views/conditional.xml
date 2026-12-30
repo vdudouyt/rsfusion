@@ -2,6 +2,6 @@
     <VStack spacing="10">
         <Button onclick="#toggle">Toggle</Button>
         <Text>Visible: {{ visible_label }}</Text>
-        <Text if="show">I am conditional!</Text>
+        <Text rs-if="show">I am conditional!</Text>
     </VStack>
 </MainWindow>

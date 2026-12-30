@@ -49,7 +49,7 @@ Open ```./views/mainwindow.xml``` and write your first UI specification in rsfus
 ```xml
 <MainWindow>
    <HStack>
-       <TextField model="name" placeholder="Enter name"/>
+       <TextField rs-model="name" placeholder="Enter name"/>
        <Button onclick="#greet">Greet</Button>
    </HStack>
 </MainWindow>

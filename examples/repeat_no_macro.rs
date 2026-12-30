@@ -1,11 +1,11 @@
-//! The relation-level API behind XML `repeat=`: a repeat relation owns a
+//! The relation-level API behind XML `rs-repeat=`: a repeat relation owns a
 //! container and rebuilds its children whenever the collection behind it changes.
 //!
 //! This is the relation-level spelling of a list template such as:
 //!
 //! ```xml
 //! <VStack>
-//!     <Text repeat="item in items">{{ item }}</Text>
+//!     <Text rs-repeat="item in items">{{ item }}</Text>
 //! </VStack>
 //! ```
 

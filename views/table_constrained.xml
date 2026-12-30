@@ -4,14 +4,14 @@
             <VStack spacing="6" width="252" minwidth="210" vstretch="true">
                 <Text>Constrained tables</Text>
                 <Text>PROJECTS</Text>
-                <Table model="project_rows" selection="project_selection" onrowclick="#project_clicked"
+                <Table rs-model="project_rows" rs-selection="project_selection" onrowclick="#project_clicked"
                        header="false" showgrid="false" scrollbar="false" rowheight="26" height="112">
                     <Column name="Project" weight="3"/>
                     <Column name="Chats" weight="1"/>
                 </Table>
                 <TextField placeholder="Search sessions…"/>
                 <Text>SESSIONS</Text>
-                <Table model="session_rows" selection="session_selection" onrowclick="#session_clicked"
+                <Table rs-model="session_rows" rs-selection="session_selection" onrowclick="#session_clicked"
                        header="false" showgrid="false" scrollbar="true" rowheight="30"
                        hstretch="true" vstretch="true">
                     <Column name="Session" weight="4"/>
@@ -22,7 +22,7 @@
             <VStack spacing="6" hstretch="true" vstretch="true">
                 <Text>{{ status }}</Text>
                 <HLine/>
-                <Table model="wide_rows" header="false" showgrid="false" scrollbar="true" rowheight="24"
+                <Table rs-model="wide_rows" header="false" showgrid="false" scrollbar="true" rowheight="24"
                        hstretch="true" vstretch="true">
                     <Column name="One" width="200"/>
                     <Column name="Two" width="200"/>

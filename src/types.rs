@@ -34,7 +34,7 @@ pub enum Policy {
 ///
 /// `All` is its own variant rather than a range standing in for one, because the
 /// text a widget will hold is not known where the selection is declared — a
-/// `model=` field fills it afterwards. Positions are characters, and a range
+/// `rs-model=` field fills it afterwards. Positions are characters, and a range
 /// reaching past the end of the text is clamped to it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SelRange {

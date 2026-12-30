@@ -4,7 +4,7 @@
 //! translate a template, the library has to be able to say the same things
 //! directly in Rust: which node is whose child, which attribute is a literal and
 //! which is a `{{ … }}` binding, which element is conditional, which one repeats,
-//! which field a `model=` names, and which view method an `on*=` calls. This
+//! which field a `rs-model=` names, and which view method an `on*=` calls. This
 //! module is that vocabulary.
 //!
 //! The mapping is deliberately one-to-one:
@@ -13,10 +13,10 @@
 //! |---|---|
 //! | `<VStack spacing="30"> … </VStack>` | `ui.vstack().spacing(30).with(\|ui\| …)` |
 //! | `{{ count }}` | `.expr(&[COUNT], \|s\| format!(…))` |
-//! | `if="show"` | `.when(&[SHOW], \|s\| *s.show.get())` |
-//! | `repeat="row in rows"` | `ui.repeat(ROWS, \|s\| s.rows.get(), \|ui, row\| …)` |
-//! | `model="name"` | `.model(NAME)` |
-//! | `selection="picked"` | `.selection(PICKED)` |
+//! | `rs-if="show"` | `.when(&[SHOW], \|s\| *s.show.get())` |
+//! | `rs-repeat="row in rows"` | `ui.repeat(ROWS, \|s\| s.rows.get(), \|ui, row\| …)` |
+//! | `rs-model="name"` | `.model(NAME)` |
+//! | `rs-selection="picked"` | `.selection(PICKED)` |
 //! | `onclick="#increment"` | `.on_click(App::increment)` |
 //! | `<Option>one</Option>` | `.option("one")` |
 //! | `<Column name="Name" weight="2"/>` | `.column("Name", Some(2))` |
@@ -54,7 +54,7 @@ use std::rc::Rc;
 /// `Scalar` and `Collection` implement this. A derive macro would generate the
 /// same three pieces of information from the field declaration: how to test and
 /// clear its dirty bit, how to write a user edit back, and how to push it to a
-/// widget that named it with `model=` or `selection=`.
+/// widget that named it with `rs-model=` or `rs-selection=`.
 pub trait FieldValue {
     fn is_dirty(&self) -> bool;
     fn clear_dirty(&mut self);
@@ -857,7 +857,7 @@ impl<S: 'static> View for Declarative<S> {
                 );
             }
         }
-        // `model=` sends its first value at mount, exactly like a literal prop;
+        // `rs-model=` sends its first value at mount, exactly like a literal prop;
         // the update pass then only sends later changes. The mounted tree
         // already reflects current state, so initial dirty bits/journal entries
         // must not be replayed on the first update pass.
@@ -1405,7 +1405,7 @@ impl<'a, S: 'static> Ui<'a, S> {
         }
     }
 
-    /// `repeat="item in field"`: a container whose children are rebuilt from
+    /// `rs-repeat="item in field"`: a container whose children are rebuilt from
     /// `field` whenever that collection changes. The XML macro lowers to this.
     ///
     /// The container is a plain `VStack`; use a `when` on its children, or a
@@ -1513,7 +1513,7 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
 
     // ── Relations ─────────────────────────────────────────────────────────
 
-    /// `if="…"`: hide/show the node without removing it, re-evaluating when one
+    /// `rs-if="…"`: hide/show the node without removing it, re-evaluating when one
     /// of `deps` changes.
     pub fn when(self, deps: &[usize], predicate: impl Fn(&S) -> bool + 'static) -> Self {
         let predicate = Rc::new(predicate);
@@ -1538,7 +1538,7 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
         self
     }
 
-    /// `model="field"`: make the widget the two-way view of a field. The message
+    /// `rs-model="field"`: make the widget the two-way view of a field. The message
     /// the field travels under is chosen from the widget kind.
     pub fn model(self, field: usize) -> Self {
         self.ui.tree.set_model_field(self.id, field);
@@ -1548,7 +1548,7 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
         self
     }
 
-    /// `selection="field"`: a table/list selection is a different field from its
+    /// `rs-selection="field"`: a table/list selection is a different field from its
     /// rows, so it is registered separately from `model`.
     pub fn selection(self, field: usize) -> Self {
         self.ui.tree.set_selection_field(self.id, field);
@@ -1655,7 +1655,7 @@ impl<'u, 'a, S: 'static> Element<'u, 'a, S> {
     }
 
     /// The selected tab/page index. On a `TabBar` this is normally set through
-    /// `model=`; on a `TabBox` host it selects which page is visible.
+    /// `rs-model=`; on a `TabBox` host it selects which page is visible.
     pub fn selected_index(self, value: impl Into<PropSource<S>>) -> Self {
         self.attr(PropKind::SelectedIndex, value)
     }
@@ -2301,7 +2301,7 @@ mod tests {
         assert_eq!(text_value(&tree, label), "Clicked times: 1");
     }
 
-    // ── if= ───────────────────────────────────────────────────────────────
+    // ── rs-if= ───────────────────────────────────────────────────────────────
 
     const SHOW: usize = 0;
 
@@ -2345,7 +2345,7 @@ mod tests {
         );
     }
 
-    // ── model= ────────────────────────────────────────────────────────────
+    // ── rs-model= ────────────────────────────────────────────────────────────
 
     const NAME: usize = 0;
 

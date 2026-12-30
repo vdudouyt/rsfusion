@@ -1,4 +1,4 @@
-//! `if=` as a relation: a node stays mounted and the runtime toggles its
+//! `rs-if=` as a relation: a node stays mounted and the runtime toggles its
 //! `Visible` state when one of its dependencies changes.
 //!
 //! The XML equivalent is `views/conditional.xml`.

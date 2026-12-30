@@ -237,7 +237,7 @@ fn measure_cached(
     }
 }
 
-/// A widget hidden by an `if=` condition takes no space at all, the way
+/// A widget hidden by an `rs-if=` condition takes no space at all, the way
 /// `QLayout` skips hidden widgets — otherwise it would leave a permanent gap
 /// where it would have been.
 fn is_hidden(tree: &WidgetTree, id: EltId) -> bool {

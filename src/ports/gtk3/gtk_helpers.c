@@ -66,7 +66,7 @@ static void rsf_fixed_size_allocate(GtkWidget *widget, GtkAllocation *allocation
             continue;
         }
         RsfRect *r = (RsfRect *)g_object_get_data(G_OBJECT(child), "rsf-rect");
-        /* Collapsed children (inactive tab pages, false `if=` subtrees) must
+        /* Collapsed children (inactive tab pages, false `rs-if=` subtrees) must
          * never be allocated 0x0: GTK3 warns for many native widgets and some
          * remain focusable. The backend hides them as well; skipping here
          * keeps the allocator clean even during a queued resize. */

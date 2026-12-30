@@ -2,25 +2,25 @@
     <VStack spacing="6">
         <Text>plain</Text>
         <Button onclick="#noop" default="true">press</Button>
-        <TextField model="name" placeholder="who?" password="true" selrange="all" onchange="#noop"/>
-        <TextArea model="notes" placeholder="notes"/>
-        <CheckBox model="flag">agree</CheckBox>
-        <RadioButton model="flag" value="a">pick a</RadioButton>
-        <ComboBox model="choice">
+        <TextField rs-model="name" placeholder="who?" password="true" selrange="all" onchange="#noop"/>
+        <TextArea rs-model="notes" placeholder="notes"/>
+        <CheckBox rs-model="flag">agree</CheckBox>
+        <RadioButton rs-model="flag" value="a">pick a</RadioButton>
+        <ComboBox rs-model="choice">
             <Option>one</Option>
             <Option>two</Option>
         </ComboBox>
-        <ListBox model="items" selection="picked"/>
-        <TabBar model="tab">
+        <ListBox rs-model="items" rs-selection="picked"/>
+        <TabBar rs-model="tab">
             <Tab>first</Tab>
             <Tab>second</Tab>
         </TabBar>
-        <Slider model="amount" min="0" max="50"/>
-        <SpinBox model="amount" min="0" max="50"/>
+        <Slider rs-model="amount" min="0" max="50"/>
+        <SpinBox rs-model="amount" min="0" max="50"/>
         <ProgressBar progress="{{ amount }}"/>
-        <DatePicker model="day"/>
+        <DatePicker rs-model="day"/>
         <Hyperlink href="https://example.invalid">a link</Hyperlink>
-        <Image model="picture"/>
+        <Image rs-model="picture"/>
         <GroupBox label="grouped" spacing="2">
             <Text>inside</Text>
         </GroupBox>
@@ -32,7 +32,7 @@
             <Spacer/>
             <HLine/>
         </HStack>
-        <Table model="rows2" onrowclick="#pick" onheaderclick="#pick" rowmenu="ctx">
+        <Table rs-model="rows2" onrowclick="#pick" onheaderclick="#pick" rowmenu="ctx">
             <Column name="Name" weight="3"/>
             <Column name="Size"/>
         </Table>

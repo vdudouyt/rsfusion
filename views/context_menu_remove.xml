@@ -1,6 +1,6 @@
 <MainWindow title="Context menu removal" width="320" height="200">
     <VStack spacing="4">
-        <Table repeat="item in items" model="rows" contextmenu="session_menu" onrowrightclick="#remove_all">
+        <Table rs-repeat="item in items" rs-model="rows" contextmenu="session_menu" onrowrightclick="#remove_all">
             <Column name="Name"/>
         </Table>
         <Text>{{ status }}</Text>

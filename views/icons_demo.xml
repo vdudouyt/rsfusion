@@ -4,6 +4,6 @@
     </Icons>
     <VStack spacing="8">
         <Text>An icon embedded from the view:</Text>
-        <Image model="picture"/>
+        <Image rs-model="picture"/>
     </VStack>
 </MainWindow>

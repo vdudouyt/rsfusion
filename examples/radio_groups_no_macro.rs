@@ -1,7 +1,7 @@
 //! Two radio groups and a combo box, each bound to one field, each with a label
 //! that follows it.
 //!
-//! A group is a model field: every radio naming the same `model=` belongs to it,
+//! A group is a model field: every radio naming the same `rs-model=` belongs to it,
 //! and `value=` says which alternative that button stands for. Nothing declares
 //! the grouping — picking `large` writes `"large"` into `size`, and the other two
 //! buttons re-derive their checked state from the same field.

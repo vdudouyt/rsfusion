@@ -1,4 +1,4 @@
-//! The `repeat="item in field"` XML directive.
+//! The `rs-repeat="item in field"` XML directive.
 //!
 //! The directive is pure macro sugar: it lowers to the existing relation-level
 //! [`Ui::repeat`](rsfusion::decl::Ui::repeat), so the backend still sees only
@@ -35,7 +35,7 @@ pub(crate) fn parse_spec(spec: &str) -> Result<(Ident, String), String> {
 /// widget derive uses this to register plain component collections as external
 /// fields, which is what makes their dirty flags visible to the runner.
 pub(crate) fn source_names(element: &Element, names: &mut BTreeSet<String>) -> Result<(), String> {
-    if let Some(spec) = element.attr("repeat") {
+    if let Some(spec) = element.attr("rs-repeat") {
         names.insert(parse_spec(spec)?.1);
     }
     for child in &element.children {
@@ -74,7 +74,7 @@ pub(crate) fn expand(
     let items = items_closure(field.kind, field_ident, item_ty);
 
     let mut repeated = element.clone();
-    repeated.attrs.retain(|(key, _)| key != "repeat");
+    repeated.attrs.retain(|(key, _)| key != "rs-repeat");
     // Freeze enclosing loop items before building the `move` body closure. The
     // closure must be `'static`, so the outer `&T` items cannot be captured;
     // only the variables this subtree actually interpolates need a snapshot.

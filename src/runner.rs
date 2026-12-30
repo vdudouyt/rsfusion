@@ -568,7 +568,7 @@ pub fn request_quit() {
 }
 
 /// Writes a user-driven widget change into the model field behind it — the
-/// widget → model half of `model=`.
+/// widget → model half of `rs-model=`.
 ///
 /// The value is also recorded on the node it came from, so the update pass that
 /// follows recognises it as already delivered and does not push it straight back.
@@ -587,8 +587,8 @@ pub fn request_quit() {
 /// selected-rows are separate values of separate shapes, so an element that names
 /// both sends each to the field it belongs in; `apply_to_scalar` would drop a
 /// `Selection` aimed at a row model rather than clobber it, and the selection would
-/// go nowhere. Falling back to `model_field` keeps a `<ListBox model="…">` that
-/// names no `selection=` reporting into its model as before.
+/// go nowhere. Falling back to `model_field` keeps a `<ListBox rs-model="…">` that
+/// names no `rs-selection=` reporting into its model as before.
 fn write_back(
     view: &mut dyn ViewTrait,
     tree: &mut WidgetTree,
@@ -696,7 +696,7 @@ fn run_update_pass(view: &mut dyn ViewTrait, tree: &mut WidgetTree) {
 
     let dirty_set: HashSet<usize> = dirty.iter().copied().collect();
 
-    // Re-evaluate conditions (if= visibility)
+    // Re-evaluate conditions (rs-if= visibility)
     let cond_updates: Vec<(EltId, bool)> = {
         tree.conditions()
             .into_iter()

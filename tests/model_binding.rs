@@ -1,4 +1,4 @@
-//! `model=` in both directions.
+//! `rs-model=` in both directions.
 //!
 //! The write-back half (a user edits a widget, the view field follows) always
 //! worked. The push half did not: a `Scalar` model was sent once at mount and never
@@ -88,7 +88,7 @@ fn a_scalar_model_reaches_its_widget_when_the_program_changes_it() {
     view.state_mut().flag.set(true);
     let props = pass(&mut view, &mut tree);
 
-    // Each under the message its own widget declared for `model=`.
+    // Each under the message its own widget declared for `rs-model=`.
     assert_eq!(sent(&props, field, PropKind::Text), Some(&PropValue::Text("Bob".into())));
     assert_eq!(sent(&props, combo, PropKind::Text), Some(&PropValue::Text("two".into())));
     assert_eq!(sent(&props, check, PropKind::Checked), Some(&PropValue::Bool(true)));

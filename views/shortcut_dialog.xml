@@ -3,7 +3,7 @@
     <Shortcut key="Return" mods="Ctrl" onpressed="#accept"/>
     <Shortcut key="Escape" onpressed="#cancel"/>
     <VStack spacing="8">
-        <Text if="show_message">{{ dialog_message }}</Text>
+        <Text rs-if="show_message">{{ dialog_message }}</Text>
         <Text>Ctrl+D - hit, Ctrl+Return - accept, Escape - cancel</Text>
         <HStack spacing="4">
             <Button onclick="#accept">OK</Button>

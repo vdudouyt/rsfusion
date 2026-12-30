@@ -1,6 +1,6 @@
 <MainWindow title="Rich text area demo">
     <VStack spacing="6">
         <Text>{{ status }}</Text>
-        <RichTextArea model="html" placeholder="Write some rich text…" onchange="#changed"/>
+        <RichTextArea rs-model="html" placeholder="Write some rich text…" onchange="#changed"/>
     </VStack>
 </MainWindow>

@@ -1,4 +1,4 @@
-//! The XML `repeat="item in items"` directive.
+//! The XML `rs-repeat="item in items"` directive.
 //!
 //! The element under `repeat` is mounted once per item in a `Collection` or
 //! `Scalar<Vec<_>>`; adding to the collection destroys the old children and

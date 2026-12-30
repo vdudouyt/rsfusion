@@ -23,10 +23,10 @@ pub(crate) fn has_rows(element: &Element) -> bool {
 pub(crate) fn expand(ctx: &Ctx, element: &Element, is_root: bool) -> Result<TokenStream, String> {
     let mut expr = quote!(ui.table());
     for (key, value) in &element.attrs {
-        if key == "model" {
-            return Err("<Table> rows are declared with <Row> and <Cell>, not model=".to_string());
+        if key == "rs-model" {
+            return Err("<Table> rows are declared with <Row> and <Cell>, not rs-model=".to_string());
         }
-        if key == "repeat" {
+        if key == "rs-repeat" {
             continue;
         }
         expr = ctx.attr("Table", key, value, expr)?;
@@ -56,8 +56,8 @@ pub(crate) fn expand(ctx: &Ctx, element: &Element, is_root: bool) -> Result<Toke
                 }
             }
             "Row" => {
-                child.reject_unsupported_attrs(&["repeat"])?;
-                let repeat = child.attr("repeat");
+                child.reject_unsupported_attrs(&["rs-repeat"])?;
+                let repeat = child.attr("rs-repeat");
                 if repeat.is_some() {
                     if repeated.is_some() {
                         return Err("<Table> may contain one repeated <Row> block".to_string());
@@ -123,7 +123,7 @@ fn table_row_repeat(
     base: TokenStream,
 ) -> Result<TokenStream, String> {
     let spec = row
-        .attr("repeat")
+        .attr("rs-repeat")
         .ok_or_else(|| "<Row> repeat source missing".to_string())?;
     let (variable, source) = crate::repeat::parse_spec(spec)?;
     let field = ctx

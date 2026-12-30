@@ -199,14 +199,14 @@ pub struct CheckBox {
 
 #[derive(Default, Widget)]
 #[widget(kind = RadioButton)]
-/// One member of a radio group; every button sharing a `model=` is in the same group.
+/// One member of a radio group; every button sharing a `rs-model=` is in the same group.
 pub struct RadioButton {
     #[prop(text, message = Text)]
     pub label: Scalar<String>,
     #[model(message = Checked)]
     pub checked: Scalar<bool>,
     /// Which value of the shared model this button stands for. Every `<RadioButton>`
-    /// naming the same `model=` is one group, and the view field behind it is a
+    /// naming the same `rs-model=` is one group, and the view field behind it is a
     /// `Scalar<String>` holding the selected value — so the group is the field, and
     /// exactly one member is checked at a time.
     #[model_value]
@@ -427,7 +427,7 @@ pub struct TabBar {
 #[derive(Default, Widget)]
 #[widget(kind = Table)]
 /// A table. Templates declare `<Header>` columns and `<Row>`/`<Cell>` rows; the
-/// `model=` field and `<Column>` items remain for the legacy text-row form.
+/// `rs-model=` field and `<Column>` items remain for the legacy text-row form.
 pub struct Table {
     #[model(message = Rows)]
     pub rows: Scalar<Vec<Vec<String>>>,
@@ -439,7 +439,7 @@ pub struct Table {
     #[items(tag = "Column", message = Tabs)]
     pub columns: Vec<Vec<String>>,
     /// Sorting and selection each name a view field. `sortcol=`/`sortasc=` are still
-    /// only carried — no port applies them yet. `selection=` is resolved to the field
+    /// only carried — no port applies them yet. `rs-selection=` is resolved to the field
     /// itself by the view macro, so the widget's own field stays empty: what travels
     /// is the user's selected rows, written straight into that field, not the name.
     #[prop]

@@ -117,13 +117,13 @@ pub struct Node {
     /// for interpolated element text.
     pub bindings: Vec<BindingInfo>,
     pub model_field: Option<usize>,
-    /// The field named by `selection=`, which is a different field from the one
-    /// `model=` names: a `<Table>` models its rows and reports its selected rows,
+    /// The field named by `rs-selection=`, which is a different field from the one
+    /// `rs-model=` names: a `<Table>` models its rows and reports its selected rows,
     /// and the two are not the same shape. Without this the selection write-back
     /// would aim at [`model_field`](Node::model_field) and be dropped for having
     /// the wrong shape — see [`write_back`](crate::runner::write_back_public).
     pub selection_field: Option<usize>,
-    /// Which message this element's `model=` value travels under, copied from the
+    /// Which message this element's `rs-model=` value travels under, copied from the
     /// widget's [`MODEL_PROP`](crate::core::Widget::MODEL_PROP). The update pass
     /// needs it to push a changed model field, and a widget declaring no message
     /// leaves it `None` — see the `#[model]` fields of `Slider` and friends.
@@ -436,7 +436,7 @@ impl WidgetTree {
     /// model. Emits nothing: the value came from the backend, which does not need to
     /// be told about it.
     ///
-    /// This is what stops a `model=` write-back from bouncing off the update pass and
+    /// This is what stops a `rs-model=` write-back from bouncing off the update pass and
     /// landing back on the widget the user is still editing. Qt moves the caret to the
     /// end on every `setText`, including one that changes no text, so an echo that
     /// costs nothing on paper would jump the cursor mid-word.
@@ -450,7 +450,7 @@ impl WidgetTree {
         }
     }
 
-    /// Pushes a `model=` value, reconciling a widget the user has edited since the
+    /// Pushes a `rs-model=` value, reconciling a widget the user has edited since the
     /// last push. Three cases:
     ///
     /// - The value already matches what the widget shows: the change *came from* the
@@ -569,14 +569,14 @@ impl WidgetTree {
         }
     }
 
-    /// The `selection=` half of [`set_model_field`](WidgetTree::set_model_field).
+    /// The `rs-selection=` half of [`set_model_field`](WidgetTree::set_model_field).
     pub fn set_selection_field(&mut self, id: EltId, field: usize) {
         if let Some(node) = self.arena.get_mut(id.0) {
             node.get_mut().selection_field = Some(field);
         }
     }
 
-    /// Records which message this element's `model=` value travels under, so the
+    /// Records which message this element's `rs-model=` value travels under, so the
     /// update pass can push the field without knowing the widget's type.
     pub fn set_model_prop(&mut self, id: EltId, prop: PropKind) {
         if let Some(node) = self.arena.get_mut(id.0) {

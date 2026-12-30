@@ -41,7 +41,7 @@ impl<T> Scalar<T> {
 }
 
 /// Reads a model field's type back out of a backend property value — the
-/// write-back half of a `model=` binding, used when the user edits a widget.
+/// write-back half of a `rs-model=` binding, used when the user edits a widget.
 pub trait FromPropValue: Sized {
     fn from_prop_value(value: &PropValue) -> Option<Self>;
 }
@@ -158,7 +158,7 @@ pub fn apply_to_scalar<T: FromPropValue>(scalar: &mut Scalar<T>, value: &PropVal
     }
 }
 
-/// The write-back half of `model=`, over whatever kind of field is behind it.
+/// The write-back half of `rs-model=`, over whatever kind of field is behind it.
 /// The view macro emits one call per model field without knowing the field's type,
 /// so both container shapes have to be handled.
 pub trait ApplyPropChange {
@@ -177,14 +177,14 @@ impl<T> ApplyPropChange for crate::core::collection::Collection<T> {
     fn apply_prop_change(&mut self, _value: &crate::types::PropValue) {}
 }
 
-/// The push half of `model=`: sends a dirty model field to the backend under the
+/// The push half of `rs-model=`: sends a dirty model field to the backend under the
 /// message its widget declared for it — the node's `model_prop`, copied from the
 /// widget's [`MODEL_PROP`](crate::core::Widget::MODEL_PROP) at mount. A widget that
 /// declares no message takes no push at all.
 ///
-/// This is where *every* update after the first one happens, because a `model=`
+/// This is where *every* update after the first one happens, because a `rs-model=`
 /// attribute has no `{{ … }}` binding behind it and cannot be given one: the view
-/// macro leaves model attributes out of binder generation, since `model="name"`
+/// macro leaves model attributes out of binder generation, since `rs-model="name"`
 /// names a field rather than producing a value. Mount sends the initial value; this
 /// sends the rest.
 ///
@@ -207,7 +207,7 @@ impl<T: crate::core::attr::ToPropValue> SyncModel for Scalar<T> {
     }
 }
 
-/// The `selection=` half of [`SyncModel`], and a plain function rather than a trait
+/// The `rs-selection=` half of [`SyncModel`], and a plain function rather than a trait
 /// beside it: a model field looks up on the node which message it travels under,
 /// because the widget declares that and a `Collection` answers differently from a
 /// `Scalar`. A selection is always a [`Selection`](crate::types::PropKind::Selection),

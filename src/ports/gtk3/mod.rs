@@ -242,7 +242,7 @@ pub struct Gtk3Backend {
     placeholders: HashMap<EltId, String>,
     visible_flags: HashMap<EltId, bool>,
     /// Widgets whose last geometry was collapsed (0 width/height, e.g. inactive
-    /// tab pages and false `if=` subtrees): they cannot be shown until a
+    /// tab pages and false `rs-if=` subtrees): they cannot be shown until a
     /// positive geometry restores them.
     collapsed: HashMap<EltId, bool>,
     text_areas: HashMap<EltId, *mut GtkWidget>,
@@ -1010,7 +1010,7 @@ impl Gtk3Backend {
                         if !parent.is_null() {
                             rsf_fixed_place(parent, widget, r.x, r.y, r.width, r.height);
                         }
-                        // A collapsed 0x0 allocation (hidden tab page, false `if=`
+                        // A collapsed 0x0 allocation (hidden tab page, false `rs-if=`
                         // subtree) must also hide the native child: GTK3 custom
                         // controls warn and paint artifacts when allocated 0x0.
                         if r.width <= 0 || r.height <= 0 {

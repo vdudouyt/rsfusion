@@ -280,7 +280,7 @@ impl Ctx {
             ));
         }
 
-        if let Some(spec) = element.attr("repeat") {
+        if let Some(spec) = element.attr("rs-repeat") {
             return crate::repeat::expand(self, element, spec, is_root);
         }
 
@@ -371,13 +371,13 @@ impl Ctx {
         let mut literal = None;
         for (key, value) in &element.attrs {
             match key.as_str() {
-                "model" => model = Some(bare_expr(value)),
+                "rs-model" => model = Some(bare_expr(value)),
                 "selectedIndex" | "selected-index" => literal = Some(int_i64(value)?),
                 _ => root = self.attr("TabBox", key, value, root)?,
             }
         }
         if model.is_some() && literal.is_some() {
-            return Err("<TabBox> takes either model= or selectedIndex=, not both".to_string());
+            return Err("<TabBox> takes either rs-model= or selectedIndex=, not both".to_string());
         }
 
         let mut bar = quote!(ui.tab_bar());
@@ -710,13 +710,13 @@ impl Ctx {
                 let value = LitStr::new(value, Span::call_site());
                 Ok(quote!(#expr.id(#value)))
             }
-            "if" => {
+            "rs-if" => {
                 let name = bare_expr(value);
                 let field = self.field_ident(&name)?;
                 let deps = self.deps(&format!("{{{{ {name} }}}}"))?;
                 Ok(quote!(#expr.when(#deps, |v: &Self| *v.#field.get())))
             }
-            "model" => {
+            "rs-model" => {
                 if tag == "ProgressBar" {
                     return Err("ProgressBar is one-way; use progress=\"{{ field }}\"".to_string());
                 }
@@ -741,7 +741,7 @@ impl Ctx {
                     Ok(quote!(#expr.progress(#value)))
                 }
             }
-            "selection" => {
+            "rs-selection" => {
                 let index = self.ident(&bare_expr(value))?;
                 Ok(quote!(#expr.selection(#index)))
             }
@@ -1175,7 +1175,7 @@ fn looks_like_hex_color(value: &str) -> bool {
 }
 
 fn is_custom_element_attr(key: &str) -> bool {
-    is_layout_attr(key) || matches!(key, "id" | "if" | "contextmenu")
+    is_layout_attr(key) || matches!(key, "id" | "rs-if" | "contextmenu")
 }
 
 pub(crate) fn widget_shortcut_calls(element: &Element) -> Result<Vec<TokenStream>, String> {
@@ -1214,7 +1214,7 @@ fn menu_id_literal(value: &str, attr: &str, tag: &str) -> Result<String, String>
 fn is_layout_attr(key: &str) -> bool {
     matches!(
         key,
-        "id" | "if" | "focus"
+        "id" | "rs-if" | "focus"
             | "width"
             | "height"
             | "hstretch"

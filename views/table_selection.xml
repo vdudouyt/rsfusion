@@ -1,10 +1,10 @@
 <MainWindow title="Table selection">
     <VStack spacing="4">
-        <Table model="rows" selection="picked">
+        <Table rs-model="rows" rs-selection="picked">
             <Column name="Name"/>
         </Table>
-        <!-- No `selection=`: still reports its selection into its `model=` field,
+        <!-- No `rs-selection=`: still reports its selection into its `rs-model=` field,
              which is the only field it has. -->
-        <ListBox model="list"/>
+        <ListBox rs-model="list"/>
     </VStack>
 </MainWindow>
